@@ -1,7 +1,7 @@
 import { localBriefTool } from '../brief-access';
 import type { Bot } from '../entry';
 import type { Translate } from './labels';
-import { button, check, note } from './controls';
+import { button, check, note, folderReceipt } from './controls';
 
 export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions: {
   consent(): void; memory(): void; reload(): void; failure(): void;
@@ -28,6 +28,10 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   const scope = row();
   scope.createEl('h4', { text: t('Allowed folders') });
   note(scope, grants?.folders.join(' · ') || t('0 folders. Ordinary note text stays private.'));
+  if (grants?.backgroundFolders) note(scope, t('Briefs and background work · {folders}', {
+    folders: grants.backgroundFolders.join(' · ') || t('0 folders. Ordinary note text stays private.')
+  }));
+  folderReceipt(scope, bot, t, actions.reload);
   if (bot.piles.choice) note(scope, t('Preparing yesterday’s notes'));
   if (work?.autoTag) note(scope, t('Automatic start for tagged tasks'));
   if (work?.proactive) note(scope, t('Preparing drafts from the brief'));

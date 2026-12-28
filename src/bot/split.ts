@@ -10,7 +10,7 @@ import { ordinaryNotes, connections, taskKey } from './setup';
 import { VaultLinks } from './links';
 import { sameRow, scheduledRow } from './relay';
 import { withStore } from './threads';
-import { load, type Authorization } from './store';
+import { load, lookupFolders, type Authorization } from './store';
 
 type Receipts = ReturnType<TaskCards['list']>;
 type DateEdit = Extract<import('../task-edit').TaskEdit, { kind: 'date' }>;
@@ -296,7 +296,7 @@ export class Splits {
       else {
         const request = host.request ?? fail();
         const connection = connections(host).find(c => c.id === grants.connection && c.recipient === grants.recipient && c.model === grants.model) ?? fail();
-        const scope = { channel: 'main' as const, folders: grants.folders, memory: false, log: false };
+        const scope = { channel: 'main' as const, folders: lookupFolders(grants), memory: false, log: false };
         if (scope.folders.length) access = new LookupAccess(host, () => valid() ? scope : null, abort.signal);
         const links = new VaultLinks(host.index().notes);
         const source = await links.filter(row.path, row.original, async path => {

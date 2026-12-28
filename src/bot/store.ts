@@ -13,6 +13,9 @@ const trialProof = (consent: string) => 'owner-v2:' + consent;
 export interface Grants {
   connection: string;
   folders: string[];
+  /** Review form only: omitted when both scopes coincide. */
+  backgroundFolders?: string[];
+  organizingFolders?: string[];
   memory: boolean;
   log: boolean;
   journal?: boolean;
@@ -31,7 +34,14 @@ function validLegacyWriting(value: unknown) {
     && typeof log === 'boolean' && (first === undefined || first === true);
 }
 
-export interface Authorization extends Grants {
+interface FolderScope {
+  // Keep folders as the background boundary even for builds predating split scope.
+  folders: string[];
+  lookupFolders?: string[];
+  pileFolders?: string[];
+}
+
+export interface Authorization extends Omit<Grants, 'folders' | 'backgroundFolders' | 'organizingFolders'>, FolderScope {
   version: 1;
   legacySettings?: LegacySettings;
   questions?: true;
@@ -42,13 +52,13 @@ export interface Authorization extends Grants {
   autoTag?: true;
   pileFrom?: string;
   pileConsent?: string;
-  pileFolders?: string[];
   followUps?: true;
   trialConsent?: string;
   memoryGrant?: string;
   factConsent?: string;
   journalGrant?: string;
   scopeChange?: string;
+  scopeBefore?: FolderScope;
   recipient: string;
   model: string;
 }
@@ -57,15 +67,41 @@ export function validFolder(path: unknown): path is string {
   return typeof path === 'string' && path.split('/').every(part => part && part !== '.' && part !== '..' && !part.includes('\\'));
 }
 
+export function lookupFolders(scope: FolderScope) {
+  return scope.lookupFolders ?? scope.folders;
+}
+
+export function covers(roots: string[], path: string) {
+  return roots.some(parent => path === parent || path.startsWith(parent + '/'));
+}
+
+export function distinctFolders(folders: string[]): string[] {
+  return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
+}
+
+function subset(paths: unknown, roots: string[]): paths is string[] {
+  return Array.isArray(paths) && paths.every(path => validFolder(path) && covers(roots, path));
+}
+
+function validScope<T extends Partial<FolderScope>>(value: T): value is T & FolderScope {
+  return Array.isArray(value.folders) && value.folders.every(validFolder)
+    && (value.lookupFolders === undefined || (Array.isArray(value.lookupFolders)
+      && value.lookupFolders.every(validFolder) && subset(value.folders, value.lookupFolders)))
+    && (value.pileFolders === undefined || subset(value.pileFolders, value.folders));
+}
+
 export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
     const value = host.loadLocal(KEY) as (Partial<Authorization> & LegacySettings & { removing?: boolean }) | null;
     if (value?.version === 1 && value.removing === true) return 'removing';
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
-      || !Array.isArray(value.folders) || !value.folders.every(validFolder)
-      || (value.pileFolders !== undefined && (!Array.isArray(value.pileFolders) || !value.pileFolders.every(validFolder)
-        || !value.pileFolders.every(folder => value.folders!.includes(folder))))
+      || !validScope(value)
+      || (value.scopeChange !== undefined && typeof value.scopeChange !== 'string')
+      || (value.scopeBefore !== undefined && (!value.scopeChange || !value.scopeBefore || !validScope(value.scopeBefore)
+        || !subset(value.scopeBefore.folders, value.folders)
+        || !subset(lookupFolders(value.scopeBefore), lookupFolders(value))
+        || !subset(value.scopeBefore.pileFolders ?? value.scopeBefore.folders, value.pileFolders ?? value.folders)))
       || (value.pileConsent !== undefined && typeof value.pileConsent !== 'string')
       || (value.briefConsent !== undefined && typeof value.briefConsent !== 'string')
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
@@ -104,41 +140,84 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
   } catch (error) { if (strict) throw error; return null; }
 }
 
+// A lookup never toggles a worker, grants a new connection, or renews an
+// expired permission. Undo stores paths only and can only narrow the live grant.
+export function saveLookup(host: BotHost, prior: Authorization, added: string[], change?: string, background = false) {
+  const next = { ...prior };
+  delete next.scopeChange;
+  delete next.scopeBefore;
+  const previous = prior.folders;
+  if (change) {
+    if (!added.length || !added.every(validFolder)) throw new Error('Invalid folders');
+    const lookup = distinctFolders([...lookupFolders(prior), ...added]);
+    next.scopeChange = change;
+    next.scopeBefore = { folders: previous, ...(prior.lookupFolders && { lookupFolders: prior.lookupFolders }),
+      ...(prior.pileFolders && { pileFolders: prior.pileFolders }) };
+    if (background) {
+      next.folders = distinctFolders([...previous, ...added]);
+      if (prior.pileFolders) next.pileFolders = distinctFolders([...prior.pileFolders, ...added]);
+    }
+    if (subset(lookup, next.folders)) delete next.lookupFolders;
+    else next.lookupFolders = lookup;
+  } else {
+    if (!prior.scopeChange) throw new Error('Access changed');
+    // Older question receipts could only extend an empty scope.
+    const before = prior.scopeBefore ?? { folders: [] };
+    next.folders = before.folders;
+    delete next.lookupFolders;
+    delete next.pileFolders;
+    if (before.lookupFolders) next.lookupFolders = before.lookupFolders;
+    if (before.pileFolders) next.pileFolders = before.pileFolders;
+  }
+  if (JSON.stringify(previous) !== JSON.stringify(next.folders) && prior.briefConsent) {
+    next.briefConsent = crypto.randomUUID();
+    if (prior.trialConsent) next.trialConsent = trialProof(next.briefConsent);
+    if (prior.autoMemory) next.factConsent = 'facts-v2:' + next.briefConsent;
+    if (prior.pileConsent) next.pileConsent = next.briefConsent;
+    if (next.automaticPile && !subset(next.pileFolders ?? next.folders, prior.pileFolders ?? previous)) {
+      // There may be no queue yet (e.g. while paused). Do not backfill
+      // newly added directories to the beginning of the previous consent.
+      next.pileFrom = previousDayKey(host.today());
+    }
+  }
+  host.saveLocal(KEY, next);
+  return next;
+}
+
 export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false, work: { proactive?: boolean; autoTag?: boolean } = {}): Authorization {
   const previous = load(host, true);
-  const briefConsent = !reviewed && (!previous || previous === 'removing' || !previous.briefConsent)
-    ? undefined : crypto.randomUUID();
   const prior = previous && previous !== 'removing' && previous.connection === connection.id
     && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
-  // Extending lookup access is neither revocation nor consent to organize
-  // additional folders. Keep the reviewed queue and its original boundary.
-  const original = prior?.pileFolders ?? prior?.folders;
-  const retain = !reviewed && prior?.automaticPile === true && prior.briefConsent
-    && original?.length && original.every(folder => choice.folders.includes(folder));
+  if (!reviewed) {
+    if (!prior) throw new Error('Access changed');
+    return saveLookup(host, prior, choice.folders, scopeChange ?? crypto.randomUUID());
+  }
+  const briefConsent = crypto.randomUUID();
+  const folders = distinctFolders(choice.backgroundFolders ?? choice.folders);
+  const organizing = distinctFolders(choice.organizingFolders ?? folders);
+  if (!subset(folders, choice.folders) || !subset(organizing, folders)) throw new Error('Invalid folders');
   const data: Authorization = {
     briefConsent,
     ...(previous && previous !== 'removing' && previous.legacySettings ? { legacySettings: previous.legacySettings } : {}),
-    ...(host.ownerTrial && briefConsent && (reviewed || prior?.trialConsent) ? { trialConsent: trialProof(briefConsent) } : {}),
+    ...(host.ownerTrial ? { trialConsent: trialProof(briefConsent) } : {}),
     ...(host.automatic && host.pile && host.assignment ? {
-      ...(choice.folders.length && (reviewed ? work.proactive === true : !host.ownerTrial && prior?.proactive === true) ? { proactive: true as const } : {}),
-      ...((reviewed ? work.autoTag === true : !host.ownerTrial && prior?.autoTag === true) ? { autoTag: true as const } : {})
+      ...(folders.length && work.proactive ? { proactive: true as const } : {}),
+      ...(work.autoTag ? { autoTag: true as const } : {})
     } : {}),
-    ...(host.pile && host.automatic && choice.folders.length && reviewed && pile
-      ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) }
-      : retain ? { automaticPile: true as const, pileFrom: prior.pileFrom, pileFolders: original,
-        pileConsent: prior.pileConsent ?? prior.briefConsent } : {}),
-    ...(host.automatic && (reviewed ? followUps : !host.ownerTrial && previous && previous !== 'removing' && previous.followUps === true)
-      ? { followUps: true as const } : {}),
-    ...(host.automatic && (reviewed ? automatic : !host.ownerTrial && previous && previous !== 'removing' && previous.automaticBrief === true)
-      ? { automaticBrief: true as const } : {}),
-    ...(host.ownerTrial && host.memory && briefConsent && choice.memory && choice.log && choice.journal === true
-      && (reviewed ? choice.autoMemory === true : prior?.autoMemory === true)
+    // Turning a worker off must not forget its narrower approved scope.
+    ...(!subset(folders, organizing) && { pileFolders: organizing }),
+    ...(host.pile && host.automatic && organizing.length && pile
+      ? { automaticPile: true as const, pileFrom: previousDayKey(host.today()) } : {}),
+    ...(host.automatic && followUps ? { followUps: true as const } : {}),
+    ...(host.automatic && automatic ? { automaticBrief: true as const } : {}),
+    ...(host.ownerTrial && host.memory && choice.memory && choice.log && choice.journal === true && choice.autoMemory === true
       ? { autoMemory: true, factConsent: 'facts-v2:' + briefConsent } : {}),
-    ...(host.memory && choice.memory && (reviewed || prior?.memoryGrant) ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
-    ...(host.memory && choice.journal === true && (reviewed || prior?.journalGrant)
+    ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
+    ...(host.memory && choice.journal === true
       ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
-    version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,
-    folders: [...new Set(choice.folders)], memory: choice.memory, log: choice.log
+    version: 1, questions: true, connection: connection.id, recipient: connection.recipient, model: connection.model,
+    folders, ...(!subset(choice.folders, folders) ? { lookupFolders: distinctFolders(choice.folders) } : {}),
+    memory: choice.memory, log: choice.log
   };
   host.saveLocal(KEY, data);
   return data;
