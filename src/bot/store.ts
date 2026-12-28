@@ -3,6 +3,10 @@ import type { BotHost, Connection } from './host';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
+export function removalPending(read: (key: string) => unknown): boolean {
+  const marker = read(KEY) as { version?: unknown; removing?: unknown } | null;
+  return marker?.version === 1 && marker.removing === true;
+}
 export function localMemoryGrant(host: Partial<Pick<BotHost, 'loadLocal'>>) {
   const grant = (host.loadLocal?.(KEY) as Partial<Authorization> | null)?.memoryGrant;
   return typeof grant === 'string' ? grant : undefined;

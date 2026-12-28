@@ -372,7 +372,7 @@ export class BotPanel {
         break;
       case 'remove': {
         body.createEl('h3', { text: t('Remove Bot?') });
-        note(body, t('Bot will stop. Its access and local state in this vault will be cleared. Your notes, tasks, memory, logs and ordinary conversations will stay.'));
+        note(body, t('Bot will stop. Its access, undo history and other local state in this vault will be cleared. Your notes, tasks, memory, logs and ordinary conversations will stay.'));
         const actions = body.createDiv({ cls: 'tangrow-bot-actions' });
         button(actions, t('Cancel'), () => this.show('settings'));
         button(actions, t('Remove Bot'), () => this.remove(), true);
