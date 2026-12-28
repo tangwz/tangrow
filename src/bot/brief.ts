@@ -1,4 +1,4 @@
-import { openProjectFields } from './project-history';
+import { openProjectFields, watchProjectFiles } from './project-history';
 import { collectEvidence, evidenceFor, possibleDone } from './completion-evidence';
 import { proposedFirst, type FirstStep } from './first';
 import { openTaskLabel } from '../task-tools';
@@ -232,15 +232,21 @@ export function currentSuggestion(page: BriefPage | undefined, selected: BriefSt
   return task && task.key === selected.key && task.raw === selected.raw ? task : undefined;
 }
 
-export function localBrief(host: BotHost) {
+export function localBrief(host: BotHost, counts = true) {
   const { index, notes, projects, today, loading } = reviewSignals(host);
   if (loading) return;
   const withHiddenTasks = new Set(index.projects.filter(project => project.tasks.some(task => !task.done && !notes.has(task.path)))
     .map(project => project.path));
   const stalled = projects.filter(project => !withHiddenTasks.has(project.path) && !suspiciousTask(project.name)
     && (!project.open || project.modified && Date.parse(today) - Date.parse(project.modified) >= 14 * 86400000));
-  return { projects: stalled, counts: host.briefCounts?.(notes) };
+  // Local priorities stay separate from task ranking, deadlines and provider input.
+  const prioritized = stalled.sort((a, b) => Number(!!a.open) - Number(!!b.open)
+    || (a.modified ?? '').localeCompare(b.modified ?? ''));
+  return { projects: prioritized.map(project => ({ ...project, sameFiles: watchProjectFiles(index, project) })),
+    counts: counts ? host.briefCounts?.(notes) : undefined };
 }
+
+export type LocalProject = NonNullable<ReturnType<typeof localBrief>>['projects'][number];
 
 async function liveBrief(host: BotHost, source: Signals) {
   const { index, dependencies } = source;

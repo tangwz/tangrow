@@ -225,6 +225,7 @@ export interface EngineHost {
   allowFact?(edit: MemoryChange): boolean;
   allowProjectRename?(edit: MemoryChange): boolean;
   projectRenameWritten?(edit: MemoryChange, version: string): void;
+  memoryReview?(changeId: string): { check(): boolean; created?(file: object): void } | undefined;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
   taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
@@ -237,7 +238,7 @@ export interface EngineHost {
   saveTask?(path: string, expected: string, valid: () => boolean, options?: { verifyOnly?: boolean; settle?: () => Promise<void> }): Promise<boolean>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
-  create(path: string, content: string, guard?: () => boolean): Promise<void>;
+  create(path: string, content: string, guard?: (() => boolean) & { created?(file: object): void }): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
   replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
   /**

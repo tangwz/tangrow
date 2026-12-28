@@ -3,10 +3,23 @@ import { budget, releaseUnsent, type Job, type Limit } from './budget';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
-export interface Schedule { setting?: import('./brief-settings').SettingReceipt; questions?: boolean; questionEpoch?: string; epoch?: string; briefEpoch?: string; active: boolean; brief: boolean; time: string; weekends: boolean; limit: Limit }
+export interface Schedule {
+  setting?: import('./brief-settings').SettingReceipt;
+  questions?: boolean;
+  questionEpoch?: string;
+  epoch?: string;
+  briefEpoch?: string;
+  skipBriefDay?: string;
+  active: boolean;
+  brief: boolean;
+  time: string;
+  weekends: boolean;
+  limit: Limit;
+}
 const defaults: Schedule = { active: true, brief: true, time: '08:30', weekends: true, limit: 40 };
 
 function validate(value: Schedule) {
+  if (value.skipBriefDay !== undefined && (typeof value.skipBriefDay !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(value.skipBriefDay))) throw new Error('Invalid brief day');
   if (value.questions !== undefined && typeof value.questions !== 'boolean') throw new Error('Invalid follow-up schedule');
   if (typeof value.active !== 'boolean' || typeof value.brief !== 'boolean' || typeof value.weekends !== 'boolean'
     || typeof value.time !== 'string' || ![20, 40, 60].includes(value.limit) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value.time)) throw new Error('Invalid Bot schedule');
@@ -45,7 +58,7 @@ export function schedule(host: BotHost) {
 
 export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
   confirmed?: { record?: Omit<import('./brief-settings').SettingReceipt, 'epoch'> }) {
-  const { active, brief, time, weekends, limit, epoch, briefEpoch, questions, questionEpoch, setting } = schedule(host);
+  const { active, brief, time, weekends, limit, epoch, briefEpoch, questions, questionEpoch, setting, skipBriefDay } = schedule(host);
   const next: Schedule = validate({
     questions: active ? patch.questions ?? questions : questions,
     active: patch.active ?? active, limit: patch.limit ?? limit,
@@ -53,6 +66,18 @@ export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
     time: confirmed || (active && brief) ? patch.time ?? time : time,
     weekends: patch.weekends ?? weekends
   });
+  // Only an explicit resume skips a missed slot. A normal late startup
+  // can still prepare today's brief. No budget reservation is needed to skip.
+  const now = host.automatic?.now();
+  if (now) {
+    const today = dayKey(now.getTime());
+    const reached = now.toTimeString().slice(0, 5) >= next.time;
+    if (skipBriefDay === today && (time === next.time || reached)) next.skipBriefDay = today;
+    if ((!active || !brief) && next.active && next.brief && reached) {
+      const auth = load(host);
+      if (auth && auth !== 'removing' && auth.automaticBrief) next.skipBriefDay = today;
+    }
+  }
   next.questionEpoch = questions !== next.questions ? crypto.randomUUID() : questionEpoch;
   next.epoch = active !== next.active ? crypto.randomUUID() : epoch;
   next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
@@ -93,7 +118,7 @@ export class Scheduler {
     if (!auth || auth === 'removing') return false;
     const s = this.settings();
     if (!s.active || job !== 'brief') return s.active;
-    return s.brief && (s.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= s.time;
+    return s.brief && s.skipBriefDay !== day && (s.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= s.time;
   }
 
   // A local check-in has no provider dispatch and consumes no model quota.

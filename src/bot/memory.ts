@@ -11,6 +11,7 @@ import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit }
 export interface MemoryReceipt {
   id: string;
   time: string;
+  laterRule?: boolean;
   edit?: Pick<MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
 }
 
@@ -19,7 +20,9 @@ export interface MemoryPort {
   inspect?(path: string): { file: object | null; note: ReturnType<BotHost['note']> } | undefined;
   read(path: string, grant: string): Promise<string | null>;
   log(row: import('../engine/journal').JournalEvent): Promise<void>;
-  submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<string>;
+  batchLimit?: number;
+  submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null, check?: () => boolean,
+    created?: (file: object) => void): Promise<string>;
   owned?(grant: string): import('./facts').Owned[];
   settle?(): Promise<void>;
   fileVersion?(path: string): string | undefined;
@@ -30,6 +33,8 @@ export interface MemoryPort {
   sourceStamp?(path: string): string | undefined;
   source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
   receipts(grant: string): MemoryReceipt[];
+  failures?(path: string, grant: string, current: string | null): MemoryReceipt[];
+  retry?(id: string, path: string, grant: string, current: string | null, check: () => boolean): Promise<boolean>;
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;
 }
@@ -61,24 +66,31 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!port || !selection || !before) return;
     const service = port;
     const { path, grant, inspect } = selection;
+    const originalFile = before.file;
     const authorized = () => {
       const state = inspect();
-      return !!state && state.file === before.file;
+      return !!state && state.file === originalFile;
     };
     const current = await port.read(path, grant);
     if (!authorized() || service.inspect && (before.file === null) !== (current === null)) return;
     const content = current ?? template(path);
     const groups = sections(content);
-    const history = (current === null ? [] : port.receipts(grant)).map(({ id, time, edit }) => {
+    const history = (current === null ? [] : port.receipts(grant)).map(({ id, time, edit, laterRule }) => {
       const visible = edit && groups.some(group => group.title === edit.section);
-      return { id, time, edit: visible ? edit : undefined };
+      return { id, time, laterRule, edit: visible ? edit : undefined };
     });
     const receipts = history.map(item => item.id);
     const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
-    function preview(text: string | null, row?: { title: string; line: number }) {
+    const failures = service.failures?.(path, grant, current) ?? [];
+    async function retry(id: string) {
+      if (!service.retry || !failures.some(item => item.id === id) || !authorized()
+        || await service.read(path, grant) !== current || !authorized()) return false;
+      return service.retry(id, path, grant, current, authorized);
+    }
+    function plan(content: string, text: string | null, row?: { title: string; line: number }) {
       if (!authorized() || text && isSetting(text)) return;
       if (!row && text && /(?:简报.{0,6}(?:[0-9一二三四五六七八九十]+点|时间)|每天最多问|周末.{0,4}简报|brief.{0,5}\d{1,2}:\d{2})/iu.test(text)) return;
-      const group = groups.find(g => row ? g.title === row.title : rules(g.title));
+      const group = sections(content).find(g => row ? g.title === row.title : rules(g.title));
       if (!group || (!row && !text) || (text !== null && !plainEntry(text.trim()))) return;
       const line = row?.line ?? group.end;
       const raw = row ? group.rows[line] : null;
@@ -89,21 +101,71 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
         : prefix ? '' : content.includes('\r\n') ? '\r\n' : '\n';
       const replacement = text === null ? null : (row ? '' : '- ') + text.trim();
       const edit: MemoryEdit = { section: group.title, line, original, replacement, ending, prefix };
-      if (memoryContent(content, edit) === null) return;
+      const next = memoryContent(content, edit);
+      if (next !== null) return { edit, next };
+    }
+    function preview(text: string | null, row?: { title: string; line: number }) {
+      const proposed = plan(content, text, row);
+      if (!proposed) return;
+      const { edit } = proposed;
+      const { section, original, replacement } = edit;
       let consumed = false;
-      return { path, section: group.title, original, replacement, confirm: async () => {
+      return { path, section, original, replacement, confirm: async () => {
         if (consumed || !authorized()) throw new Error('Access changed');
         consumed = true;
-        const id = await service.submit(path, grant, edit, current);
-        return id;
+        return service.submit(path, grant, edit, current, authorized);
+      } };
+    }
+    // Validate the whole list against successive exact snapshots before the
+    // first write. Each successful line still has its own normal undo record.
+    const batchLimit = service.batchLimit ?? 1;
+    function previewMany(lines: string[]) {
+      if (!lines.length || lines.length > batchLimit) return;
+      const steps: MemoryEdit[] = [];
+      let projected = content;
+      for (const text of lines) {
+        const proposed = plan(projected, text);
+        if (!proposed) return;
+        steps.push(proposed.edit);
+        projected = proposed.next;
+      }
+      let consumed = false;
+      return { section: steps[0]!.section, additions: steps.map(edit => edit.replacement!), confirm: async () => {
+        if (consumed || !authorized()) throw new Error('Access changed');
+        consumed = true;
+        const saved: string[] = [];
+        let file = originalFile;
+        let snapshot = current;
+        for (const edit of steps) {
+          try {
+            const expected = file;
+            const valid = () => {
+              const state = inspect();
+              return !!state && state.file === expected;
+            };
+            if (!valid() || await service.read(path, grant) !== snapshot || !valid()) break;
+            const next = memoryContent(snapshot ?? content, edit);
+            if (next === null) break;
+            let created: object | undefined;
+            saved.push(await service.submit(path, grant, edit, snapshot, valid,
+              snapshot === null ? object => { created = object; } : undefined));
+            if (snapshot === null) {
+              if (!inspect()) await service.settle?.();
+              if (!created || inspect()?.file !== created) break;
+              file = created;
+            }
+            snapshot = next;
+          } catch { break; }
+        }
+        return saved;
       } };
     }
     async function undo(id: string) {
-      if (!authorized() || !service.receipts(grant).some(item => item.id === id) || !await service.undo(id)) return false;
-      return true;
+      if (!authorized() || !service.receipts(grant).some(item => item.id === id && !item.laterRule)) return false;
+      return service.undo(id);
     }
     return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo,
-      unconfirmed, disconnects, authorized };
+      unconfirmed, disconnects, authorized, previewMany, batchLimit, failures: () => authorized() ? failures : [], retry };
   }
   function previousLog() {
     if (!port || !canOpen()) return;

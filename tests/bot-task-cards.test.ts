@@ -161,6 +161,17 @@ function receipt(id: string, state: TaskCard['state'] = 'applied'): TaskCard {
   } }] };
 }
 
+test('a task card starts unchecked and restores only the explicit review selection on redraw', () => {
+  const card = receipt('first', 'pending');
+  card.edits.push(...receipt('second').edits);
+  for (const selected of [undefined, new Set(['second']), new Set<string>()]) {
+    const root = new ViewElement();
+    renderTaskCards(asElement(root), t, taskHost({}), [{ ...card, selected }]);
+    assert.deepEqual(boxes(root).map(box => box.checked), [false, !!selected?.size]);
+    assert.equal(button(root, 'Allow once').disabled, !selected?.size);
+  }
+});
+
 test('pending checkboxes preserve review selections, detect identical results and only apply the shown subset', async () => {
   const root = new ViewElement();
   const card = receipt('first', 'pending');
@@ -179,6 +190,7 @@ test('pending checkboxes preserve review selections, detect identical results an
   });
   renderTaskCards(asElement(root), t, tasks, [card]);
   const allow = button(root, 'Allow once');
+  assert.deepEqual(boxes(root).map(box => box.checked), [false, false]);
   assert.ok(allow.disabled);
   assert.ok(button(root, 'Expand review'));
   change(boxes(root)[0]!, true);

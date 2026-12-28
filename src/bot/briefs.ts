@@ -1,11 +1,13 @@
 import { ProviderError } from '../engine/providers/types';
 import { TASK_LINE } from '../task-tools';
-import { preview, taskKey } from './setup';
+import { exclusionReason } from '../engine/context';
+import { openProjectFields } from './project-history';
+import { briefFields, preview, taskKey } from './setup';
 import { localSettings } from './brief-settings';
 import { dailyUsage } from './budget';
 import { FirstSteps } from './first';
 import type { BotHost } from './host';
-import { briefPage, localBrief, prepareBrief, type Brief } from './brief';
+import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
 import { load } from './store';
 import { firstFocusKey } from './focus';
@@ -74,7 +76,9 @@ export class Briefs extends EventTarget {
   get latestSetting() { return this.local().latest(); }
   undoSetting(expected?: Schedule['setting']) { return this.local().undo(expected); }
   propose(message: string) { return this.local().propose(message); }
-  usage() { return dailyUsage(this.host, this.host.today()); }
+  get skippedToday() { return this.settings.skipBriefDay === this.host.today(); }
+  get usageDay() { return this.host.today(); }
+  usage() { return dailyUsage(this.host, this.usageDay); }
 
   setActive(active: boolean) { this.configure({ active }); }
 
@@ -162,6 +166,7 @@ export class Briefs extends EventTarget {
           if (!valid()) throw new Error('Brief superseded');
           this.autoDispatched = true;
           await permit.dispatch(check);
+          this.dispatchEvent(new Event('usage'));
           this.onSend?.();
         },
         beforeDelivery: async verify => {
@@ -310,6 +315,22 @@ export class Briefs extends EventTarget {
 
   localSignals() {
     return this.approved ? localBrief(this.host) : undefined;
+  }
+
+  async openProject(project: LocalProject, current: () => boolean) {
+    const { notePath, name, path, sameFiles } = project;
+    const revision = this.revision;
+    if (!notePath || !this.host.ui) return false;
+    const visible = () => current() && revision === this.revision && this.approved && sameFiles()
+      && localBrief(this.host, false)?.projects.some(p => p.path === path && p.name === name && p.notePath === notePath);
+    const before = this.host.note(notePath);
+    if (!before || exclusionReason(notePath, before.fields, before.exclusions) || !visible()) return false;
+    const fields = await briefFields(this.host, notePath);
+    const note = this.host.note(notePath);
+    if (!fields || !note || before.revision !== note.revision || !openProjectFields(fields.fields)
+      || exclusionReason(notePath, fields.fields, note.exclusions) || !visible()) return false;
+    await this.host.ui.revealSource(notePath);
+    return true;
   }
 
   async refresh(explicit = false): Promise<'prepared' | 'empty' | undefined> {

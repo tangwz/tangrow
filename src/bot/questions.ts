@@ -25,17 +25,6 @@ export interface Plan extends Question {
 
 export type Decision = { folders: string[]; remember: boolean } | 'history';
 
-// A local hint can offer a narrower choice. It never grants access or sends a request.
-function asksAboutHistory(goal: string) {
-  const past = /^(?:\u6628\u5929|\u524d\u5929|\u4e0a\u6b21|\u4e0a\u5468|\u4e4b\u524d)[,\uff0c ]*/u;
-  const we = /^(?:\u6211\u4eec|\u54b1\u4eec)/u;
-  const decision = /^(?:\u51b3\u5b9a\u4e86\u4ec0\u4e48|\u505a\u4e86(?:\u54ea\u4e9b|\u4ec0\u4e48)\u51b3\u5b9a)[?\uff1f\u3002]?$/u;
-  const question = goal.replace(past, '');
-  if (we.test(question) && decision.test(question.replace(we, '').replace(past, ''))) return true;
-  if (/^what did we decide(?: yesterday| last (?:time|week)| earlier)?[?.]?$/iu.test(goal)) return true;
-  return /交给你|交办过|交办记录|我(?:曾经|之前|上次)?(?:交办|委托你|让你|请你|的偏好|的习惯|的名字|的生日|的个人信息|住在哪|叫什么|喜欢|偏好)|你(?:还)?记得|关于我|(?:糖果|Bot)\s*(?:记忆|日志)|what (?:did i (?:ask|assign|delegate)|do you (?:remember|know) about me)|my (?:preferences|name|habits)|bot (?:memory|logs?)/iu.test(goal);
-}
-
 export class Questions {
   private threads: Threads;
   private readonly cache = new SearchCache();
@@ -174,7 +163,7 @@ export class Questions {
     const plan: Plan = { thread: question.thread, goal: question.goal.trim(), anchor, selected, kind, connection: connection.label,
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
     if (kind === 'folders' && question.thread === 'main' && (grants.memory || grants.log)
-      && index.exclusions.supportFolder && asksAboutHistory(plan.goal)) {
+      && index.exclusions.supportFolder) {
       plan.history = { memory: grants.memory, log: grants.log, supportFolder: index.exclusions.supportFolder };
     }
     const content = selected.length ? await this.selection(plan, grants) : [];

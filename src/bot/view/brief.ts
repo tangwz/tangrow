@@ -2,9 +2,10 @@ import { MODEL_TIMEOUT_MESSAGE, ProviderError } from '../../engine/providers/typ
 import { BLOCK_ID } from '../../task-edit';
 import { parseTaskDisplay } from '../../task-display';
 import { openTaskLabel } from '../../task-tools';
-import { currentSuggestion, type BriefPage, type BriefStart } from '../brief';
+import { currentSuggestion, type BriefPage, type BriefStart, type LocalProject } from '../brief';
 import type { ViewHost } from '../host';
 import { taskKey } from '../setup';
+import { recordedOn } from './memory';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
@@ -113,12 +114,9 @@ export function startBriefTask(parent: HTMLElement, bot: Bot, t: Translate, sele
   };
 }
 
-function localNotes(local: ReturnType<Bot['briefs']['localSignals']>, followed: Set<string>, t: Translate) {
+function localNotes(local: ReturnType<Bot['briefs']['localSignals']>, t: Translate) {
   const lines: string[] = [];
   if (!local) return lines;
-  for (const project of local.projects) {
-    if (!followed.has(project.path)) lines.push(project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task'));
-  }
   for (const [key, label] of [
     ['captures', 'Captures to process · {count}'], ['proposals', 'Proposals to review · {count}'],
     ['materials', 'Materials to compile · {count}'], ['cards', 'Cards to connect · {count}']
@@ -174,6 +172,53 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   const doc = parent.ownerDocument;
   doc.addEventListener('visibilitychange', seen);
 
+  // Count the same visible lines as the day review. Receipts describe
+  // changes, so two corrections of one decision are still a single entry.
+  type Prior = NonNullable<ReturnType<Bot['memory']['previousLog']>>;
+  let summary: { key: string; file: unknown; count: number } | undefined;
+  function daySummary(prior: Prior | undefined, changes: number) {
+    const scope = prior && openMemory && bot.memory.scope();
+    const state = scope && scope.inspect();
+    if (!prior || !scope || !state || state.file === null) {
+      summary = undefined;
+      return;
+    }
+    const key = JSON.stringify([prior.path, scope.path, scope.grant, state.revision, changes]);
+    if (summary?.key === key && summary.file === state.file) return summary;
+    const current = { key, file: state.file, count: 0 };
+    summary = current;
+    void bot.memory.page().then(page => {
+      if (disposed || summary !== current) return;
+      if (!page?.authorized() || page.path !== scope.path) {
+        summary = undefined;
+        return;
+      }
+      current.count = page.groups.reduce((count, { title, rows, start, end }) =>
+        count + rows.slice(start, end).filter(raw => recordedOn(title, raw, prior.date)).length, 0);
+      render();
+    }).catch(() => {
+      // Leave the log visible and let the next independent render retry.
+      if (summary === current) summary = undefined;
+    });
+    return current;
+  }
+
+  function projectLink(container: HTMLElement, project: LocalProject, label: string) {
+    if (!project.notePath) return note(container, label);
+    const state = previous;
+    const current = () => !disposed && previous === state && bot.authorized();
+    const link = button(container, label, async () => {
+      if (!current()) return;
+      if (!await briefs.openProject(project, current).catch(() => false) && current()) {
+        previous = '';
+        render();
+        note(parent, t('Project or access changed.')).setAttribute('role', 'alert');
+      }
+    });
+    link.title = t('Open project note');
+    return link;
+  }
+
   function render() {
     if (disposed) return;
     const approved = briefs.approved;
@@ -188,15 +233,19 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [taskKey(row), row]));
     const extra = highlights.filter(row => !inBrief.has(taskKey(row)));
     const projects = bot.followUps.projects;
-    const local = !loading && !pending && (page || feedback === 'empty') ? briefs.localSignals() : undefined;
+    const local = approved && connected && !loading && !pending && (page || feedback === 'empty') ? briefs.localSignals() : undefined;
     const unfinished = !page && briefs.unfinished;
-    const notes = localNotes(local, new Set(projects.map(project => project.path)), t);
+    const followed = new Set(projects.map(project => project.path));
+    const priorities = local?.projects.filter(project => !followed.has(project.path)) ?? [];
+    const notes = localNotes(local, t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
     const batch = page && briefs.factBatch;
-    const recorded = bot.facts?.count(batch) ?? 0;
-    const state = JSON.stringify([recorded, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, unfinished, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const changes = prior && batch?.day === prior.date ? bot.facts?.count(batch) ?? 0 : 0;
+    const daily = daySummary(prior, changes);
+    const recorded = daily?.count ?? 0;
+    const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
+      approved, connected, active, busy, pending, loading, feedback, unfinished, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -262,16 +311,18 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
-      if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), () => openMemory(batch.day));
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
       note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
-    if (notes.length) {
+    if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
-      list.open = !page;
-      list.createEl('summary', { text: t('Local updates · {count}', { count: notes.length }) });
+      list.open = !page || priorities.length > 0;
+      list.createEl('summary', { text: t('Local updates · {count}', { count: notes.length + priorities.length }) });
+      for (const project of priorities) {
+        projectLink(list, project, project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task'));
+      }
       for (const line of notes) note(list, line);
     }
     if (extra.length) {
@@ -290,7 +341,12 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (projects.length) {
       const list = parent.createEl('details');
       list.createEl('summary', { text: t('Projects without open tasks · {count}', { count: projects.length }) });
-      for (const project of projects) projectCard(list, bot.followUps, project, t);
+      const targets = new Map(local?.projects.map(project => [project.path, project]));
+      for (const project of projects) {
+        projectCard(list, bot.followUps, project, t);
+        const target = targets.get(project.path);
+        if (target?.notePath && target.name === project.name) projectLink(list, target, t('Open project note'));
+      }
     }
     if (feedback === 'timeout' || (!feedback && briefs.timedOut)) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'alert');
     if (feedback === 'failed') note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
@@ -299,10 +355,20 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
     else {
-      note(parent, t('Send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
+      note(parent, t('If tasks qualify, send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
     }
     if (prior) {
+      if (daily && recorded && openMemory) {
+        const title = prior.yesterday ? t('Recorded yesterday · {count} · View memory', { count: recorded })
+          : t('Recorded on {day} · {count} · View memory', { day: prior.date, count: recorded });
+        button(parent.createDiv(), title, () => {
+          if (!disposed && bot.authorized() && briefs.approved && bot.memory.previousLog()?.path === prior.path
+            && daySummary(prior, changes) === daily) openMemory(prior.date);
+          else render();
+        });
+        if (changes > recorded) note(parent, t('Memory changes in this batch · {count}', { count: changes }));
+      }
       const label = prior.yesterday ? t('Yesterday’s log · Open') : t('Previous log · {date} · Open', { date: prior.date.slice(5) });
       button(parent, label, async () => {
         if (!await bot.openLog(prior).catch(() => false) && !disposed) render();
@@ -322,6 +388,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   });
   return { render, destroy() {
     disposed = true;
+    summary = undefined;
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
     bot.delegate?.removeEventListener('change', render);
