@@ -1741,6 +1741,42 @@ test('new usage replaces slow reads and leaving settings detaches all counters',
   assert.equal(reads, before);
 });
 
+test('one local priority precedes important tasks without taking a task slot or repeating below', async () => {
+  const { host, bot, files, state, exclusions, sent } = await fixture();
+  const index = host.index;
+  const idle = { ...index().projects[0]!, name: 'Atlas', notePath: 'Work/Work.md' };
+  const empty = { ...idle, name: 'Demo', path: 'Demo', notePath: 'Demo/Demo.md', tasks: [], notes: [] };
+  for (const project of [idle, empty]) files.set(project.notePath, '# ' + project.name);
+  host.index = () => ({ ...index(), projects: [idle, empty],
+    notes: index().notes.map(n => ({ ...n, modified: state.date.getTime() - 14 * 86400000 })) });
+  const opened: string[] = [];
+  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  await until(() => root.text.includes('Important'));
+  const links = () => root.querySelectorAll('button').filter(b => /No next task|No changes for 14 days/.test(b.text));
+  const first = links()[0]!;
+  assert.ok(root.text.indexOf(first.text) < root.text.indexOf('Important'));
+  assert.equal(first.parent, root);
+  assert.deepEqual(links().map(b => b.text), ['Project · Demo · No next task', 'Atlas · No changes for 14 days']);
+  assert.match(root.text, /Today’s brief · 7 overdue/);
+  assert.match(root.text, /Show 4 more tasks · 2 overdue/);
+  assert.match(root.text, /Local updates · 1/);
+  assert.deepEqual(root.querySelectorAll('button').filter(b => /^task /.test(b.text)).map(b => b.text),
+    ['task 0', 'task 1', 'task 2', 'task 3', 'task 4']);
+  first.click();
+  await until(() => opened.length === 1);
+  exclusions.aiExcludedFolders.push('Demo');
+  first.click();
+  await until(() => root.text.includes('Project or access changed.'));
+  assert.deepEqual(opened, [empty.notePath]);
+  assert.deepEqual(links().map(b => b.text), ['Project · Atlas · No changes for 14 days']);
+  assert.doesNotMatch(root.text, /Demo|Local updates/);
+  assert.equal(sent.length, 1);
+  view.destroy();
+});
+
 test('a followed local project has one link and cannot open a file replaced during the click', async () => {
   const { host, bot, files, sent } = await fixture();
   const project = { name: 'Demo', path: 'Demo', notePath: 'Demo/Demo.md', status: 'open', tasks: [], notes: [] };
