@@ -245,7 +245,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = daySummary(prior, changes);
     const recorded = daily?.count ?? 0;
     const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, unfinished, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -313,6 +313,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       }
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
+    } else if (briefs.retryPending && !feedback) {
+      note(parent, t('The local tool could not start preparing the brief. Nothing was sent. One automatic retry is possible after a minute. Each attempt counts toward the daily limit.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
       note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));

@@ -6,8 +6,12 @@ import { load } from './store';
 
 export type Limit = 20 | 40 | 60;
 export type Job = 'brief' | 'knowledge' | 'other';
-interface Usage { used: number; knowledge: number; brief: boolean; reservation?: string; tokens?: number; reported?: number }
-interface Reservation { job: Job; reservation?: string; limit(): Limit; active(): boolean }
+interface Retry { reason: 'local-files'; from: string; scope: string; due: number; claim?: string }
+interface Usage {
+  used: number; knowledge: number; brief: boolean; reservation?: string; tokens?: number; reported?: number;
+  retry?: Retry; retried?: true; manual?: true;
+}
+interface Reservation { job: Job; reservation?: string; claim?: string; limit(): Limit; active(): boolean }
 
 function legacyUsage(value: unknown, usage: Usage) {
   if (value === undefined) return { count: 0, brief: false, tokens: 0, reported: 0 };
@@ -66,7 +70,14 @@ async function ledger(host: BotHost, day: string, reserve?: Reservation) {
       if ((usage.used > 0 || legacy.result?.ownerBrief) && !prior.brief && (legacy.result?.mirrored !== usage.used
         || !!legacy.result?.ownerBrief !== usage.brief)) mirror(store, day, legacy, usage, prior);
       if (!reserve || !reserve.active() || !(usage.used + previous.count < reserve.limit())) return;
-      if (reserve.job === 'brief' && (usage.brief || previous.brief)) return;
+      if (reserve.job === 'brief') {
+        if (previous.brief || usage.retried) return;
+        if (reserve.claim) {
+          if (usage.manual || !usage.brief || !usage.retry || usage.retry.claim !== reserve.claim || usage.retry.from !== usage.reservation) return;
+          usage.retried = true;
+          delete usage.retry;
+        } else if (usage.brief) return;
+      }
       if (reserve.job === 'knowledge' && !(usage.knowledge < 12)) return;
       usage.used++;
       if (reserve.job === 'brief') {
@@ -85,7 +96,68 @@ async function ledger(host: BotHost, day: string, reserve?: Reservation) {
 
 export async function budget(host: BotHost, day: string, reserve?: Reservation) {
   const { usage, previous, granted } = await ledger(host, day, reserve);
-  return { used: usage.used + previous.count, knowledge: usage.knowledge, brief: usage.brief || previous.brief, granted };
+  const retry = !previous.brief && usage.brief && !usage.retried && !usage.manual && usage.retry;
+  const pending = retry && retry.reason === 'local-files' && retry.from && retry.from === usage.reservation && retry.claim === undefined
+    && Number.isSafeInteger(retry.due) && retry.due > 0 ? retry : undefined;
+  return { used: usage.used + previous.count, knowledge: usage.knowledge, brief: usage.brief || previous.brief, granted,
+    ...(pending ? { pending } : {}) };
+}
+
+// Keep brief=true in both ledgers, including between attempts. A claim
+// is single-use even if preparation is interrupted or no longer eligible.
+type RetryAction =
+  | { kind: 'manual' }
+  | { kind: 'record'; from: string; scope: string; due: number }
+  | { kind: 'claim'; from: string; claim?: string };
+
+export async function updateBriefRetry(host: BotHost, day: string, action: RetryAction, current: () => boolean) {
+  let updated = false;
+  await withStore(host, 'readwrite', store => {
+    const key = ['budget', day];
+    // Another window may have prepared a manual brief before our first
+    // reservation existed. Check that same store in this transaction.
+    const latest = action.kind !== 'manual' ? store.get(['brief', 'latest']) : undefined;
+    const read: IDBRequest<Usage | undefined> = store.get(key);
+    read.onsuccess = () => {
+      const value: Usage = read.result ?? { used: 0, knowledge: 0, brief: false };
+      if (!current() || value.manual) return;
+      // A manual attempt can precede the first reservation or interrupt
+      // an in-flight retry. It never charges quota or blocks the first slot.
+      if (action.kind === 'manual' || latest?.result?.day === day) {
+        delete value.retry;
+        value.manual = true;
+      } else if (!value.brief || value.retried || action.from !== value.reservation) return;
+      else if (action.kind === 'record') {
+        if (value.retry) return;
+        value.retry = { reason: 'local-files', from: action.from, scope: action.scope, due: action.due };
+      } else {
+        if (!value.retry || value.retry.from !== action.from || value.retry.claim !== undefined) return;
+        if (action.claim) value.retry.claim = action.claim;
+        else delete value.retry;
+      }
+      store.put(value, key);
+      updated = !value.manual;
+    };
+  }, 'strict', current);
+  return updated;
+}
+
+// The manual action and this delivery use the same store. A retry that
+// was already handed off stays charged but cannot replace a manual result.
+type Delivery = 'wait' | 'manual' | 'saved';
+export async function deliverAutomaticBrief(host: BotHost, day: string, ready: () => boolean,
+  write: (store: IDBObjectStore) => void): Promise<Delivery> {
+  let outcome: Delivery = 'wait';
+  await withStore(host, 'readwrite', store => {
+    const read: IDBRequest<Usage | undefined> = store.get(['budget', day]);
+    read.onsuccess = () => {
+      if (!ready()) return;
+      if (read.result?.retried && read.result.manual) { outcome = 'manual'; return; }
+      write(store);
+      outcome = 'saved';
+    };
+  }, 'strict');
+  return outcome;
 }
 
 function measured({ used, tokens, reported }: Usage) {
@@ -192,7 +264,9 @@ export async function releaseUnsent(host: BotHost, day: string, reservation: str
       const prior = legacyUsage(legacy.result, value);
       if (!prior) { store.transaction.abort(); return; }
       value.used--;
-      value.brief = false;
+      // A refused second handoff releases only that extra slot.
+      value.brief = value.retried === true;
+      delete value.retry;
       delete value.reservation;
       mirror(store, day, legacy, value, prior);
       store.put(value, key);

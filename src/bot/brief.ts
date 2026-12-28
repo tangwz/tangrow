@@ -9,7 +9,8 @@ import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { requestWithUsage } from './budget';
-import { connections, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
+import { briefAccess } from './brief-access';
+import { logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
 import { load } from './store';
 import { loadFocus } from './focus';
 import { exclusionReason } from '../engine/context';
@@ -20,12 +21,9 @@ type Task = Signals['tasks'][number];
 type Group = 'urgent' | 'ready' | 'later';
 
 function authorized(host: BotHost) {
-  const grants = load(host);
-  if (!grants || grants === 'removing' || !grants.briefConsent) throw new AccessChanged();
-  const connection = connections(host).find(c => c.id === grants.connection
-    && c.model === grants.model && c.recipient === grants.recipient);
-  if (!connection) throw new AccessChanged();
-  return { grants, connection };
+  const access = briefAccess(host);
+  if (!access) throw new AccessChanged();
+  return access;
 }
 
 export function sendableTask(links: VaultLinks, notes: Map<string, number>, path: string, raw: string) {

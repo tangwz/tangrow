@@ -1,5 +1,8 @@
+import { AgentSetupBlocked } from '../engine/providers/types';
+import { digest } from '../engine/chat';
 import { dayKey } from '../model';
-import { budget, releaseUnsent, type Job, type Limit } from './budget';
+import { budget, releaseUnsent, updateBriefRetry, type Job, type Limit } from './budget';
+import { briefAccess, localBriefTool } from './brief-access';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
@@ -140,24 +143,38 @@ export class Scheduler {
   }
 
   // Caller supplies a tick on layout/index readiness, wake and clock changes.
-  // Reserve at provider dispatch only. A failed send counts and is never
-  // automatically replayed. Manual refresh bypasses this scheduler entirely.
-  // "spent" reports that today's brief was already sent, here or in an
-  // earlier session, so the caller can explain a missing result.
-  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>, spent?: () => Promise<void>): Promise<T | undefined> {
+  // Each dispatch uses a daily slot. Only a confirmed transient failure
+  // before local launch can schedule a second attempt, never an unknown send.
+  // Manual refresh bypasses the scheduler.
+  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>, spent?: (pending: boolean) => Promise<void>): Promise<T | undefined> {
     const day = dayKey(this.clock.now().getTime());
-    if (this.running || !this.eligible(job, day) || this.clock.quiet() || !this.host.index().ready) return;
+    if (this.running || !this.eligible(job, day) || this.clock.quiet()) return;
+    const index = this.host.index();
+    if (!index.ready) return;
     const controller = new AbortController();
     this.running = { job, controller };
     const { signal } = controller;
     const initial = this.settings();
     const auth = JSON.stringify(load(this.host));
+    const vault = this.host.vaultId();
+    const exclusions = job === 'brief' ? JSON.stringify(index.exclusions) : '';
+    const localScope = () => {
+      const grants = briefAccess(this.host)?.grants;
+      if (grants?.automaticBrief !== true || !localBriefTool(grants.connection)) return;
+      // Lookup-only folders are not a grant to read them in the background.
+      return digest(JSON.stringify([vault, day, grants.briefConsent, grants.connection, grants.recipient, grants.model,
+        grants.folders, grants.memory, grants.log, grants.proactive, initial.epoch, initial.briefEpoch, initial.time, initial.weekends, exclusions]));
+    };
+    const sameExclusions = () => JSON.stringify(this.host.index().exclusions) === exclusions;
+    let claim: string | undefined;
+    let reservation: string | undefined;
+    let used = 0;
     const valid = () => {
-      if (signal.aborted || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
+      if (signal.aborted || vault !== this.host.vaultId() || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
       const current = this.settings();
       return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
     };
-    const active = () => valid() && !this.clock.quiet();
+    const active = () => valid() && !this.clock.quiet() && (!claim || !!localScope());
     let steps = 0;
     const step = async () => {
       if (job !== 'other' || steps >= 6 || !active()) throw new Deferred();
@@ -170,12 +187,13 @@ export class Scheduler {
     const dispatch = async (check?: () => void) => {
       if (attempted || !active()) throw new Deferred();
       attempted = true;
-      const vault = this.host.vaultId();
-      const reservation = job === 'brief' ? crypto.randomUUID() : undefined;
-      granted = (await budget(this.host, day, { job, reservation, limit: () => this.settings().limit, active })).granted;
+      reservation = job === 'brief' ? crypto.randomUUID() : undefined;
+      const charged = await budget(this.host, day, { job, reservation, claim, limit: () => this.settings().limit, active });
+      granted = charged.granted;
+      used = charged.used;
       if (!granted) throw new Deferred();
       try {
-        if (!active() || vault !== this.host.vaultId()) throw new Deferred();
+        if (!active() || (claim && (!sameExclusions() || used > this.settings().limit))) throw new Deferred();
         check?.();
       } catch (error) {
         granted = false;
@@ -187,15 +205,40 @@ export class Scheduler {
     };
     try {
       const usage = await budget(this.host, day);
-      if (job === 'brief' && usage.brief && active()) { await spent?.(); return; }
+      used = usage.used;
+      if (job === 'brief' && usage.brief && active()) {
+        const pending = usage.pending;
+        if (!pending) { await spent?.(false); return; }
+        const scope = localScope();
+        const eligible = !!scope && pending.scope === scope && used < this.settings().limit;
+        if (eligible && this.clock.now().getTime() < pending.due) { await spent?.(true); return; }
+        // Consume the opportunity *before* preparation. A busy provider,
+        // closed window, empty task set or failed recheck must not loop.
+        const ticket = eligible ? crypto.randomUUID() : undefined;
+        const won = await updateBriefRetry(this.host, day, { kind: 'claim', from: pending.from, claim: ticket }, valid);
+        if (!ticket || !won) { await spent?.(false); return; }
+        claim = ticket;
+      }
       if (!active() || usage.used >= this.settings().limit
         || (job === 'knowledge' && usage.knowledge >= 12)) return;
       const result = await prepare({ day, signal, dispatch, step: job === 'other' ? step : undefined });
       if (granted && valid()) return result;
     } catch (error) {
+      if (error instanceof AgentSetupBlocked && job === 'brief' && granted && reservation && !claim
+        && valid()) {
+        const due = this.clock.now().getTime() + 60_000;
+        const scope = localScope();
+        const pending = !!scope && dayKey(due) === day && used < this.settings().limit
+          && await updateBriefRetry(this.host, day, { kind: 'record', from: reservation, scope, due },
+            () => valid() && localScope() === scope && sameExclusions());
+        if (active()) await spent?.(pending);
+        return;
+      }
+      if (claim && granted && active()) await spent?.(false);
       if (!(error instanceof Deferred) && !signal.aborted) throw error;
     } finally {
       this.running = undefined;
+      if (claim && !granted && valid()) await spent?.(false);
     }
   }
 }

@@ -48,6 +48,10 @@ export interface Provider {
 
 export const MODEL_TIMEOUT_MESSAGE = 'The model request timed out. The service may still charge for it. Check your usage before trying again.';
 
+// Positive evidence of a transient local failure before any CLI process
+// started. Generic provider codes (including agent-missing) cannot imply it.
+export class AgentSetupBlocked extends Error {}
+
 export type ProviderErrorCode =
   | 'missing-key'
   /** A local agent CLI is not installed or cannot be started. */
