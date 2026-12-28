@@ -800,6 +800,32 @@ test('text with an @ word can be sent once no source is being picked', async () 
   view.destroy();
 });
 
+for (const goal of ['每次会议的结论在哪篇笔记里', '一直没人处理的事是谁的', '总是逾期的任务有多少']) {
+  test('asking a question twice still searches without offering a preference: ' + goal, async () => {
+    const { bot, sent } = await setup();
+    const q = bot.questions;
+    const thread = await q.load('main');
+    await q.send(await q.prepare({ ...prompt, goal }), { folders: ['Work'], remember: true });
+    const before = sent.length;
+    const root = new ViewElement();
+    const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+    const view = new QuestionView(root as unknown as HTMLElement, host, q, key => key, () => {}, () => {},
+      undefined, undefined, () => assert.fail('An ordinary question must not become a rule'));
+    try {
+      await q.load('main');
+      const input = root.all().find(el => el.tag === 'textarea')!;
+      input.value = goal;
+      input.dispatchEvent(new Event('input'));
+      root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+      await nextFrame();
+      assert.ok(!root.all().some(el => el.text === 'Preview preference'));
+      for (let i = 0; i < 100 && !thread.turns[1]?.outcome; i++) await nextFrame();
+      assert.equal(thread.turns[1]?.outcome?.state, 'done');
+      assert.ok(sent.length > before);
+    } finally { view.destroy(); }
+  });
+}
+
 test('a repeated preference offers local review before another request and leaves a way to ask', async () => {
   const { bot, sent } = await setup();
   const q = bot.questions;

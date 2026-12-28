@@ -777,12 +777,13 @@ export class QuestionView {
   }
 }
 
+const questionWords = /[?？]|哪(?!怕)|谁|多少|什么|怎么|为什么|是否|几[个条件]|吗|呢/u;
+
 function suggestedRule(text: string) {
-  if (/[?？]|哪些|什么|怎么|为什么|是否|哪天|几[个条件]|吗|呢/u.test(text)) return;
+  if (questionWords.test(text)) return;
   return ruleIntent(text)?.rule ?? (suggestRule(text) ? text : undefined);
 }
 
 export function preference(text: string) {
-  return !!ruleIntent(text)?.explicit
-    && !/[?？]|哪(?!怕)|谁|多少|什么|怎么|为什么|是否|几[个条件]|吗|呢/u.test(text);
+  return !!ruleIntent(text)?.explicit && !questionWords.test(text);
 }

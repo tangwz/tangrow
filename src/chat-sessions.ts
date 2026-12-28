@@ -872,8 +872,10 @@ export class ChatSessions {
       const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
       const hidden = await this.enqueue(async store => {
         for (const id of unreadable) {
-          await store.delete(id, true);
+          // We cannot reconstruct an unreadable parent. Keep its ID available
+          // for another confirmed clear if deleting the linked lookup fails.
           await this.deps.forget!(id, false);
+          await store.delete(id, true);
         }
       }, 'save', true);
       if (hidden) this.unreadable = new Set();
