@@ -237,6 +237,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const unfinished = !page && briefs.unfinished;
     const followed = new Set(projects.map(project => project.path));
     const priorities = local?.projects.filter(project => !followed.has(project.path)) ?? [];
+    const reminder = (project: LocalProject) => project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task');
     const notes = localNotes(local, t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
@@ -266,6 +267,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
       note(parent, readyAt(page, t));
+      const priority = priorities.shift();
+      if (priority) projectLink(parent, priority, t('Project · {detail}', { detail: reminder(priority) }));
       if (drafts.separate.length) {
         parent.createEl('strong', { text: t('Prepared for you') });
         for (const goal of drafts.separate) {
@@ -320,9 +323,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
       list.open = !page || priorities.length > 0;
       list.createEl('summary', { text: t('Local updates · {count}', { count: notes.length + priorities.length }) });
-      for (const project of priorities) {
-        projectLink(list, project, project.name + ' · ' + t(project.open ? 'No changes for 14 days' : 'No next task'));
-      }
+      for (const project of priorities) projectLink(list, project, reminder(project));
       for (const line of notes) note(list, line);
     }
     if (extra.length) {
