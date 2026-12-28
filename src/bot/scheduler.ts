@@ -40,7 +40,8 @@ export interface Permit {
   signal: AbortSignal;
   dispatch(check?: () => void): Promise<void>;
   step?(): Promise<void>;
-  beforeDelivery?(verify: () => Promise<void>): Promise<void>;
+  /** Takes over the checks before delivery: the brief is kept until the user can see it. */
+  hold?(receipt: import('./brief-waiting').Receipt): void;
 }
 
 export function schedule(host: BotHost) {

@@ -682,7 +682,7 @@ test('legacy manual consent never enables automatic work, independent switch sur
   next.stop();
 });
 
-test('quiet on reply defers one delivery until wake, rechecking access, pause and day', async () => {
+test('quiet on reply defers one delivery until wake, rechecking access, pause and day but not task edits', async () => {
   for (const action of ['resume', 'pause', 'revoke', 'midnight', 'edit']) {
     const { bot, host, state, authorize, sent, pulse, tasks } = await isolated();
     const request = host.request!;
@@ -702,7 +702,7 @@ test('quiet on reply defers one delivery until wake, rechecking access, pause an
     state.quiet = false;
     pulse();
     await until(() => !bot.briefs.busy);
-    assert.equal(bot.briefs.unread, action === 'resume', action);
+    assert.equal(bot.briefs.unread, action === 'resume' || action === 'edit', action);
     assert.equal(sent.length, 1);
     bot.stop();
   }

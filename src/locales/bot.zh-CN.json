@@ -395,6 +395,7 @@
   "Could not prepare the brief. Check access and local storage.": "无法准备简报，请检查授权和本机存储。",
   "Briefs are paused. Resume in Bot settings.": "已暂停简报，可在糖果设置中恢复。",
   "Preparing today’s brief…": "正在准备今日简报…",
+  "Today’s brief is ready. It appears when you pause.": "今日简报已准备好，等你停下来再显示。",
   "If tasks qualify, send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.": "有符合条件的任务时，向所选连接发送一次任务原行、项目摘要及获准的内容。开启日志后，准备简报会记一行本地日志。",
   "Refresh brief": "刷新简报",
   "Prepare today’s brief": "准备今日简报",

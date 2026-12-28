@@ -262,15 +262,16 @@ async function liveBrief(host: BotHost, source: Signals) {
   }
   const signals = hidden.size ? briefSignals(host, { ...index, notes: index.notes.map(n => hidden.has(n.path)
     ? { ...n, fields: { ...n.fields, tangrow_ai: false } } : n) }) : source;
-  const filter = briefLinks(host, signals.index, signals.notes, checked);
+  const sources = new Set([...checked, ...projects, ...signals.tasks.map(task => JSON.parse(task.key)[0] as string)].filter(path => !hidden.has(path)));
+  const filter = briefLinks(host, signals.index, signals.notes, checked, sources);
   const priorities = await loadFocus(host, authorized(host).grants, signals.tasks);
   const focus = priorities && await filter('', priorities);
   const projectsForBrief = await Promise.all(signals.projects.filter(p => !suspiciousTask(p.name))
     .map(async p => ({ name: await filter(p.notePath ?? p.path, p.name), open: p.open, modified: p.modified })));
-  return { signals, focus: focus && !suspiciousTask(focus) ? focus : undefined, projectsForBrief };
+  return { signals, sources, focus: focus && !suspiciousTask(focus) ? focus : undefined, projectsForBrief };
 }
 
-export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'beforeDelivery'>> & { explicit?: boolean; sent?: () => void }): Promise<Brief | undefined> {
+export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'hold'>> & { explicit?: boolean; sent?: () => void }): Promise<Brief | undefined> {
   const { day, signal, dispatch } = permit;
   signal.throwIfAborted();
   const { grants, connection } = authorized(host);
@@ -280,7 +281,7 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const source = briefSignals(host);
   if (source.today !== day || source.loading || !source.tasks.length) return;
   const initial = snapshot(host, source);
-  const { signals, focus, projectsForBrief } = await liveBrief(host, source);
+  const { signals, sources, focus, projectsForBrief } = await liveBrief(host, source);
   const { tasks, relevant, index } = signals;
   if (signals.loading || !tasks.length) return;
   const verifySources = async () => {
@@ -342,15 +343,17 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
     else finalCheck();
     permit.sent?.();
   }, !!dispatch);
-  const verify = async () => {
+  if (permit.hold) {
+    for (const { path } of evidence?.rows ?? []) sources.add(path);
+    permit.hold({ epoch: initialSchedule.epoch, briefEpoch: initialSchedule.briefEpoch, sources: [...sources],
+      pages: [memory, log, journal].flatMap(path => path && access ? { path, fingerprint: access.fingerprint(path) } : []) });
+  } else {
     check();
     await verifySources();
     await evidence?.access.verify();
     await access?.verify();
     check();
-  };
-  if (permit.beforeDelivery) await permit.beforeDelivery(verify);
-  else await verify();
+  }
   const idsSent = input.facts.flatMap(line => line.match(/ · ([a-f0-9]{32})$/u)?.slice(1) ?? []);
   return { ...(initialSchedule.active && grants.autoMemory && logDate && idsSent.length ? { factBatch: {
     day: logDate, ids: idsSent, epoch: initialSchedule.epoch
