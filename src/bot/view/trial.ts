@@ -1,3 +1,4 @@
+import { localBriefTool } from '../brief-access';
 import type { Bot } from '../entry';
 import type { Translate } from './labels';
 import { button, check, note, folderReceipt } from './controls';
@@ -52,6 +53,7 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   });
   if (!settings.active) note(daily, t('Paused'));
   else if (!settings.brief) note(daily, t('Manual briefs are still available.'));
+  else if (automatic && localBriefTool(grants?.connection)) note(daily, t('If a local tool cannot prepare its temporary files and sends nothing, the brief may retry once after a minute. Both attempts count toward the daily limit.'));
 
   const resume = settings.active && settings.brief && automatic && briefs.skippedToday
     ? note(daily, t('Automatic briefs resume at the next scheduled time.')) : undefined;

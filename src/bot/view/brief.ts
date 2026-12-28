@@ -5,6 +5,7 @@ import { openTaskLabel } from '../../task-tools';
 import { currentSuggestion, type BriefPage, type BriefStart, type LocalProject } from '../brief';
 import type { ViewHost } from '../host';
 import { taskKey } from '../setup';
+import { localNotes, readyAt, unfinishedBrief } from './brief-status';
 import { recordedOn } from './memory';
 import { evidence } from './evidence';
 import { firstCard } from './first';
@@ -31,12 +32,6 @@ function dates(task: Task, t: Translate) {
     task.due ? t('Due {date}', { date: task.due }) : t('No deadline'),
     task.overdue && t('Overdue')
   ].filter(Boolean).join(' · ');
-}
-
-function readyAt(page: BriefPage, t: Translate) {
-  if (!page.preparedAt) return page.day;
-  const time = new Date(page.preparedAt).toTimeString().slice(0, 5);
-  return page.day + ' · ' + t('Ready at {time}', { time });
 }
 
 function sourceLink(parent: HTMLElement, bot: Bot, task: Task, t: Translate) {
@@ -112,19 +107,6 @@ export function startBriefTask(parent: HTMLElement, bot: Bot, t: Translate, sele
     button(parent, t('See brief'), see);
     if (first) firstCard(parent, bot.relays, first, t, true);
   };
-}
-
-function localNotes(local: ReturnType<Bot['briefs']['localSignals']>, t: Translate) {
-  const lines: string[] = [];
-  if (!local) return lines;
-  for (const [key, label] of [
-    ['captures', 'Captures to process · {count}'], ['proposals', 'Proposals to review · {count}'],
-    ['materials', 'Materials to compile · {count}'], ['cards', 'Cards to connect · {count}']
-  ] as const) {
-    const count = local.counts?.[key];
-    if (count && count > 0) lines.push(t(label, { count }));
-  }
-  return lines;
 }
 
 function preparedDrafts(bot: Bot, page: BriefPage) {
@@ -246,7 +228,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = daySummary(prior, changes);
     const recorded = daily?.count ?? 0;
     const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, unfinished, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -317,7 +299,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
-      note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
+      note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });

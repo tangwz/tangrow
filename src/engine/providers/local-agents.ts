@@ -2,6 +2,7 @@
 import translations from '../../locales/local-agents.zh-CN.json';
 import { AGENT_IDS, type AgentConfig, type AgentId } from './agent-ids';
 import { AGENT_PRESETS, ClaudeCodeProvider, CodexProvider, DoubaoCliProvider, WorkBuddyProvider, detectAgent, type AgentHost, type AgentPreset, type LocalAgentStatus } from './agents';
+import { trackAgentSetup } from './agent-setup';
 import { nodeAgentHost } from './node-agent-host';
 import type { Provider } from './types';
 
@@ -23,6 +24,7 @@ export const localAgentKit: LocalAgentKit = {
   host: nodeAgentHost,
   detect: detectAgent,
   provider({ agent, model, workBuddyRoute, effort }, host) {
+    ownerBot: host = trackAgentSetup(host);
     if (agent === 'workbuddy') return new WorkBuddyProvider({ host, model, route: workBuddyRoute });
     const Adapter = { 'claude-code': ClaudeCodeProvider, codex: CodexProvider, 'doubao-cli': DoubaoCliProvider }[agent];
     return agent === 'claude-code' && effort ? new ClaudeCodeProvider({ host, model, effort }) : new Adapter({ host, model });
