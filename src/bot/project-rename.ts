@@ -7,7 +7,7 @@ import type { MemoryChange } from '../engine/types';
 import { accessibleProject } from './access';
 import { headingGuard, serializeFacts } from './facts';
 import type { BotHost } from './host';
-import { archivedProjectNames, openProjectFields, projectFingerprint, projectId, projectMarker, projectReference, retireProject, sameProjectId } from './project-history';
+import { archivedProjectNames, openProjectFields, projectFingerprint, projectId, projectMarker, projectReference, retireProject, sameProjectId, watchProjectFiles } from './project-history';
 import { memoryProjects } from './setup';
 import { schedule } from './scheduler';
 
@@ -195,20 +195,22 @@ interface BindingReview {
 }
 
 function disconnectAction(review: BindingReview, name: string, linked: boolean,
-  local: ReturnType<typeof projectMarker>, restore: Assignment | undefined, sameProject: () => boolean,
+  local: ReturnType<typeof projectMarker>, restore: Assignment | undefined, sameProject: (writing?: boolean) => boolean,
   owner?: { path: string; tangrow_id: unknown }): ProjectDisconnect {
   const { host, pending, assignments, grant, target, body, authorized } = review;
   const port = host.memory!;
   const disconnect = async (removeId: boolean) => {
     const revision = owner && host.note(owner.path)?.revision;
-    const current = () => authorized() && port.path() === target && sameProject()
+    const current = () => authorized() && port.path() === target && sameProject(true)
       && (!owner || host.note(owner.path)?.revision === revision);
     const active = () => current() && (!local || local.current());
     if (!active() || removeId && !restore || !removeId && !linked && !local
       || await port.read(target, grant) !== body || !active()) return false;
     if (owner && host.currentFields) {
       const live = await host.currentFields(owner.path).catch(() => null);
-      if (!live || !sameProjectId(live.fields, owner) || !active()) return false;
+      const note = host.note(owner.path);
+      if (!live || !note || !sameProjectId(live.fields, owner) || !openProjectFields(live.fields)
+        || exclusionReason(owner.path, live.fields, note.exclusions) || !active()) return false;
     }
     const retired = retireProject(host, name);
     if (!retired) return false;
@@ -275,26 +277,34 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
       && (!linked || assignment.reference === reference) && marker?.fingerprint === digest(assignment.id)
       && (linked || !owners.occupied.has(marker.fingerprint))
       ? assignment : undefined;
-    const lookup = index.projectObject;
     const location = project?.path;
-    const instance = location && lookup?.(location);
+    const sameFiles = project && watchProjectFiles(index, project);
     if (linked || local || restore) {
       const note = project?.notePath;
-      const file = note && lookup?.(note);
       const owner = note ? { path: note, tangrow_id: index.notes.find(n => n.path === note)?.fields?.tangrow_id } : undefined;
-      const sameProject = () => {
+      let checked: string | undefined;
+      const sameProject = (writing = false) => {
+        const revision = host.indexRevision?.();
+        if (owner) {
+          const live = host.note(owner.path);
+          if (!live || !sameProjectId(live.fields, owner)
+            || allowed && exclusionReason(owner.path, live.fields, live.exclusions)) return false;
+        }
+        if (!writing && revision !== undefined && checked === revision) return sameFiles?.() !== false;
         const latest = host.index();
-        if (!latest.ready) return false;
+        if (!latest.ready || sameFiles?.(latest) === false) return false;
         const matches = latest.projects.filter(p => fold(p.name) === fold(name));
         if (!location) return matches.length === 0;
         const current = matches[0];
         if (matches.length !== 1 || current?.name !== name || current.path !== location || current.notePath !== note
-          || lookup && (!instance || latest.projectObject?.(location) !== instance)
           || allowed && !accessibleProject(latest, location)) return false;
-        if (!owner) return true;
-        const cached = latest.notes.find(n => n.path === owner.path);
-        return !!cached && (!lookup || !!file && latest.projectObject?.(owner.path) === file)
-          && sameProjectId(cached.fields, owner) && (owner.tangrow_id === undefined || !!projectFingerprint(latest, owner.path));
+        if (owner) {
+          const cached = latest.notes.find(n => n.path === owner.path);
+          if (!cached || !sameProjectId(cached.fields, owner)
+            || owner.tangrow_id !== undefined && !projectFingerprint(latest, owner.path)) return false;
+        }
+        checked = revision;
+        return true;
       };
       disconnects.set(title, disconnectAction(review, name, linked, local, restore, sameProject, allowed ? owner : undefined));
     }
@@ -312,7 +322,7 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
       const valid = () => {
         if (!authorized() || !assigned && !marker.current()) return false;
         const latest = host.index();
-        if (instance && instance !== latest.projectObject?.(project.path)) return false;
+        if (!sameFiles?.(latest)) return false;
         const active = accessibleProject(latest, project.path);
         if (assigned && projectId(latest.notes.find(n => n.path === note)?.fields) !== assigned) return false;
         return latest.ready && active?.name === name && active.notePath === note && (synced || !archivedProjectNames(latest)(name))

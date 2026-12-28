@@ -1495,26 +1495,47 @@ test('a pending unlink cannot follow a moved or replaced project while its memor
   assert.equal(f.files.get(path), body);
 });
 
+async function folderProject(legacy: boolean) {
+  const f = await syncedProject(legacy);
+  const project = f.projects[0]!;
+  const folder = 'Work/Atlas';
+  const note = folder + '/Atlas.md';
+  f.files.delete(project.path);
+  f.files.set(note, '# Atlas');
+  if (!legacy) f.ids.set(note, f.ids.get(project.path)!);
+  f.ids.delete(project.path);
+  Object.assign(project, { path: folder, notePath: note });
+  const parent = {};
+  let file = {};
+  const index = f.host.index;
+  f.host.index = () => ({ ...index(), projectObject: p => p === folder ? parent : p === note ? file : null });
+  return { f, project, folder, note, replace: () => { file = {}; } };
+}
+
+test('binding requires the reviewed note inside the project folder even when the ID and revision match', async () => {
+  for (const legacy of [true, false]) {
+    const { f, replace } = await folderProject(legacy);
+    const before = [...f.files];
+    const ids = [...f.ids];
+    const bind = await f.confirm();
+    replace();
+    assert.equal(await bind.confirm(), false);
+    assert.deepEqual([...f.files], before);
+    assert.deepEqual([...f.ids], ids);
+    assert.equal(await (await f.confirm()).confirm(), true);
+  }
+});
+
 test('a pending unlink pins the canonical note and its ID inside an unchanged folder', async () => {
   for (const change of ['replacement', 'new ID', 'missing ID', 'duplicate ID', 'new canonical path', 'during read', 'stale cache', 'during write']) {
-    const f = await syncedProject(true);
-    const project = f.projects[0]!;
-    const folder = 'Work/Atlas';
-    const note = folder + '/Atlas.md';
-    f.files.delete(project.path);
-    f.files.set(note, '# Atlas');
-    Object.assign(project, { path: folder, notePath: note });
-    const parent = {};
-    let file = {};
-    const index = f.host.index;
-    f.host.index = () => ({ ...index(), projectObject: p => p === folder ? parent : p === note ? file : null });
+    const { f, project, folder, note, replace } = await folderProject(true);
     assert.equal(await (await f.confirm()).confirm(), true);
     const action = (await f.bot.memory.page())!.disconnects.get('Project · Atlas')!;
     assert.equal(action.restore, note);
     const local = [...f.storage];
     if (change === 'duplicate ID') f.add('Other', f.ids.get(note));
     const before = [...f.files];
-    if (change === 'replacement') file = {};
+    if (change === 'replacement') replace();
     if (change === 'new ID') f.ids.set(note, crypto.randomUUID());
     if (change === 'missing ID') f.ids.delete(note);
     const id = f.ids.get(note);
@@ -1523,7 +1544,7 @@ test('a pending unlink pins the canonical note and its ID inside an unchanged fo
       const read = f.host.memory!.read;
       f.host.memory!.read = async (...args) => {
         const result = await read(...args);
-        file = {};
+        replace();
         return result;
       };
     }
@@ -1535,7 +1556,7 @@ test('a pending unlink pins the canonical note and its ID inside an unchanged fo
     }
     if (change === 'during write') {
       const write = f.engine.writeFact!;
-      f.engine.writeFact = async (...args) => { file = {}; return write(...args); };
+      f.engine.writeFact = async (...args) => { replace(); return write(...args); };
       assert.equal(await action.disconnect(true), 'check');
       assert.equal(f.ids.get(note), id);
       assert.deepEqual([...f.files], before);
@@ -1548,6 +1569,35 @@ test('a pending unlink pins the canonical note and its ID inside an unchanged fo
     assert.deepEqual([...f.storage], local, change);
     assert.equal(f.ids.get(note), id, change);
   }
+});
+
+test('an open unlink avoids rescanning a stable index and rechecks live restrictions before writing', async () => {
+  const f = await syncedProject();
+  assert.equal(await (await f.confirm()).confirm(), true);
+  const project = f.projects[0]!;
+  const index = f.host.index;
+  let revision = 0;
+  let scans = 0;
+  f.host.indexRevision = () => String(revision);
+  f.host.index = () => { scans++; return index(); };
+  const action = (await f.bot.memory.page())!.disconnects.get('Project · Atlas')!;
+  assert.equal(action.sameProject?.(), true);
+  const count = scans;
+  for (let i = 0; i < 8; i++) assert.equal(action.sameProject?.(), true);
+  assert.equal(scans, count);
+  revision++;
+  assert.equal(action.sameProject?.(), true);
+  assert.equal(scans, count + 1);
+  const id = f.ids.get(project.notePath)!;
+  const before = [...f.files];
+  const local = [...f.storage];
+  f.host.currentFields = async () => ({ fields: { tangrow_id: id, tangrow_ai: false } });
+  assert.equal(await action.disconnect(false), false);
+  assert.deepEqual([...f.files], before);
+  assert.deepEqual([...f.storage], local);
+  f.add('Other', id);
+  revision++;
+  assert.equal(action.sameProject?.(), false);
 });
 
 test('unlink can undo only this session’s exact ID addition, including after a partial write', async () => {
