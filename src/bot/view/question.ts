@@ -761,9 +761,8 @@ export class QuestionView {
     summary.setAttribute('aria-live', 'polite');
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
-    const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true }));
-    note(card, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
-    if (this.bot) accessEffects(card, this.bot, t);
+    const background = this.bot && accessEffects(card, this.bot, t);
+    const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true, background: background?.checked }));
     this.cancel(card);
     function refresh() {
       for (const [path, input] of inputs) {

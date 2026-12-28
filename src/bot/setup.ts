@@ -82,9 +82,7 @@ export function folderOptions(notes: Map<string, number>) {
   return [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([path, count]) => ({ path, count }));
 }
 
-export function distinctFolders(folders: string[]): string[] {
-  return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
-}
+export { distinctFolders } from './store';
 
 // A nested or hidden heading may end the current grant but cannot open one.
 // The scanner has already distinguished comments from literal code. Ignore

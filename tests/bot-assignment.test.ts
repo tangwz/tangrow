@@ -672,12 +672,13 @@ test('always allowing research in another folder preserves the original organizi
   const card = await delegate.preview('outline', row);
   assert.ok((await card.decide('always', ['Extra'])).draft);
   const after = read();
-  assert.deepEqual(after.folders, ['Work', 'Extra']);
+  assert.deepEqual(after.lookupFolders, ['Work', 'Extra']);
+  assert.deepEqual(after.folders, ['Work']);
   assert.equal(after.automaticPile, true);
   assert.equal(after.pileFrom, before.pileFrom);
-  assert.equal(after.pileConsent, before.briefConsent);
-  assert.notEqual(after.briefConsent, before.briefConsent);
-  assert.deepEqual(after.pileFolders, ['Work']);
+  assert.equal(after.pileConsent ?? after.briefConsent, before.briefConsent);
+  assert.equal(after.briefConsent, before.briefConsent);
+  assert.deepEqual(after.pileFolders ?? after.folders, ['Work']);
   assert.ok(createBot(host)!.piles.choice);
   assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { pile: false }));
   assert.equal(read().automaticPile, undefined);
@@ -2059,5 +2060,61 @@ test('main thread infers an outline preview only from current authorized and sen
   assert.deepEqual(delegate.outlineMatches(goal), []);
   assert.equal(state.calls, 0);
   view.destroy();
+  bot.stop();
+});
+
+test('permanent assignment access and change back keep prior background grants across restart', async () => {
+  for (const background of [false, true]) {
+    const { host, bot, row, delegate } = await fixture();
+    host.ownerTrial = true;
+    host.pile = {} as NonNullable<BotHost['pile']>;
+    host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => false, watch: () => () => {} };
+    assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, true, false, { pile: true, proactive: true }));
+    const current = () => host.loadLocal('tangrow-bot-v1') as import('../src/bot/store').Authorization;
+    const preview = await delegate.preview('outline', row);
+    assert.ok((await preview.decide('always', ['Extra'], false, background)).draft);
+    assert.equal(current().proactive, true);
+    assert.equal(current().automaticPile, true);
+    assert.equal(current().automaticBrief, true);
+    assert.equal(current().followUps, undefined);
+    assert.equal(current().autoTag, undefined);
+    assert.deepEqual(current().folders, background ? ['Work', 'Extra'] : ['Work']);
+    bot.stop();
+    const restarted = createBot(host)!;
+    assert.deepEqual(restarted.grants!.folders, ['Work', 'Extra']);
+    const change = current().scopeChange!;
+    assert.ok(change);
+    assert.ok(restarted.questions.undo({ change }));
+    assert.deepEqual(restarted.grants!.folders, ['Work']);
+    assert.deepEqual(current().folders, ['Work']);
+    assert.equal(current().proactive, true);
+    assert.equal(current().automaticPile, true);
+    assert.equal(current().automaticBrief, true);
+    assert.equal(current().followUps, undefined);
+    restarted.stop();
+  }
+});
+
+test('giving the background a new folder never queues captures older than the newly approved yesterday', async () => {
+  const { host, bot, row, delegate } = await fixture();
+  host.ownerTrial = true;
+  host.pile = {} as NonNullable<BotHost['pile']>;
+  host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => true, watch: () => () => {} };
+  host.today = () => '2026-12-20';
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { pile: true }));
+  host.today = () => '2026-12-28';
+  await (await delegate.preview('outline', row)).decide('always', ['Extra'], false, true);
+  const auth = host.loadLocal('tangrow-bot-v1') as import('../src/bot/store').Authorization;
+  const notes = [23, 27].map(day => ({
+    path: 'Extra/' + day + '.md', modified: new Date(2026, 11, day, 12).getTime(), fields: { tangrow_kind: 'capture' }
+  }));
+  const { discover } = await import('../src/bot/pile-queue');
+  const { queue } = await discover(host, auth, auth.briefConsent!, { ...host.index(), notes }, 'Inbox');
+  assert.deepEqual(queue.items.map(item => item.path), ['Extra/27.md']);
+  const receipt = bot.questions.folderChange!;
+  assert.deepEqual(receipt.previous, ['Work']);
+  assert.deepEqual(receipt.background, ['Work']);
+  assert.ok(bot.questions.undo(receipt));
+  assert.equal(bot.questions.folderChange, undefined);
   bot.stop();
 });
