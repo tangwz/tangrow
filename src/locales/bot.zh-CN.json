@@ -300,6 +300,7 @@
   "Review again": "重新核对",
   "Look up with Bot": "让糖果查找",
   "Recovered Bot lookup · {time}": "找回的糖果查找记录 · {time}",
+  "Bot is paused because its undo history could not be verified on this device. Everything else works, and the records are kept. Back up your vault and reload Tangrow. If you used Bot on another device, open the latest Tangrow there first.": "糖果已暂停：无法在这台设备上核实它的撤销记录。其他功能照常可用，记录会保留。请先备份笔记库，再重新加载 Tangrow。如果在另一台设备上用过糖果，请先在那台打开最新版 Tangrow。",
   "Bot lookup history could not be updated. Reopen the conversation list to try again.": "未能更新本机的糖果查找记录。请重新打开对话列表重试。",
   "Add a source": "添加来源",
   "Message Bot…": "给糖果留言…",
