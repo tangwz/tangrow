@@ -68,7 +68,10 @@ export function registerTab(host: ViewHost, bot: Bot) {
   const updateLabel = () => {
     if (!control) return;
     const count = bot.delegate?.count;
-    const label = count ? t('Open Bot') + ' · ' + t('Waiting for my decision · {count}', { count }) : t('Open Bot');
+    const parts = [t('Open Bot')];
+    if (!bot.briefs.active) parts.push(t('Proactive help paused'));
+    if (count) parts.push(t('Waiting for my decision · {count}', { count }));
+    const label = parts.join(' · ');
     if (control.title === label) return;
     control.title = label;
     control.setAttribute('aria-label', label);
