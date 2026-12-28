@@ -1,19 +1,26 @@
 # 第 35、48 项的零普通目录提问复验
 
-本目录只提供验收脚本。产品增量在 [#199](https://github.com/tangwz/tangrow/pull/199)，基线为 #189 e2c0b10。[旧探针](BOT-IDLE-D.md) 中的 bot-idle-scope.sh 只复现旧版空目录拒绝发送的路径，未点击新选项。最终组合请用本页脚本复验。
+> 历史验收记录。结果对应文中指定的产品提交和隔离环境。复跑请使用一次性检出和[固定脚本](https://github.com/tangwz/tangrow/tree/02beddb7286317cd7cb000d5f3e5570e8e8e7fc9/scripts)，不要连接个人库。
 
-## 从候选产品检出运行
+本目录只提供验收脚本。产品增量在 [#199](https://github.com/tangwz/tangrow/pull/199)，基线为 #189 e2c0b10。[旧探针](BOT-IDLE-D.md) 中的 bot-idle-scope.sh 只复现旧版空目录拒绝发送的路径，未点击新选项。
 
-Linux、Node 22+、隔离 Obsidian 和独立显示器。以下命令在待验收产品 SHA 的仓库根运行。将 OBSIDIAN_BIN 设为已安装的隔离测试程序路径。无需把证据分支合入产品或复制文件到产品树。只使用可信检出和新构建的常规 owner 包。
+02beddb 的排除断言只检查逐轮消息正文。下方原始记录不能证明其他请求字段也没有排除内容。[后续脚本](../scripts/bot-history-native.mjs)在模型桩入口另存每次请求的完整序列化内容，同时核对系统提示词、消息和其他字段，并在回答后复查目录、记忆与日志授权。复验新候选时应指定适配的脚本提交并单独记录结果。
+
+## 从历史产品检出运行
+
+Linux、Node 22+、隔离 Obsidian 和独立显示器。以下命令在 e677565 的一次性检出根目录运行。按隔离环境调整 OBSIDIAN_BIN。无需把证据分支合入产品或复制文件到产品树。只使用可信检出和新构建的常规 owner 包。
 
 ```bash
 set -eu
-git rev-parse HEAD
-git fetch origin refs/pull/194/head
+test "$(git rev-parse HEAD)" = e677565052f6e1fec82b17006a23648f93f9e687
+git fetch --no-tags origin 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9
 evidence=$(git rev-parse FETCH_HEAD)
+test "$evidence" = 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9
 echo "$evidence"
 proof=$(mktemp -d)
 git show "$evidence:scripts/bot-history-native.mjs" > "$proof/history.mjs"
+test -s "$proof/history.mjs"
+node --check "$proof/history.mjs"
 npm ci
 npm run build
 sha256sum main.js

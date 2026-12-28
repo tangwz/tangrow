@@ -1,5 +1,7 @@
 # 未建立 Bot 与零目录授权的独立复验
 
+> 历史验收记录。结果对应文中指定的产品提交和隔离环境。复跑请使用一次性检出和[固定脚本](https://github.com/tangwz/tangrow/tree/02beddb7286317cd7cb000d5f3e5570e8e8e7fc9/scripts)，不要连接个人库。 后续入口见[历史查询专项复验](BOT-HISTORY-D.md)。
+
 固定 #189 `e2c0b10057c750eb968e457c5026c2c1915c3a2e`。受测检出双构建成功，npm test 2110 项全过。这里的脚本和记录仅作验收用。
 
 ## 第 38 项
@@ -23,9 +25,18 @@ tests/bot-boundary.test.ts 扫描源代码导入和直接写库，tests/bot-bund
 
 ## 复跑
 
-在上述受测 SHA 的一次性检出中复制本草稿 scripts 下的 bot-idle-native.mjs 和 bot-idle-scope.sh。沿用 BOT-HOST-BOUNDARIES-D.md 的 Linux 隔离显示器与 OBSIDIAN_BIN，Node 22+。无外部模型、个人库、真实输入设备或授权凭据。
+02beddb 的简报探针只检查首条消息正文，未建立场景只统计前台请求次数。后续的[简报探针](../scripts/bot-idle-scope.sh)和[未建立场景](../scripts/bot-idle-native.mjs)分别检查完整请求中的排除标记，并核对未选择的任务笔记改名后仍保留预期内容。这些新增断言不计入上方历史结果。
+
+在上述受测 SHA 的一次性检出中复制上方固定的 02beddb 版本 scripts 下的 bot-idle-native.mjs 和 bot-idle-scope.sh。沿用 BOT-HOST-BOUNDARIES-D.md 的 Linux 隔离显示器与 OBSIDIAN_BIN，Node 22+。无外部模型、个人库、真实输入设备或授权凭据。
 
 ```sh
+set -eu
+test -s scripts/bot-idle-native.mjs
+test -s scripts/bot-idle-scope.sh
+node --check scripts/bot-idle-native.mjs
+bash -n scripts/bot-idle-scope.sh
+test -x "$OBSIDIAN_BIN"
+export OBSIDIAN_BIN
 npm ci
 npm run build
 cp main.js release.cjs

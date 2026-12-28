@@ -110,11 +110,27 @@ test('owner labels follow language changes without losing values or overriding e
     assert.equal(translate('en', source), source);
     assert.deepEqual(zh.match(/\{\w+\}/g)?.sort(), source.match(/\{\w+\}/g)?.sort(), source);
   }
-  assert.equal(translate('zh-CN', 'Set up Bot'), '建立 Bot');
+  assert.equal(translate('zh-CN', 'Bot'), '糖果');
+  assert.equal(translate('zh-CN', 'Assign to Bot…'), '交给糖果…');
+  assert.equal(translate('en', 'Open Bot'), 'Open Bot');
+  for (const text of Object.values(labels)) assert.doesNotMatch(text, /\bBot\b|助手/u);
+  assert.equal(translate('zh-CN', 'Set up Bot'), '建立糖果');
   assert.equal(translate('zh-CN', 'Agree and set up'), '同意并建立');
 });
 
-test('open waiting details deliver the draft and mark it read once idle without replacing later edits', async () => {
+test('the empty task page uses the same name as its navigation control', async () => {
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const parent = new ViewElement();
+  const delegate = Object.assign(new EventTarget(), { list: [], restore: async () => {} });
+  const close = assignments(parent as unknown as HTMLElement, { delegate } as unknown as Bot, {} as ViewHost, key => key);
+  await Promise.resolve();
+  assert.equal(parent.all().find(el => el.tag === 'h3')?.text, 'Tasks');
+  assert.equal(parent.all().find(el => el.tag === 'p')?.text, 'No tasks for Bot yet.');
+  close();
+});
+
+test('open waiting details deliver the draft and mark it read while busy without replacing later edits', async () => {
   const { assignments } = await import('../src/bot/view/assignments');
   class Element extends EventTarget {
     isConnected = true;
@@ -140,12 +156,15 @@ test('open waiting details deliver the draft and mark it read once idle without 
   for (const working of [true, false]) {
     const root = new Element();
     const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
-    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [],
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [], opened: false,
       state: working ? 'working' : 'returned' };
     let reads = 0;
-    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; } });
-    const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot, { setIcon() {} } as unknown as ViewHost, s => s, '', row);
-    assert.equal(reads, 0);
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: true, needsReview: () => false, list: [item], mark: async () => { reads++; item.opened = true; } });
+    const inResults = !working;
+    const release = assignments(root as unknown as HTMLElement,
+      { delegate: service, relays: { completed: () => false } } as unknown as Bot, { setIcon() {} } as unknown as ViewHost,
+      s => s, '', inResults ? undefined : row, inResults, undefined, inResults ? item.id : undefined);
+    assert.equal(reads, working ? 0 : 1);
     assert.equal(root.children.some(c => c.textContent === 'Stop'), working);
     item.state = 'returned';
     service.busy = false;
@@ -157,6 +176,10 @@ test('open waiting details deliver the draft and mark it read once idle without 
     service.dispatchEvent(new Event('change'));
     assert.equal(root.children.find(c => c.kind === 'textarea'), input);
     assert.equal(input.value, 'Preserve my edits');
+    const back = root.children.find(c => c.kind === 'button')!;
+    assert.equal(back.textContent, inResults ? 'Assignment drafts' : 'Tasks');
+    back.dispatchEvent(new Event('click'));
+    assert.equal(root.children.find(c => c.kind === 'h3')?.textContent, back.textContent);
     release();
   }
 });
@@ -187,4 +210,26 @@ test('another suggestion changing progress keeps the active replacement field an
   assert.equal(Reflect.get(active!, 'field'), field);
   reconcileCards(root, mounted, new Map());
   assert.equal(children.length, 0);
+});
+
+test('assignment detail explains a capped round without sending or discarding partial work', async () => {
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const row = { path: 'Work/Plan.md', line: 1, original: '- [ ] Research #bot' };
+  for (const steps of [6, 12]) {
+    const root = new ViewElement();
+    const outcome = {
+      state: 'step-limit', requests: steps, steps: [], listed: [], read: [{ path: 'A.md' }, { path: 'A.md' }],
+      blocks: steps === 6 ? [{ text: 'An outline', evidence: [] }] : [], missing: steps === 6 ? 'Missing dates' : ''
+    };
+    const item = { id: 'draft', patch: { ...row, after: row.original, tag: 'bot' }, changes: [], state: 'decision', outcome };
+    const service = Object.assign(new EventTarget(), { tag: 'bot', busy: false, needsReview: () => false, list: [item] });
+    const release = assignments(root as unknown as HTMLElement, { delegate: service, relays: { completed: () => false } } as unknown as Bot,
+      {} as ViewHost, (k, values) => translate('en', k, values), '', row);
+    assert.ok(root.text.includes('Stopped after ' + steps + ' steps. Notes read: 1.'));
+    assert.ok(root.text.includes('Review access for another round'));
+    assert.ok(root.text.includes(steps === 6 ? 'Missing dates' : 'No draft was returned.'));
+    if (steps === 6) assert.ok(root.text.includes('An outline'));
+    release();
+  }
 });

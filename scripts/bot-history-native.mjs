@@ -1,4 +1,3 @@
-// Linux, Node 22+, OBSIDIAN_BIN and a disposable display. Never accept a vault as input.
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, utimes, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -8,7 +7,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-// Run from the candidate checkout. The evidence branch needs no product edits.
 const { ownerBanner, root } = await import(pathToFileURL(resolve('scripts/plugin-build.mjs')).href);
 
 assert(process.env.OBSIDIAN_BIN, 'Provide OBSIDIAN_BIN for the isolated Linux host');
@@ -112,12 +110,14 @@ async function run() {
       p.aiProviderConfig = () => ({id:'custom',baseUrl:'https://synthetic.invalid',model:'test',apiKey:'fake'});
       p.serviceLabel = () => 'Synthetic';
       window.sent = [];
+      window.requests = [];
       window.day9 = new Date('2026-12-25T18:00:00Z');
       h.automatic.now = () => day9;
       h.today = () => day9.toISOString().slice(0,10);
       h.automatic.quiet = () => true;
       h.automatic.watch = () => () => {};
       p.providerFactory=()=>({id:'openai-compatible', async generate(req){
+        requests.push(JSON.stringify(req));
         sent.push(req.messages.map(m=>m.content));
         const json=sent.length===1?{action:'look',calls:[{tool:'search',query:'2026-12-16'},{tool:'tasks'},{tool:'project',query:'Launch'}]}:
           sent.length===2?{action:'look',calls:[{tool:'read',note:'N2'},{tool:'read',note:'N1'}]}:
@@ -166,33 +166,37 @@ async function run() {
       await evaluate(`const t=document.querySelector('.tangrow-bot-input textarea');t.value=${JSON.stringify(text)};t.dispatchEvent(new Event('input',{bubbles:true}))`);
       await click('发送问题');
       await until(async () => (await panel()).includes('只这一次'));
-      assert.deepEqual(await evaluate('return sent'),[]);
+      assert.deepEqual(await evaluate('return [requests, sent]'),[[], []]);
       assert.deepEqual(await evaluate("return [...document.querySelectorAll('.tangrow-bot-view button')].filter(b=>['只这一次','以后都可以读'].includes(b.innerText)).map(b=>b.disabled)"),[true,true]);
     }
+    const beforeQuestions = await evaluate('return readPaths.length');
     await ask('这周我答应了谁什么');
     assert.doesNotMatch(await panel(),/仅查看已授权/);
     await click('取消');
     await ask('上周三我交给你什么');
     await capture('preview');
-    assert.deepEqual(await evaluate('return sent'), []);
+    assert.deepEqual(await evaluate('return [requests, sent]'), [[], []]);
+    assert.equal(await evaluate('return readPaths.length'), beforeQuestions, 'Read before history confirmation');
     await click('仅查看已授权的 Bot 记忆/日志');
     await until(async () => (await panel()).includes('2026-12-16 的日志'));
-    const messages=await evaluate('return sent');
+    await capture('after');
+    const { requests, messages } = await evaluate('return {requests, messages: sent}');
+    assert.equal(requests.length, 3);
     assert.deepEqual(messages.map(m => m.length), [1, 3, 5]);
-    assert.doesNotMatch(messages[0][0], /合成草稿|这周我答应了谁什么/);
-    assert.doesNotMatch(messages[1][2], /合成草稿/);
+    assert.doesNotMatch(requests[0], /合成草稿/);
+    assert.doesNotMatch(requests[1], /合成草稿/);
     assert.match(messages[0][0],/RULE_42/);
     assert.match(messages[1][2],/2026-12-16/);
     assert.match(messages[2][4],/合成草稿/);
-    assert.doesNotMatch(JSON.stringify(messages),/HIDDEN|ORDINARY|PRIVATE_TOKEN/);
+    for (const request of requests) assert.doesNotMatch(request, /HIDDEN|ORDINARY|PRIVATE_TOKEN|Work\/Launch\.md|这周我答应了谁什么/);
     assert.match(await panel(),/交办了合成草稿/);
-    assert.deepEqual(await evaluate('return p.bot.grants.folders'),[]);
+    assert.deepEqual(await evaluate('return [p.bot.grants.folders,p.bot.grants.memory,p.bot.grants.log]'), [[],true,true]);
     const reads = await evaluate('return [...new Set(readPaths)].sort()');
     assert.deepEqual(reads, Object.keys(files).filter(f => f.startsWith('99-Tangrow/')).sort());
+    assert.deepEqual(await evaluate(`return [...new Set(readPaths.slice(${beforeQuestions}))].sort()`), reads);
     const notes = (await readdir(vault, { recursive: true })).filter(f => f.endsWith('.md')).sort();
     assert.deepEqual(notes, Object.keys(files).sort());
     for (const path of notes) assert.equal(await readFile(join(vault, path), 'utf8'), files[path]);
-    await capture('after');
     console.log(JSON.stringify({ requests: messages.length, messageCounts: messages.map(m => m.length),
       distinctBotReads: reads.length, unchangedNotes: notes.length, logDate: '2026-12-16', grants: [] }));
     console.log('PASS history');

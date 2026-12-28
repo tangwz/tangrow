@@ -26,7 +26,7 @@ export interface BotIndex {
     tasks: readonly (TaskSummary & { sourceKind?: 'folder' | 'linked' | 'overview' })[];
     notes: readonly { path: string }[];
   }[];
-  notes: readonly { path: string; modified: number; fields?: Record<string, unknown> | null }[];
+  notes: readonly { path: string; modified: number; referenceLinks?: readonly { id: string; link: string }[]; fields?: Record<string, unknown> | null }[];
   exclusions: ContextExclusions;
 }
 
@@ -39,13 +39,17 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
+  manualRows?(): Array<Omit<TaskEditRequest, 'edit'>>;
+  manualBatch?(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
   revision(): number;
   list(): Array<{
     id: string;
-    state: 'pending' | 'applied' | 'undone' | 'expired';
-    edits: Array<{ change: import('../engine/types').EditTaskChange; paused: boolean; skipped: boolean }>;
+    deadline?: number;
+    appliedAt?: number;
+    state: 'pending' | 'applied' | 'undoing' | 'undone' | 'expired';
+    edits: Array<{ change: import('../engine/types').EditTaskChange; restored?: boolean; paused: boolean; skipped: boolean }>;
     undoable: boolean;
     reviewing?: boolean;
     project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
@@ -58,6 +62,7 @@ export interface TaskCards {
 }
 
 export interface ViewHost {
+  legacyHistory?(): { pending: number; changes: number; file: string } | undefined;
   tasks?: TaskCards;
   ItemView: typeof ItemView;
   composition?(input: HTMLTextAreaElement): DraftComposition;
@@ -119,7 +124,7 @@ export interface BotHost {
   };
   chats?: {
     has(id: string): boolean;
-    dispatched(id: string, question: string): void;
+    dispatched(id: string, question: string): { needsRetry: boolean } | undefined;
     answered(id: string): void;
   };
   request?(connection: Connection, request: GenerateRequest, dispatch: () => Promise<void>, background?: boolean): Promise<GenerateResult>;
@@ -129,6 +134,7 @@ export interface BotHost {
   databases(): IDBFactory | undefined;
   today(): string;
   yesterdayJournal?(day: string): string;
+  currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];

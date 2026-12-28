@@ -2782,6 +2782,78 @@ test('⋯ deletes this conversation or, after asking again, all of them; a resta
   } finally { again.panel.destroy(); }
 });
 
+async function showClearDialog(root: Element) {
+  await click(root, 'More actions');
+  harness.Menu.last!.items.find(item => item.title === 'Clear all conversations')!.click!();
+  await flush();
+}
+
+test('clearing after a failed startup read shows the recovered titles for a fresh confirmation', async t => {
+  const store = memoryChatStore();
+  const first = panelHost({ store }).host.chatSessions;
+  await first.ask(first.create(), 'Before restart');
+  await first.flush();
+  first.dispose();
+  const load = store.load;
+  let fail = true;
+  store.load = async () => {
+    if (fail) { fail = false; throw Error('aborted'); }
+    return load();
+  };
+  t.mock.method(console, 'error', () => {});
+  const { host, setAsk } = panelHost({ store });
+  setAsk(async () => answer('Later', 'Recent'));
+  const { root, panel } = mountPanel(host);
+  try {
+    await host.chatSessions.load();
+    await ask(root, 'After restart');
+    await host.chatSessions.flush();
+    await showClearDialog(root);
+    assert.ok(texts(root).some(text => text.startsWith('Delete all 1 ')));
+    const oldButton = byLabel(root, 'Delete all')!;
+    oldButton.dispatchEvent(new Event('click'));
+    oldButton.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(store.records.size, 2);
+    assert.equal(host.chatSessions.list().length, 2);
+    const dialog = root.byClass('tangrow-ai-confirm')[0]!;
+    assert.ok(texts(dialog).some(text => text.startsWith('Delete all 2 ')));
+    assert.deepEqual(dialog.querySelectorAll('li').map(item => item.textContent).sort(), ['Recent', 'Seeds']);
+    assert.ok(texts(dialog).some(text => text.includes('list changed')));
+    await click(root, 'Cancel');
+    await showClearDialog(root);
+    oldButton.dispatchEvent(new Event('click'));
+    await flush();
+    assert.equal(store.records.size, 2);
+    await click(root, 'Delete all');
+    assert.equal(store.records.size, 0);
+  } finally { panel.destroy(); }
+});
+
+test('clear confirmation tracks IDs when another panel replaces a conversation or adds one', async () => {
+  const store = memoryChatStore();
+  const { host } = panelHost({ store });
+  const one = mountPanel(host);
+  const two = mountPanel(host);
+  try {
+    await ask(one.root, 'First');
+    await showClearDialog(one.root);
+    const original = host.chatSessions.list()[0]!;
+    await host.chatSessions.remove(original);
+    await ask(two.root, 'Replacement');
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 1);
+    assert.ok(texts(one.root).some(text => text.includes('list changed')));
+    await click(two.root, 'New conversation');
+    await ask(two.root, 'Another');
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 2);
+    assert.ok(texts(one.root).some(text => text.startsWith('Delete all 2 ')));
+    await click(one.root, 'Delete all');
+    assert.equal(store.records.size, 0);
+  } finally { one.panel.destroy(); two.panel.destroy(); }
+});
+
 test('after a restart a conversation whose sent note is now excluded stays read-only; storage trouble shows a notice', async () => {
   const store = memoryChatStore();
   const first = panelHost({ store, note: { path: 'Notes/Plan.md', name: 'Plan', kind: '' } });

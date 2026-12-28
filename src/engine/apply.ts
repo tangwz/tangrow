@@ -128,6 +128,14 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
+// Keep the writing receipt on a save failure. Recovery may recognize a
+// persisted row, but must never flush unrelated edits to prove an old write.
+async function confirmTask(host: EngineHost, path: string, expected: string, verifyOnly: boolean) {
+  if (!host.saveTask) return;
+  const permitted = () => !!host.allowTaskEdit?.(path, expected);
+  if (!await host.saveTask(path, expected, permitted, { verifyOnly }) || !permitted()) throw new WriteConflict();
+}
+
 function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, item: ItemState, current: string | null, fromEditor: boolean, guard?: () => boolean): WritePlan {
   if (change.kind === 'create-note') {
     if (current !== null) throw new WriteConflict();
@@ -136,13 +144,19 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
-      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
+      const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+        && (!change.fact || !!host.allowFact?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
       if (next === null) throw new WriteConflict();
       return { predicted: revisionOf(host, next), run: async () => {
         if (!allowed()) throw new WriteConflict();
-        if (current === null) await host.create(change.target, next, allowed);
+        if (change.fact) {
+          const version = await host.writeFact?.(change.target, current, next, allowed,
+            () => !!host.allowMemory?.(change.target, next, change.grant, false)).catch(() => undefined);
+          if (!version) throw new WriteConflict();
+          host.factWritten?.(change.fact.id, version);
+        } else if (current === null) await host.create(change.target, next, allowed);
         else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
       } };
     }
@@ -160,6 +174,13 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
       if (change.edit.kind === 'link') {
         const linked = await host.read(change.edit.path);
         if (linked === null || !host.allowTaskEdit?.(change.edit.path, linked)) throw new WriteConflict();
+      }
+      ownerBot: if (host.taskNow) {
+        const valid = () => allowed() && taskWindowOpen(record, host.taskNow!())
+          && (!host.taskReady || host.taskReady(change) === 'ready')
+          && (change.edit.kind !== 'tag' || !change.edit.present || !host.laterTag || change.edit.tag === host.laterTag().replace(/^#/u, ''));
+        if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+        return;
       }
       if (!allowed() || !await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
     } };
@@ -323,7 +344,15 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       expected = originalIntact ? revision : item.before;
     }
     if (item.status === 'writing') {
+      ownerBot: if (change.kind === 'edit-task' && current !== null && patchedContent(host, current, change, true) !== null) {
+        await confirmTask(host, change.target, current, true);
+      }
       if (item.predicted !== undefined && revision === item.predicted) {
+        ownerBot: if (change.kind === 'update-bot-memory' && change.fact
+          && (await host.readForWrite?.(change.target))?.fromEditor) {
+          await pause('conflict');
+          continue;
+        }
         item.status = 'done';
         item.seq = nextSeq(record);
         item.after = revision ?? undefined;
@@ -352,6 +381,10 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       continue;
     }
 
+    ownerBot: if (change.kind === 'edit-task' && host.taskNow && !taskWindowOpen(record, host.taskNow())) {
+      await pause('conflict');
+      continue;
+    }
     let plan: WritePlan;
     try { plan = planWrite(host, record, change, item, current, fromEditor, guard); }
     catch (error) {
@@ -379,6 +412,11 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
         await pause(error instanceof WriteConflict ? 'conflict' : 'error');
         continue;
       }
+    }
+    ownerBot: if (change.kind === 'edit-task' && current !== null) {
+      const expectedTask = patchedContent(host, current, change);
+      if (expectedTask === null) throw new WriteConflict();
+      await confirmTask(host, change.target, expectedTask, false);
     }
     const actual = await host.read(change.target);
     const after = revisionOf(host, actual);
@@ -417,6 +455,11 @@ export function retryFailedItems(record: ChangeSetRecord): boolean {
   return retried;
 }
 
+export function taskWindowOpen(record: ChangeSetRecord, now: number) {
+  const elapsed = now - Date.parse(record.appliedAt);
+  return elapsed >= 0 && elapsed <= UNDO_WINDOW_MS;
+}
+
 export function canUndo(record: ChangeSetRecord, now: number): boolean {
   if (record.state === 'undoing') return true;
   if (record.state !== 'applied') return false;
@@ -430,6 +473,9 @@ export interface UndoSummary { undone: string[]; skipped: string[] }
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
 export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
+  ownerBot: if (record.taskId === 'edit-task' &&
+    record.changes.some(c => c.kind === 'edit-task' && record.items[c.id]?.status === 'done' &&
+      !['done', 'skipped'].includes(record.items[c.id]?.undo ?? '') && host.taskReady?.(c) === 'busy')) throw new WriteConflict();
   record.state = 'undoing';
   await host.saveRecord(record);
   // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
@@ -490,7 +536,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     if (item.status !== 'done' || item.undo === 'done' || item.undo === 'skipped') continue;
     const current = await host.read(change.target);
     const skip = async (): Promise<void> => { item.undo = 'skipped'; await host.saveRecord(record); };
-    const finish = async (): Promise<void> => { item.undo = 'done'; await host.saveRecord(record); };
+    const finish = async (): Promise<void> => {
+      ownerBot: if (change.kind === 'edit-task' && current !== null) await confirmTask(host, change.target, current, true);
+      item.undo = 'done';
+      await host.saveRecord(record);
+    };
     const resuming = item.undo === 'writing';
     const property = propertyTarget(change);
     // Each write gives the note's new text when it knows it.
@@ -511,19 +561,30 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       continue;
     } else if (change.kind === 'update-bot-memory') {
       ownerBot: {
-        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false);
         const from = revisionOf(host, current)!;
         if (resuming) {
-          if ((item.undoMemory?.to ?? item.before) === from) { await finish(); continue; }
+          if ((item.undoMemory?.to ?? item.before) === from) {
+            if (change.fact && (await host.readForWrite?.(change.target))?.fromEditor) await skip();
+            else await finish();
+            continue;
+          }
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
-        // Edited lines can collide with a surviving duplicate. Only new, unique entries have a stable row anchor.
-        const next = allowed() && (change.original === null || item.after === revisionOf(host, current))
+        const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from) : undefined;
+        const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+          && (!change.fact || !!proof?.valid());
+        // Even a byte-identical handwritten copy can have a different file version.
+        const next = allowed() && ((!change.fact && change.original === null) || item.after === from)
           ? memoryContent(current, change, true) : null;
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {
-          if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
+          if (proof) {
+            const version = await host.writeFact?.(change.target, current, next, allowed,
+              () => !!host.allowMemory?.(change.target, next, change.grant, false));
+            if (!version) throw new WriteConflict();
+            await proof.committed(item.undoMemory!.to, version).catch(() => {});
+          } else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
           return next;
         };
 
@@ -536,6 +597,14 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         continue;
       }
       run = async () => {
+        ownerBot: if (host.taskNow) {
+          // The deadline admits a NEW undo in canUndo. An undo already begun
+          // must remain finishable after a crash, even when its week has elapsed.
+          const valid = () => !!host.allowTaskEdit?.(change.target, current)
+            && (!host.taskReady || host.taskReady(change) === 'ready');
+          if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+          return next;
+        }
         if (!await host.replace(change.target, current, next, () => true)) throw new WriteConflict();
         return next;
       };
@@ -629,7 +698,11 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
     const index = record.renamedFrom && links.indexedLinks && change.kind !== 'create-note' ? links.indexedLinks(change.target) : undefined;
     let written: string | null;
     try { written = await run(); }
-    catch { await skip(); continue; }
+    catch {
+      ownerBot: if (change.kind === 'edit-task' && host.taskReady?.(change) === 'busy') throw new WriteConflict();
+      await skip(); continue;
+    }
+    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, false);
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));

@@ -1,4 +1,6 @@
+import { typedReply, type Reply } from '../clarification';
 import { openTaskLabel } from '../../task-tools';
+import { factNotice } from './fact';
 import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
@@ -9,9 +11,11 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
+  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
   parent.addClass('tangrow-bot-assignments');
+  const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
+  const listTitle = t(showResults ? 'Assignment drafts' : 'Tasks');
   let revision = 0;
   let indicators: (() => void)[] = [];
   let listing = false;
@@ -23,6 +27,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       parent.createEl('p', { text: block.text });
       for (const { path, quote, line } of block.evidence)
         button(parent, path, () => host.revealSource(path, quote, line));
+    }
+    if (result.state === 'step-limit') {
+      note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
+        steps: result.requests, count: new Set(result.read.map(part => part.path)).size
+      }));
+      if (!result.missing) note(parent, t(result.blocks.length
+        ? 'The draft is incomplete. No remaining steps were specified.'
+        : 'No draft was returned. Review the scope before another round.'));
     }
     if (result.missing) note(parent, result.missing);
     disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
@@ -43,24 +55,44 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     const field = input(goal);
     button(parent, t('Find tasks'), () => choose(field.value));
-    for (const row of service.candidates(goal)) {
+    const options = Array.isArray(target) ? service.outlineMatches(goal) : service.candidates(goal);
+    for (const row of options) {
       button(parent, row.path + ' · ' + (row.line + 1) + '\n' + row.original, () => card(field.value.trim() || row.original, row));
     }
     button(parent, t('None of these · Add a new task'), () => card(field.value));
     button(parent, t('Cancel'), list);
   }
-  async function card(goal: string, row?: Row, resume?: Draft) {
+  function replyLabel(reply: Reply) {
+    if (reply.source === 'delegate') return t('Bot will choose and explain. This choice will not go into memory.');
+    return reply.source === 'option' ? t('Your selection · {text}', { text: reply.text }) : t('Your answer · {text}', { text: reply.text });
+  }
+  const boundary = () => note(parent, t('I can only prepare content. I cannot use external services or send it for you.'));
+  async function card(goal: string, row?: Row, resume?: Draft, reply?: Reply) {
     const ticket = reset();
     button(parent, t('Cancel'), list);
     if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
     try {
-      const plan = await service.preview(goal, row, resume, selected === row ? kind : undefined);
+      if (Array.isArray(target) && row && !service.outlineMatches(goal)
+        .some(match => match.path === row.path && match.line === row.line && match.original === row.original)) {
+        fail();
+        return;
+      }
+      const plan = await service.preview(goal, row, resume, !resume && selected === row ? kind : undefined, reply);
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
       parent.createEl('h4', { text: plan.step?.text ?? goal });
-      if (plan.priorRequired && plan.priorPaths.length) {
+      boundary();
+      if (reply) {
+        const question = resume && service.question(resume);
+        if (question) {
+          note(parent, question.question);
+          if (reply.source === 'delegate') for (const option of question.options) note(parent, option);
+        }
+        note(parent, replyLabel(reply));
+      }
+      if (plan.requiredPaths.length) {
         note(parent, t('Check access again for these sources before starting.'));
-        for (const path of plan.priorPaths) note(parent, path);
+        for (const path of plan.requiredPaths) note(parent, path);
       }
       note(parent, connection.label + ' · ' + t('Up to 12 steps'));
       if (bot.grants?.memory) note(parent, t('Approved memory'));
@@ -100,6 +132,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (before !== patch.after) parent.createEl('pre', { text: '+ ' + patch.after });
       else note(parent, t('Task line unchanged'));
       if (!patch.append && before !== patch.after) note(parent, t('Only add the tag. No new task.'));
+      if (row && !resume && !kind && goal !== row.original) button(parent, t('Not this task'), () => card(goal));
       const submit = async (lookup: boolean) => {
         if (ticket !== revision || start.disabled) return;
         start.disabled = find.disabled = true;
@@ -107,6 +140,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         note(parent, t('Working')).setAttribute('role', 'status');
         button(parent, t('Stop'), () => { service.cancel(); list(); });
         try {
+          const typedAnswer = reply?.source === 'typed' ? reply.text : undefined;
+          const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
           const result = await plan.decide(lookup ? 'lookup' : always ? 'always' : 'once', [...extra], includeDraft);
           if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
             const original = draft;
@@ -116,10 +151,17 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
             }).catch(() => {});
           }
           if (waiting !== revision) return;
-          if (result.draft) detail(result.draft);
-          else if (result.answer) { reset(); show(result.answer); button(parent, t('Assignments'), list); }
+          if (result.draft) {
+            detail(result.draft);
+            const current = revision;
+            if (capture && typedAnswer && result.draft.state === 'returned' && result.draft.outcome?.state === 'done' && result.draft.outcome.requests) {
+              const recorded = await capture(typedAnswer, { ...patch, original: patch.after }).catch(() => undefined);
+              if (recorded && current === revision && service.list.includes(result.draft) && parent.isConnected) factNotice(parent, bot, t, recorded);
+            }
+          }
+          else if (result.answer) { reset(); show(result.answer); button(parent, listTitle, list); }
         } catch {
-          if (waiting === revision) { reset(); fail(); button(parent, t('Assignments'), list); }
+          if (waiting === revision) { reset(); fail(); button(parent, listTitle, list); }
         }
       };
       const start = button(parent, before === patch.after ? t('Start') : patch.append ? t('Create and start') : t('Add tag and start'), () => submit(false), true);
@@ -191,18 +233,20 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (saved) detail(saved);
       else list();
     }
-    catch { if (ticket === revision) { reset(); fail(); button(parent, t('Assignments'), list); } }
+    catch { if (ticket === revision) { reset(); fail(); button(parent, listTitle, list); } }
   }
   function detail(item: Draft) {
     reset();
-    button(parent, t('Assignments'), list);
+    button(parent, listTitle, list);
     const heading = parent.createEl('h4', { text: status(item) });
     indicator(heading, item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
-    if (item.state === 'returned' && !service.busy) void service.mark(item).catch(fail);
+    if (item.state === 'returned' && !item.opened) void service.mark(item).catch(fail);
     note(parent, item.patch.path);
     if (item.patch.original && item.patch.original !== item.patch.after) parent.createEl('pre', { text: item.patch.original });
     parent.createEl('pre', { text: item.patch.after });
+    boundary();
+    if (item.reply) note(parent, replyLabel(item.reply));
     if (item.outcome) show(item.outcome);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) {
@@ -268,11 +312,27 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         }, true);
       } catch { fail(); }
     }, true);
-    if (item.state === 'decision' && item.outcome?.blocks.length) button(parent, t('Use what is ready'), async () => {
-      try { await service.acceptPartial(item); list(); } catch { fail(); }
-    });
+    if (item.previous?.outcome) disclosure(parent, t('Previous draft and sources'), [
+      ...item.previous.outcome.blocks.map(block => block.text),
+      ...new Set([...item.previous.outcome.read, ...item.previous.outcome.listed].map(part => part.path))
+    ], '');
+    if (item.state === 'decision' && (item.previous ?? item).outcome?.blocks.length)
+      button(parent, item.previous ? t('Use previous draft') : t('Use what is ready'), async () => {
+        try { await service.acceptPartial(item); list(); } catch { fail(); }
+      });
+    const ticket = revision;
+    const proceed = (reply?: Reply) => {
+      if (ticket === revision) void card(item.goal, undefined, item, reply);
+    };
+    const question = item.outcome?.question && service.question(item);
+    if (question) {
+      for (const text of question.options)
+        button(parent, t('Choose · {text}', { text }), () => proceed({ source: 'option', text }));
+      button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
+    }
     const field = input('');
-    button(parent, t('Continue with fresh access'), () => card(item.goal + ' ' + field.value, undefined, item));
+    const next = item.outcome?.state === 'step-limit' ? 'Review access for another round' : 'Continue with fresh access';
+    button(parent, t(next), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });
@@ -283,7 +343,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   function list() {
     reset();
     listing = true;
-    parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
+    parent.createEl('h3', { text: listTitle });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
     if (showResults) for (const item of service.list) {
       if (item.relay) liveRelay(item, false);
@@ -292,7 +352,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     const items = service.list.filter(item => !showResults || item.state === 'returned')
       .sort((a, b) => order[a.state] - order[b.state] || a.at - b.at);
     let group = -1;
-    if (!items.length && !showResults) note(parent, t('No assignments yet.'));
+    if (!items.length && !showResults) note(parent, t('No tasks for Bot yet.'));
     for (const item of items) {
       if (!showResults && group !== order[item.state]) {
         group = order[item.state];
@@ -339,5 +399,5 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
   };
   service.addEventListener('change', changed);
-  return Object.assign(() => service.removeEventListener('change', changed), { refresh: () => { for (const update of indicators) update(); } });
+  return Object.assign(() => { revision++; service.removeEventListener('change', changed); }, { refresh: () => { for (const update of indicators) update(); } });
 }

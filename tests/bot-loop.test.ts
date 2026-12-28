@@ -29,6 +29,7 @@ function fixture() {
   const controller = new AbortController();
   const scope: LookupScope = { folders: ['Work'], memory: false, log: false, channel: 'main' };
   const sent: string[] = [];
+  const history: string[] = [];
   const reads: string[] = [];
   const index: BotIndex = {
     ready: true, laterTag: '', tasks: [], original: () => undefined,
@@ -55,12 +56,13 @@ function fixture() {
     request: async (req, dispatch) => {
       await dispatch();
       sent.push(req.messages.at(-1)!.content);
+      history.push(req.messages.map(message => message.content).join('\n'));
       const next = steps.shift();
       const json = typeof next === 'function' ? next(req) : next;
       return { json, usage: { input: 3, output: 1 } };
     }
   });
-  return { files, denied, reads, sent, input, scope, run, controller, index };
+  return { files, denied, reads, sent, history, input, scope, run, controller, index };
 }
 
 test('ids must have been dispatched, search never quotes, same response cannot read a guessed id', async () => {
@@ -265,6 +267,67 @@ test('neighbors use the source folder, decoded fragments, root paths and unambig
   assert.match(f.sent.at(-1)!, /Agenda/);
 });
 
+test('a unique Wiki path suffix keeps aliases, anchors, evidence and both directions of neighbor search', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  const memo = 'Work/Memo.md';
+  const body = 'memo-seed [[Alpha/Details|Read the record]] and [[Alpha/Details.md#Budget|Open budget]]';
+  f.files.set(memo, body);
+  f.files.set(target, 'target-seed');
+  f.files.set('Work/ExtraAlpha/Details.md', 'not a path segment match');
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(memo);
+  assert.equal(source.body, body);
+  assert.deepEqual([...source.links], [target]);
+  const result = await f.run(look(search('memo-seed')), look(read('N1'), search('', 'N1')),
+    finish({ note: 'N1', quote: 'Read the record' }));
+  assert.ok(f.sent[2]!.includes(body));
+  assert.ok(f.sent[2]!.includes('Work/Projects/Alpha'));
+  assert.doesNotMatch(f.sent[2]!, /ExtraAlpha/);
+  assert.equal(result.dropped, 0);
+  await f.run(look(search('target-seed')), look(search('', 'N1')), finish());
+  assert.match(f.sent.at(-1)!, /Memo/);
+});
+
+test('Wiki suffixes respect excluded duplicates, exact roots and explicit relative paths', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  f.files.set(target, 'allowed');
+  f.files.set('Work/Archive/Alpha/Details.md', 'excluded');
+  f.files.set('Work/Projects/Beta/Details.md', 'other');
+  f.files.set(agenda, 'Read [[Alpha/Details#Budget|Ambiguous]] [[./Beta/Details|Relative]] [[/Beta/Details|Root]] [Inline](Beta/Details.md)');
+  const access = () => new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal((await access()).body, 'Read […] […] […] […]');
+  f.scope.selected = [agenda];
+  await f.run(finish());
+  assert.doesNotMatch(f.history.join(''), /Ambiguous|Relative|Root|Inline|Alpha\/Details/);
+  assert.equal(f.reads.includes('Work/Archive/Alpha/Details.md'), false);
+  f.scope.selected = undefined;
+  f.scope.folders = ['Work', 'Alpha'];
+  f.files.set('Alpha/Details.md', 'root');
+  f.files.set('Work/Alpha/Details.md', 'relative');
+  f.files.set(agenda, '[[Alpha/Details]] [[./Alpha/Details]]');
+  assert.deepEqual([...(await access()).links], ['Alpha/Details.md', 'Work/Alpha/Details.md']);
+});
+
+test('revoking the actual target of a shortened Wiki link blocks a follow-up', async () => {
+  const f = fixture();
+  const target = 'Work/Projects/Alpha/Details.md';
+  f.files.set(target, 'target');
+  f.files.set(agenda, 'Read [[Alpha/Details|Original alias]]');
+  const result = await f.run(look(search('Agenda')), look(read('N1')), () => {
+    f.denied.add(target);
+    return look(read('N1'));
+  }, finish());
+  assert.ok(f.sent[2]!.includes('Original alias'));
+  assert.equal(result.state, 'excluded');
+  assert.equal(result.requests, 3);
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal(source.body, 'Read […]');
+  assert.deepEqual([...source.links], []);
+  await f.run(look(search('Agenda')), look(read('N1'), search('', 'N1')), finish());
+  assert.doesNotMatch(f.sent.at(-1)!, /Original alias|Alpha\/Details|Projects\/Alpha/);
+});
+
 test('redact explicit targets and labels in bodies, tasks and memory without changing prose or files', async () => {
   const f = fixture();
   const raw = 'keep natural words [[Hidden|secret]] [masked](./Hidden.md#top) ![[Archive/Old]]\n- [ ] call [masked](../Else/Outside.md) and [[Details]]';
@@ -329,6 +392,45 @@ for (const [name, link, definitions = ''] of [
     assert.equal(f.files.get(agenda), text);
   });
 }
+
+test('footnote links keep public labels and withhold the entire private span on every dispatch', async () => {
+  const f = fixture();
+  const body = ['Intro', '', '[^1]: [Dr. Smith](../Private/Client.md)', '', '[^2]: [Dr. Lee](./Details.md)',
+    '', '[^3]: [[Details]]', '', '- [ ] confirm payment', '', '[^4]: <[internal]/Client.md>'].join('\r\n');
+  f.files.set('Private/Client.md', 'never read');
+  f.files.set(agenda, body);
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  const result = await f.run(look({ tool: 'tasks', query: 'payment' }), look(read('N1', 1)),
+    finish(...['Smith', 'Client.md', 'Dr. Lee'].map(quote => ({ note: 'N1', quote }))));
+  assert.equal(result.requests, 3);
+  assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Smith|Client\.md|Private/);
+  assert.deepEqual(result.blocks[0]!.evidence, [{ path: agenda, quote: 'Dr. Lee' }]);
+  assert.equal(result.dropped, 2);
+  assert.ok(f.sent[0]!.includes('[^2]: [Dr. Lee](./Details.md)'));
+  assert.ok(f.sent[0]!.includes('[^3]: [[Details]]'));
+  assert.deepEqual(result.steps[1]!.sent[0]!.lines, [9]);
+  assert.equal(f.reads.includes('Private/Client.md'), false);
+  assert.equal(f.files.get(agenda), body);
+});
+
+test('crossing references extend each mask through the last overlap without following a hidden neighbor', async () => {
+  const f = fixture();
+  const text = ['Before [one][deny][two](./Stray.md) after [public](./Details.md)',
+    '> Check [one][deny](../Private/Client.md "Dr.', '> Smith") today', '',
+    '[deny]: ../Private/Client.md', '[two]: ../Private/Client.md', '', '- [ ] confirm payment'].join('\r\n');
+  f.files.set(agenda, text);
+  f.files.set('Private/Client.md', 'never read');
+  f.files.set('Work/Stray.md', 'unrelated');
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+  assert.equal(source.body, 'Before […] after [public](./Details.md)\r\n> Check […]\r\n>  today\r\n\r\n[…]\r\n[…]\r\n\r\n- [ ] confirm payment');
+  assert.deepEqual([...source.links], ['Work/Details.md']);
+  assert.deepEqual([...new Set(f.reads)], [agenda, 'Work/Details.md']);
+  const result = await f.run(look({ tool: 'tasks', query: 'payment' }), look(read('N1'), search('', 'N1')),
+    finish({ note: 'N1', quote: 'confirm payment' }, { note: 'N1', quote: 'Smith' }));
+  assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Stray|Smith|Client|Private|deny/);
+  assert.match(f.sent.at(-1)!, /N2 \| Details/);
+  assert.deepEqual(result.blocks[0]!.evidence, [{ path: agenda, quote: 'confirm payment', line: 8 }]);
+});
 
 test('the first definition wins and a valid multiline reference is preserved next to a masked one', async () => {
   const f = fixture();
@@ -406,6 +508,45 @@ test('a continued private definition title stays hidden without taking the neigh
   assert.match(f.sent[0]!, /Call \[…\] or \[manual\]\[m\]\./);
   assert.ok(f.sent[0]!.includes('> Keep this sentence.'));
   assert.ok(f.sent[0]!.includes('>   "Public title"\n> More public text.'));
+});
+
+for (const [name, title] of [
+  ['double quotes on the destination line', ' "Alice Smith\nclient record"'],
+  ['double quotes on the next line', '\n  "Alice Smith\nclient record"'],
+  ['single quotes', " 'Alice Smith\\'s\nclient record'"],
+  ['parentheses', '\n  (Alice Smith\nclient \\) record)'],
+  ['one line', ' "Alice Smith client record"']
+] as const) {
+  test('reference titles end at the closing delimiter for ' + name, async () => {
+    const f = fixture();
+    const visible = title.replace('Alice Smith', 'Public').replace('client', 'help').replace('record', 'guide');
+    const body = ['Call [HiddenAlias][c] and [manual][m]', '', '[c]: ../Private/Client.md' + title,
+      'Keep this sentence.', '', '[m]: Details.md' + visible, '[m]: Hidden.md', '- [ ] confirm payment'].join('\n');
+    f.files.set(agenda, body);
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    const result = await f.run(look({ tool: 'tasks', query: 'payment' }),
+      finish({ note: 'N1', quote: 'Alice Smith' }, { note: 'N1', quote: 'Keep this sentence.' }));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Alice|Smith|client|record|Hidden|Private/);
+    assert.ok(f.sent[0]!.includes('Call […] and [manual][m]'));
+    assert.ok(f.sent[0]!.includes('[m]: Details.md' + visible));
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+    assert.deepEqual(result.blocks[0]!.evidence, [{ path: agenda, quote: 'Keep this sentence.' }]);
+  });
+}
+
+test('title continuations respect quote depth, blank lines, fences and log headings', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.scope.selected = [log];
+  f.files.set(log, ['## What happened today', '> [c]: ../../Private/Client.md', '> "Alice Smith', '> client record"',
+    '> Keep quote', '', '[a]: ../../Private/Client.md', '"Keep this', '', 'ordinary paragraph"', '',
+    '[b]: ../../Private/Client.md', '"Keep opening', '~~~', 'code', '~~~', 'Keep closing"', '',
+    '> [d]: ../../Private/Client.md', '> "Keep quoted', 'Keep unquoted"', '',
+    '[e]: https://example.org "See', '## Personal', 'private section"', 'Confidential details', '[[Work/Details]]',
+    '## What happened today', '- [ ] After'].join('\r\n'));
+  await f.run(finish());
+  assert.doesNotMatch(f.sent[0]!, /Alice|client record|Private|Confidential|Personal|private section|Work\/Details/);
+  assert.match(f.sent[0]!, /Keep quote.*Keep this.*ordinary paragraph.*Keep opening.*Keep closing.*Keep quoted.*Keep unquoted.*After/s);
 });
 
 test('blank quote lines and increases of depth separate independent paragraphs', async () => {
@@ -558,6 +699,277 @@ test('memory and logs are not an alternative to a required folder choice', async
   assert.equal(f.sent.length, 0);
 });
 
+test('a nested list after a blank retains multiline links relative to its parent indentation', async () => {
+  for (const [parent, indent] of [['- Parent', '    '], ['1. Parent', '     '], ['- Parent', '\t']] as const) {
+    const f = fixture();
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    f.files.set(agenda, [parent, '', indent + '- Review [HiddenAlias', indent + '  today](../Private/Client.md)',
+      indent + '- Read [public', indent + '  manual](./Details.md)', '', 'Keep the rest'].join('\r\n'));
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+    assert.deepEqual([...source.links], ['Work/Details.md']);
+    await f.run(finish());
+    assert.doesNotMatch(f.sent[0]!, /HiddenAlias|Private|Client/);
+    assert.match(f.sent[0]!, /Review \[…\].*Read \[public.*manual\]\(\.\/Details\.md\).*Keep the rest/s);
+  }
+});
+
+test('a quote in a list item keeps its definitions and wrapped private title together', async () => {
+  for (const [start, next] of [['- > ', '  > '], ['- Parent\n\n    > ', '    > '], ['> - ', '>   ']] as const) {
+    const f = fixture();
+    f.files.set(agenda, 'Call [HiddenAlias][c]\n\n' + start + '[c]: ../Private/Client.md "Alice\n'
+      + next + 'Smith"\n' + next + 'Keep this sentence.');
+    f.scope.selected = [agenda];
+    await f.run(finish());
+    assert.doesNotMatch(f.sent[0]!, /Hidden|Private|Client|Alice|Smith/);
+    assert.match(f.sent[0]!, /Call \[…\].*Keep this sentence/s);
+  }
+});
+
+test('noninitial ordered markers still protect possible references after paragraphs, code and definitions', async () => {
+  for (const first of ['A sentence', '    sample', '[doc]: https://example.org']) {
+    const f = fixture();
+    f.files.set(agenda, [first, '2. [c]: ../Private/Client.md "Alice', '   Smith"', '',
+      'Call [HiddenAlias][c]', '', '3. [ ] Keep task'].join('\n'));
+    f.scope.selected = [agenda];
+    const result = await f.run(look({ tool: 'tasks', query: 'Keep' }), finish());
+    assert.doesNotMatch(f.history.join(''), /Hidden|Private|Client|Alice|Smith/);
+    assert.match(f.sent[0]!, /Call \[…\]/);
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [7]);
+  }
+});
+
+test('indented and fenced examples under lists cannot claim the first real definition', async () => {
+  const f = fixture();
+  f.files.set(agenda, ['- Parent', '', '      [c]: https://example.org', '', '    - Child', '',
+    '          [c]: https://example.org', '', '      ~~~md', '      [c]: https://example.org', '      ~~~', '',
+    '    - [m]: Details.md', '', 'Call [HiddenAlias][c] or [manual][m]', '',
+    '[c]: ../Private/Client.md', '[m]: Hidden.md'].join('\n'));
+  f.scope.selected = [agenda, 'Work/Details.md'];
+  await f.run(finish());
+  assert.doesNotMatch(f.sent[0]!, /Hidden|Private|Client/);
+  assert.ok(f.sent[0]!.includes('Call […] or [manual][m]'));
+});
+
+for (const [name, first, next] of [
+  ['ordered sibling', '1. First\n   continued\n2. > ', '   > '],
+  ['nested item with a tab', '- Parent\n  -\t', '    '],
+  ['quoted item with a tab', '> -\t', '>   ']
+] as const) {
+  test(name + ' keeps the reference alias, destination and title under the same access rule', async () => {
+    for (const gap of [' ', '\n' + next]) for (const path of ['../Private/Client.md', './Details.md']) {
+      const restricted = path.startsWith('..');
+      const f = fixture();
+      f.files.set('Private/Client.md', 'never read');
+      f.scope.selected = [agenda, 'Work/Details.md'];
+      const alias = restricted ? 'HiddenAlias' : 'Manual';
+      const title = restricted ? 'Private title' : 'Public title';
+      const body = ['See [' + alias + '][c]', '', first + '[c]: ' + path + gap + '"' + title + '"',
+        next + 'Keep this sentence.', '', '- [ ] confirm payment'].join('\n').replaceAll('\n', '\r\n');
+      f.files.set(agenda, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+      const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: title }));
+      assert.equal(result.requests, 2);
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+      assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+      if (restricted) assert.match(source.body, /See \[…\]/);
+      else {
+        assert.equal(source.body, body);
+        assert.ok(f.history.every(text => text.includes('See [Manual][c]') && text.includes('Public title')));
+      }
+      assert.equal(result.dropped, restricted ? 1 : 0);
+      assert.ok(f.history.every(text => text.includes('Keep this sentence.')));
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+      assert.equal(f.reads.includes('Private/Client.md'), false);
+    }
+  });
+}
+
+for (const includeMemory of [false, true]) {
+  test('Setext in a list hides the entire item paragraph with memory ' + includeMemory, async () => {
+    for (const continuation of [[], ['      title']]) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const lines = ['## What happened today', '- Parent', '', '    - Private', ...continuation, '      ===',
+        '      Confidential details', '      [[Work/Details]]', '## What happened today', '- [ ] Public action'];
+      f.files.set(log, lines.join('\n'));
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Private' }));
+      assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Private|Confidential|Work\/Details/);
+      assert.deepEqual(source.rows, includeMemory ? [0, 1, lines.length - 2, lines.length - 1] : [1, lines.length - 1]);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [lines.length]);
+      assert.ok(f.history.every(text => text.includes('Parent') && text.includes('Public action')));
+      assert.equal(result.dropped, 1);
+    }
+  });
+}
+
+for (const includeMemory of [false, true]) {
+  test('only a single nonempty task gets a list divider with memory ' + includeMemory, async () => {
+    for (const heading of ['[1]\n  Client details', '[ ] Do it\n  Client details', '[ ] Do it\nClient details',
+      '[ ]', '[ ] \t', '[1] Client', '[c] Client']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## What happened today', '- [/] First action', '  ---', '- ' + heading, '  ---',
+        '  Confidential details', '  [[Work/Details]]', '## What happened today', '- [ ] Last action'].join('\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Confidential|Client|Do it|Work\/Details/);
+      assert.deepEqual([...source.links], []);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [2, body.split('\n').length]);
+    }
+  });
+}
+
+for (const [name, samples] of [
+  ['numbered lines continuing a quote', [
+    '> See [Alias\n2. Budget](target)',
+    '>> See [Alias\n> 3) Budget\n>> later](target)',
+    '> See [Alias\ncontinued\n> 2. Budget](target)',
+    '- Parent\n  > See [Alias\n  7. Budget](target)'
+  ]],
+  ['numbered references after closed blocks', [
+    'See [Alias][c]\n\n-     example\n  2. > [c]: target',
+    'See [Alias][c]\n\n> -     example\n>   3) > [c]: target',
+    'See [Alias][c]\n\n- Parent\n\n      example\n  2. > [c]: target',
+    'See [Alias][c]\n\n1.     example\n   7. > [c]: target',
+    'See [Alias][c]\n\n- Parent\n  ===\n  2. > [c]: target',
+    'See [Alias][c]\n\n- [x]: https://example.org\n  2. > [c]: target',
+    'See [Alias][c]\n\n- [x]: https://example.org\n      code\n  2. > [c]: target'
+  ]]
+] as const) {
+  test(name + ' respect access on the first request and follow-up', async () => {
+    for (const sample of samples) for (const restricted of [true, false]) {
+      const f = fixture();
+      f.scope.selected = [agenda, 'Work/Details.md'];
+      f.files.set('Private/Client.md', 'never read');
+      const text = sample.replace('Alias', restricted ? 'HiddenAlias' : 'Manual')
+        .replace('target', restricted ? '../Private/Client.md' : './Details.md');
+      const body = (text + '\n\n- [ ] confirm payment').replaceAll('\n', '\r\n');
+      f.files.set(agenda, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+      const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: 'HiddenAlias' }));
+      assert.equal(result.requests, 2);
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+      assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+      if (!restricted) assert.equal(source.body, body);
+      assert.ok(f.history.every(text => text.includes(restricted ? 'See […]' : 'See [Manual')));
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+      assert.equal(result.dropped, 1);
+      assert.equal(f.reads.includes('Private/Client.md'), false);
+    }
+  });
+}
+
+test('text after a definition starts a fresh log paragraph outside its list', async () => {
+  for (const includeMemory of [false, true]) {
+    for (const first of ['- [r]: https://example.org', '1. [r]: https://example.org', '> - [r]: https://example.org', '- [r]: https://example.org "one\n  title"']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## What happened today', first, 'Client details', '  ===', 'Confidential details', '[[Work/Details]]',
+        '## What happened today', '- [ ] Public action'].join('\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Client|Confidential|Work\/Details/);
+      assert.deepEqual([...source.links], []);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+    }
+  }
+});
+
+test('each completed definition releases the next numbered item at arbitrary nesting depths', async () => {
+  for (const depth of [2, 5, 16]) for (const restricted of [true, false]) {
+    const f = fixture();
+    f.files.set('Private/Client.md', 'never read');
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    const chain = ['> [a]: https://example.org'];
+    let indent = '';
+    for (let i = 1; i < depth; i++) {
+      const marker = (i + 1) + '. ';
+      chain.push(indent + marker + '> [b' + i + ']: https://example.org');
+      indent += ' '.repeat(marker.length);
+    }
+    const alias = restricted ? 'HiddenAlias' : 'Manual';
+    const target = restricted ? '../Private/Client.md' : './Details.md';
+    const body = ['See [' + alias + '][c]', '', ...chain, indent + (depth + 1) + '. > [c]: ' + target,
+      '', 'Keep normal prose', '- [ ] confirm payment'].join('\r\n');
+    f.files.set(agenda, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(agenda);
+    const result = await f.run(look({ tool: 'tasks', query: 'payment' }), finish({ note: 'N1', quote: alias }));
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Private|Client\.md/);
+    assert.deepEqual([...source.links], restricted ? [] : ['Work/Details.md']);
+    if (!restricted) assert.equal(source.body, body);
+    assert.equal(result.dropped, restricted ? 1 : 0);
+    assert.ok(f.history.every(text => text.includes('Keep normal prose')));
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+  }
+});
+
+test('a numbered reference after a quoted Setext heading cannot reopen the log section', async () => {
+  for (const memoryAllowed of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: memoryAllowed, selected: memoryAllowed ? [log, memory] : [log] });
+    f.files.set(log, ['## What happened today', '- Keep this', '', '> - [ ] Do it', 'Client details',
+      '>   ===', '>   2. > [c]: ../../Private/Client.md', 'Confidential details',
+      '## What happened today', '- [ ] Visible action'].join('\r\n'));
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish());
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Do it|Client|Private|Confidential/);
+    assert.ok(f.history.every(text => text.includes('Keep this') && text.includes('Visible action')));
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [10]);
+  }
+});
+
+test('a task divider in a nested list leaves both task rows and their public references available', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, ['## What happened today', '- Parent', '', '    - [ ] First action [[Work/Details]]',
+    '      ---', '    - [ ] Second action', '---', '- [ ] Last action'].join('\n'));
+  const result = await f.run(look({ tool: 'tasks', query: 'action' }), look(read('N1')), finish());
+  assert.deepEqual(result.steps[1]!.sent.map(part => part.lines), [[4], [6], [8]]);
+  assert.ok(f.sent.at(-1)!.includes('First action [[Work/Details]]'));
+});
+
+test('a nested heading closes log access and an indented example cannot reopen it', async () => {
+  const f = fixture();
+  Object.assign(f.scope, { log: true, selected: [log] });
+  f.files.set(log, ['## What happened today', '- Parent', '', '    ## Private', '    Confidential details',
+    '    ## What happened today', '    More confidential text', '', '## What happened today', 'Resume'].join('\n'));
+  await f.run(finish());
+  assert.doesNotMatch(f.sent[0]!, /Private|confidential/i);
+  assert.match(f.sent[0]!, /Parent.*Resume/s);
+});
+
+test('nested log tasks stay on their source rows across code examples and list exits', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, ['## What happened today', '- Parent', '', '    - [ ] Nested public action', '',
+    '          - [ ] Code example', '', '    - [ ] Second action', '', 'Outside', '',
+    '    - [ ] More code', '', '- [ ] Last action'].join('\n'));
+  const result = await f.run(look({ tool: 'tasks', query: 'action' }), look(read('N1')),
+    finish(...['Nested public action', 'Second action', 'Last action'].map(quote => ({ note: 'N1', quote }))));
+  assert.deepEqual(result.blocks[0]!.evidence.map(item => item.line), [4, 8, 14]);
+  assert.doesNotMatch(f.history.join(''), /Code example|More code/);
+});
+
+for (const includeMemory of [false, true]) {
+  test('a single Setext dash with trailing whitespace ends log access with memory ' + includeMemory, async () => {
+    for (const marker of ['- ', '-\t', '   -  ']) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      f.files.set(log, ['## What happened today', '', 'Private', marker, 'Confidential details', '[[Work/Details]]',
+        '## What happened today', '- [ ] Visible', '---', '- [ ] Still visible'].join('\r\n'));
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      assert.deepEqual(source.rows, includeMemory ? [0, 6, 7, 9] : [7, 9]);
+      await f.run(look({ tool: 'tasks', query: 'visible' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(f.history.join(''), /Private|Confidential|Work\/Details/);
+      assert.match(f.sent[0]!, /Visible.*Still visible/s);
+    }
+  });
+}
+
 test('a thematic break after a log task preserves both tasks and their original line numbers', async () => {
   const f = fixture();
   f.scope.log = true;
@@ -567,6 +979,14 @@ test('a thematic break after a log task preserves both tasks and their original 
   assert.match(f.sent[1]!, /Send invoice.*Call Pat/s);
   assert.deepEqual(result.blocks[0]!.evidence.map(item => item.line), [2, 4]);
   assert.deepEqual(result.read, [{ path: log, date: '2026-12-19', how: 'tasks', lines: [2, 4] }]);
+});
+
+test('a rule outside a list does not underline the last continuation inside the list', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, '## What happened today\n- [ ] Send invoice\n  public detail\n---\n- [ ] Call Pat');
+  const result = await f.run(look({ tool: 'tasks', query: 'invoice Pat' }), finish());
+  assert.deepEqual(result.read, [{ path: log, date: '2026-12-19', how: 'tasks', lines: [2, 5] }]);
 });
 
 test('real Setext headings end the granted section for log facts and memory records', async () => {
@@ -621,6 +1041,298 @@ test('a real ordered list may start after a blank or interrupt a paragraph at on
   f.files.set(log, '## What happened today\nFact\n1. First\n---\nPublic\n\n2. Second\n---\n- [ ] Still visible');
   const access = new LookupAccess(f.input.vault, f.input.scope, f.controller.signal);
   assert.deepEqual((await access.require(log)).rows, [1, 2, 4, 6, 8]);
+});
+
+test('hidden continuations preserve private Setext boundaries in logs', async () => {
+  for (const includeMemory of [false, true]) for (const heading of [
+    'Private notes <!--\ninternal -->\n---', '私人记录 %%\n说明 %%\n===', '- Private <span hidden>\n  note</span>\n  ===',
+    '> Private notes %%\n> internal %%\n> ---'
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '- Before', '', heading, 'Confidential details', '[[Work/Details]]',
+      '## 今天发生的事', '- [ ] Visible action'].join('\r\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+    assert.equal(result.dropped, 1);
+    assert.ok(f.history.every(text => text.includes('Before') && text.includes('Visible action')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Private|私人记录|Work\/Details/);
+    assert.deepEqual(result.steps[1]!.sent[0]!.lines, [body.split('\n').length]);
+  }
+});
+
+test('headings inside open markup can end log access but never grant it', async () => {
+  for (const includeMemory of [false, true]) for (const [tag, boundary] of [
+    ['em', '## Recorded'], ['span', '## 记下的'], ['em', '## What happened today'], ['span', '## Private'],
+    ['strong', 'Private notes\n---'], ['em', '> Private notes\n> ==='], ['span', '- Private notes\n  ---']
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '- Before', 'Done <' + tag + '>today', '', boundary, 'First item</' + tag + '>',
+      'Confidential details', '- [ ] Confidential action', '[[Work/Details]]', '## 今天发生的事', '- [ ] Public action',
+      '## Personal', 'Confidential tail'].join('\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Confidential details' }, { note: 'N1', quote: 'Public action' }));
+    assert.ok(f.history.every(text => text.includes('Before') && text.includes('Public action')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Private|Work\/Details|First item/);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [body.split('\n').length - 2]);
+  }
+});
+
+test('a fence inside a log comment cannot split a restricted link at a withheld row', async () => {
+  for (const comment of ['<!--\n~~~\n-->', '%%\n~~~\n%%']) {
+    const f = fixture();
+    f.index.exclusions.aiExcludedFolders = ['Private'];
+    f.files.set('Private/Client.md', 'excluded');
+    Object.assign(f.scope, { log: true, selected: [log] });
+    const body = ['## What happened today', '- Before', comment, 'Read [memory', 'plan](../../Private/Client.md)',
+      'Keep nearby', '- [ ] Review [memory', 'plan](../../Work/Agenda.md) safely', '## What happened today',
+      '- [ ] Public action'].join('\r\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Private/Client.md' }, { note: 'N1', quote: 'Public action' }));
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*safely.*Public action/s.test(text)));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Private|Client\.md|Agenda\.md|plan\]/);
+    assert.deepEqual([...new Set(f.reads)], [log]);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [body.split('\n').length]);
+  }
+});
+
+test('a link crossing a hidden section boundary leaves neither an alias nor a neighbor', async () => {
+  const f = fixture();
+  f.scope.log = true;
+  f.files.set(log, ['## What happened today', 'Read [HiddenAlias', '<span hidden>', '## Private', '</span>',
+    'plan](../../Work/Agenda.md)', 'Confidential details', '## 今天发生的事', 'Keep this'].join('\n'));
+  const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+  assert.equal(source.body, 'Read […]\nKeep this');
+  assert.deepEqual([...source.links], []);
+  assert.deepEqual(f.reads, [log]);
+});
+
+test('angle destinations with spaces preserve log sections and still require source access', async () => {
+  const target = 'Project Files/Agenda.md';
+  for (const allowed of [false, true]) for (const link of ['[Agenda](<Project Files/Agenda.md>)',
+    'See [Agenda]\n\n[Agenda]: <Project Files/Agenda.md>', '[Agenda](\n<Project Files/Agenda.md> "title")',
+    'See [Agenda]\n\n[Agenda]:\n  <Project Files/Agenda.md> "title"']) {
+    const f = fixture();
+    f.files.set(target, 'Meeting materials');
+    Object.assign(f.scope, { log: true, selected: allowed ? [log, target] : [log] });
+    const body = ['## What happened today', '- Before', '', link, 'Keep nearby', '- [ ] First action',
+      '## Personal', 'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n');
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Last action' }, { note: 'N1', quote: 'Confidential details' }));
+    assert.deepEqual([...source.links], allowed ? [target] : []);
+    assert.equal(f.reads.includes(target), allowed);
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*First action.*Last action/s.test(text)));
+    if (allowed) assert.ok(f.history.every(text => text.includes(link.replace('\n\n', '\n'))));
+    else assert.doesNotMatch(f.history.join(''), /Agenda|Project Files/);
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential/);
+    assert.equal(result.dropped, 1);
+    const last = body.split('\n').length;
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [last - 4, last]);
+  }
+});
+
+test('a standalone HTML comment before a log definition preserves public task rows and target scope', async () => {
+  const target = 'Team Files/Plan.md';
+  for (const eol of ['\n', '\r\n']) for (const comment of ['<!-- references -->', '  <!-- references --> \t']) {
+    for (const mode of ['log', 'both', 'tasks']) {
+      const f = fixture();
+      f.files.set(target, 'Plan body');
+      f.scope.log = true;
+      if (mode !== 'tasks') f.scope.selected = mode === 'both' ? [log, target] : [log];
+      f.files.set(log, ['# Log', '## What happened today', '- [ ] Before task', '', comment, '[plan]: <Team Files/Plan.md>',
+        '', '- [ ] Middle task [Work plan][plan]', '## Personal', '- [ ] Confidential task', '', '## 今天发生的事',
+        '- [ ] After task'].join(eol));
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'task' }),
+        finish(...['Before task', 'Middle task', 'Confidential task', 'After task'].map(quote => ({ note: 'N1', quote }))));
+      assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [3, 8, 13]);
+      assert.match(f.sent[1]!, /Before task.*Middle task.*After task/s);
+      assert.equal(result.dropped, 1);
+      if (mode === 'tasks') assert.deepEqual(result.blocks[0]?.evidence.map(e => e.line), [3, 8, 13]);
+      else assert.match(f.sent[0]!, /Before task.*Middle task.*After task/s);
+      const visible = source.body + f.history.join('') + JSON.stringify(result);
+      assert.doesNotMatch(visible, /Confidential|<!-- references/);
+      assert.deepEqual([...source.links], mode === 'both' ? [target] : []);
+      assert.equal(f.reads.includes(target), mode === 'both');
+      if (mode === 'both') assert.match(f.sent[0]!, /\[plan\]: <Team Files\/Plan\.md>.*\[Work plan\]\[plan\]/s);
+      else assert.doesNotMatch(visible, /Team Files|Work plan|Plan body/);
+    }
+  }
+});
+
+test('an angle definition continuing log prose cannot release a hidden heading or task', async () => {
+  for (const eol of ['\n', '\r\n']) for (const [paragraph, close] of [
+    ['Regular prose\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['Regular prose\n[label]: <div hidden section.md>', '</div>'],
+    ['Regular prose <!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['Regular prose\n<!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references --> trailing prose\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- one --> text <!-- two -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['%% references %%\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<span hidden>text</span>\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references -->\n    [label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!-- references -->\n[label]: <Project Files/Agenda.md> trailing text', '</Project>'],
+    ['<!-- references -->\n[label]: <div hidden section.md>', '</div>'],
+    ['<!-- references -->\n[label]: <span hidden>', '</span>'],
+    ['<!-- references -->\n[label]: <div title="Team Files/Plan.md">', '</div>'],
+    ['Regular prose <!--\n\n<!-- references -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!--\n-->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['<!--\n## Personal -->\n[label]: <Project Files/Agenda.md>', '</Project>'],
+    ['%%\n## Personal %%\n[label]: <div hidden section.md>', '</div>'],
+    ["Regular prose\n[label]:\n  <Team Files/Pat's Plan.md>", '</Team>']
+  ]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, selected: [log] });
+    const body = ['## 今天发生的事', '- [ ] Before', '## Personal', paragraph, '## What happened today',
+      '- [ ] ConfidentialMarker', close, 'Confidential tail', '## 今天发生的事', '- [ ] After'].join('\n').replaceAll('\n', eol);
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: '' }),
+      finish({ note: 'N1', quote: 'ConfidentialMarker' }, { note: 'N1', quote: 'After' }));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Agenda|Plan\.md/);
+    assert.ok(f.history.every(text => /Before.*After/s.test(text)));
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [2, body.split('\n').length]);
+    assert.equal(result.dropped, 1);
+    assert.deepEqual([...new Set(f.reads)], [log]);
+  }
+});
+
+test('apostrophes in angle destinations preserve public log tasks and never grant the linked note', async () => {
+  const target = "Team Files/Pat's Plan.md";
+  for (const eol of ['\n', '\r\n']) for (const allowed of [false, true]) for (const link of [
+    '[Plan](<' + target + '>)', 'See [Plan]\n\n[Plan]: <' + target + '>',
+    '<!--\n~~~\n-->\n\n[Plan]: <' + target + '>', 'See [Plan]\n\n[Plan]:\n  <' + target + '> "title"'
+  ]) {
+    const f = fixture();
+    f.files.set(target, 'Allowed materials');
+    Object.assign(f.scope, { log: true, selected: allowed ? [log, target] : [log] });
+    const body = ['## What happened today', 'Before', '', link, 'Keep nearby', '- [ ] First action',
+      '## Personal', 'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n').replaceAll('\n', eol);
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }),
+      finish({ note: 'N1', quote: 'Last action' }, { note: 'N1', quote: 'Confidential details' }));
+    assert.deepEqual([...source.links], allowed ? [target] : []);
+    assert.equal(f.reads.includes(target), allowed);
+    assert.ok(f.history.every(text => /Before.*Keep nearby.*First action.*Last action/s.test(text)));
+    assert.ok(f.history.every(text => text.includes('<' + target + '>') === allowed));
+    if (!allowed) assert.doesNotMatch(f.history.join(''), /Team Files|Pat's|Plan/);
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential/);
+    assert.equal(result.dropped, 1);
+    const last = body.split('\n').length;
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [last - 4, last]);
+  }
+});
+
+test('real HTML and unfinished angle links cannot expose a hidden log heading', async () => {
+  for (const [open, close] of [['[label](<span hidden>)', '</span>'], ['[label]: <div hidden>', '</div>'],
+    ['[label](<span title="Project Files/Agenda.md">)', '</span>'], ["[label]: <div title='Team Files/Plan.md'>", '</div>'],
+    ['[label](<Project Files/Agenda.md>', '</Project>'],
+    ['[label]: <Project Files/Agenda.md> trailing text', '</Project>'], ['<Project Files/Agenda.md>', '</Project>']]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, selected: [log] });
+    f.files.set(log, ['## Personal', open, '## What happened today', '- [ ] Confidential action', close,
+      'Confidential tail', '## 今天发生的事', '- [ ] Public action'].join('\n'));
+    await f.run(finish());
+    assert.doesNotMatch(f.sent[0]!, /Confidential|Agenda/);
+    assert.match(f.sent[0]!, /Public action/);
+  }
+});
+
+test('log links must be safe in the original paragraph and across gaps in the projected rows', async () => {
+  for (const includeMemory of [false, true]) for (const omitted of ['%% annotation\n%%', '<!--\n\n## Hidden\n-->', '<div>\n~~~\n</div>']) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory });
+    f.files.set('Private/Client.md', 'excluded');
+    const body = ['## What happened today', 'Read [HiddenAlias', omitted, 'plan](../../Private/Client.md)', '',
+      'See [HiddenNeighbor', omitted, 'plan](../../Work/Agenda.md)', '', 'Keep [public](../../Work/Details.md)',
+      '- [ ] Visible action'].join('\n');
+    f.files.set(log, body);
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    assert.deepEqual([...source.links], ['Work/Details.md']);
+    assert.equal(f.reads.includes(agenda), false);
+    const note = includeMemory ? 'N2' : 'N1';
+    const result = await f.run(look({ tool: 'tasks', query: 'Visible action' }), look(read(note), search('', note)),
+      finish({ note, quote: 'Visible action' }, { note, quote: 'HiddenAlias' }));
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.blocks[0]?.evidence, [{ path: log, quote: 'Visible action', line: body.split('\n').length }]);
+    assert.match(f.sent.at(-1)!, /Keep \[public\].*Details/s);
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|HiddenNeighbor|Client\.md|Agenda\.md/);
+  }
+});
+
+test('HTML in prose, containers, tasks and standalone void elements cannot become log facts', async () => {
+  for (const includeMemory of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+    const body = ['## What happened today', '<input type="hidden" value="Confidential details">', '> <span hidden>Confidential details</span>',
+      '- [ ] Prepare <span hidden>Confidential details</span>', 'Normal <span hidden>Confidential details</span>',
+      '正文 <custom-tag value="Confidential details" />', '<widget', ' value="Confidential > details" />',
+      '> <input', '> type="hidden"', '> value="Confidential details">', 'Keep ordinary prose', '- [ ] First action', '## Private notes',
+      'Confidential details', '## 今天发生的事', '- [ ] Last action'].join('\n');
+    f.files.set(log, body);
+    const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+    assert.equal(result.dropped, 1);
+    assert.ok(f.history.every(text => text.includes('Keep ordinary prose')));
+    assert.doesNotMatch(f.history.join('') + JSON.stringify(result), /Confidential|Prepare|<input|<span|custom-tag/);
+    assert.deepEqual(result.steps[1]!.sent.flatMap(part => part.lines), [13, 17]);
+  }
+});
+
+test('only visible standard log headings can grant access through comments and raw HTML', async () => {
+  for (const includeMemory of [false, true]) {
+    for (const [open, close] of [['<!--', '-->'], ['%%', '%%'], ['<pre>', '</pre>'], ['<DIV class="note">', '</div>'],
+      ['<details open>', '</details>'], ['<script>', '</script>'], ['<span>', '</span>']]) {
+      const f = fixture();
+      Object.assign(f.scope, { log: true, memory: includeMemory, selected: includeMemory ? [log, memory] : [log] });
+      const body = ['## Private notes', '', open, '## What happened today', '## 记下的', '~~~', close,
+        '', 'Confidential details', '## 今天发生的事', '- [ ] Public action', '## Private notes', open,
+        '## 今天发生的事', '- [ ] Confidential action'].join('\r\n');
+      f.files.set(log, body);
+      const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+      const result = await f.run(look({ tool: 'tasks', query: 'action' }), finish({ note: 'N1', quote: 'Confidential details' }));
+      assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /Private|Confidential|记下的/);
+      assert.deepEqual(source.rows, includeMemory ? [9, 10] : [10]);
+      assert.equal(result.dropped, 1);
+      assert.deepEqual(result.steps[1]!.sent[0]!.lines, [11]);
+    }
+  }
+});
+
+test('hidden log facts, tasks and definitions cannot contribute evidence or neighbors', async () => {
+  for (const includeMemory of [false, true]) {
+    const f = fixture();
+    Object.assign(f.scope, { log: true, memory: includeMemory });
+    f.files.set(log, ['## What happened today', 'See [HiddenAlias][hidden]', '<!-- Confidential -->', '%% Confidential %%',
+      '<div>Confidential</div>', '%%', '- [ ] Confidential action', '[[Work/Details]]', '[hidden]: ../../Work/Agenda.md', '%%',
+      '<div>', '<div>nested</div>', '[[Work/Agenda]]', '</div>', '~~~', '<!--', '~~~', '    %%',
+      '- [ ] Visible action', '## Private notes', '<!--', '## What happened today', '-->', '', 'Confidential details'].join('\n'));
+    const source = await new LookupAccess(f.input.vault, f.input.scope, f.controller.signal).require(log);
+    assert.deepEqual(source.rows, includeMemory ? [0, 1, 18] : [1, 18]);
+    assert.deepEqual([...source.links], []);
+    assert.deepEqual(f.reads, includeMemory ? [log, memory] : [log]);
+    const note = includeMemory ? 'N2' : 'N1';
+    const result = await f.run(look({ tool: 'tasks', query: 'Visible action' }), look(read(note), search('', note)),
+      finish({ note, quote: 'Visible action' }, { note, quote: 'Confidential action' }));
+    assert.equal(result.dropped, 1);
+    assert.deepEqual(result.blocks[0]?.evidence, [{ path: log, quote: 'Visible action', line: 19 }]);
+    assert.doesNotMatch(source.body + f.history.join('') + JSON.stringify(result), /HiddenAlias|Confidential|Work\/Agenda|Work\/Details/);
+  }
+});
+
+test('comment examples in ordinary notes still mask excluded links', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, '<!-- [[Work/Hidden|HiddenAlias]] -->\n%% [Client](../Private/client.md) %%\n<pre>[[Work/Hidden]]</pre>\nKeep prose');
+  await f.run(finish());
+  assert.match(f.sent[0]!, /Keep prose/);
+  assert.doesNotMatch(f.sent[0]!, /Hidden|Client|Private/);
 });
 
 test('log projection resolves references in the original document without exposing or following hidden sections', async () => {
@@ -718,4 +1430,41 @@ test('instruction guard: the initial task is checked before the first background
   assert.deepEqual(f.sent, []);
   f.input.taskData = '- [ ] Summarize the weekly outline #bot';
   assert.equal((await f.run(finish())).requests, 1);
+});
+
+test('concept comparisons ask for primary definitions only during ordinary scoped lookup', async () => {
+  for (const mode of ['ordinary', 'background', 'selected', 'assignment', 'preparation']) {
+    const f = fixture();
+    if (mode === 'selected') f.scope.selected = [agenda];
+    if (mode === 'background') f.input.background = true;
+    if (mode === 'assignment') f.input.taskData = 'Explain the difference';
+    if (mode === 'preparation') f.input.preparation = true;
+    let prompt = '';
+    await f.run((req: GenerateRequest) => { prompt = req.system; return finish(); });
+    assert.match(prompt, /only in the notes the user allowed/);
+    assert.equal(prompt.includes('defining each concept'), mode === 'ordinary', mode);
+    assert.doesNotMatch(prompt, /重试预算|打散时间/);
+  }
+});
+
+test('oversized rules keep their full text and only warn on an authorized memory projection', async () => {
+  const f = fixture();
+  let reminders = 0;
+  f.input.onLongRules = () => reminders++;
+  f.scope.memory = true;
+  const line = '字'.repeat(1999) + '🍬';
+  f.files.set(memory, '## Your rules\n' + line + '\n## About you\nother');
+  await f.run(finish());
+  assert.equal(reminders, 0);
+  f.files.set(memory, '## Your rules\n' + line + 'end\n## About you\nother');
+  await f.run(finish());
+  assert.equal(reminders, 1);
+  assert.ok(f.sent.at(-1)?.includes(line + 'end'));
+  f.scope.memory = false;
+  await f.run(finish());
+  f.scope.memory = true;
+  f.scope.channel = 'chat';
+  await f.run(finish());
+  assert.equal(reminders, 1);
+  assert.ok(f.sent.slice(-2).every(text => !text.includes(line)));
 });

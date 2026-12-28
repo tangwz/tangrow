@@ -41,6 +41,8 @@ export class ChatSession extends Conversation {
   effort: string | null = null;
   /** Kept in the store: it has had a question. Empty conversations are never stored or listed. */
   stored = false;
+  persisted = false;
+  declare pendingParent?: boolean;
 
   constructor(readonly id: string, now: number) {
     super();
@@ -123,6 +125,7 @@ export function toRecord(session: ChatSession): ChatRecord {
 
 export function fromRecord(record: ChatRecord): ChatSession {
   const session = new ChatSession(record.id, record.created);
+  session.persisted = true;
   Object.assign(session, {
     title: record.title, titleEdited: record.titleEdited, anchor: record.anchor, updated: record.updated, unread: record.unread,
     sources: record.sources, approval: record.approval, sourceTokens: record.sourceTokens, connection: record.connection ?? null, model: record.model, effort: record.effort, stored: true
@@ -132,8 +135,14 @@ export function fromRecord(record: ChatRecord): ChatSession {
   return session;
 }
 
+type RetryChat = { id: string; at: number; title: string };
+
 export interface ChatSessionsDeps {
-  forget?(id: string): Promise<void> | undefined;
+  forget?(id: string, coordinated: boolean): Promise<void> | undefined;
+  prepareDelete?(id: string, protect: () => Promise<void>): Promise<void> | undefined;
+  parentSaved?(id: string): Promise<void> | undefined;
+  retryWarning?(): void;
+  retryChats?(): Promise<RetryChat[]> | undefined;
   searchQuestions?(ids: string[]): Promise<ReadonlyMap<string, string>> | undefined;
   /** Opens the store; null or an error leaves conversations in memory only, with a notice in the panel. */
   store(): ChatStore | null;
@@ -217,6 +226,7 @@ export class ChatSessions {
   private store: ChatStore | null | undefined;
   private queue: Promise<void> = Promise.resolve();
   private loading?: Promise<void>;
+  private clearing?: Promise<'deleted' | 'changed'>;
   private disposed = false;
   loaded = false;
   problem: StorageProblem = null;
@@ -251,31 +261,52 @@ export class ChatSessions {
     }
   }
 
+  private async readSessions(store: ChatStore) {
+    const result = await store.load();
+    const sessions: ChatSession[] = [];
+    let skipped = result.skipped;
+    for (const record of result.records) {
+      try {
+        const session = fromRecord(record);
+        session.runLabels = this.deps.runLabels ?? null;
+        sessions.push(session);
+      } catch { skipped++; }
+    }
+    this.parentProofs = new Set(result.savedParents);
+    return { sessions, skipped };
+  }
+
   /** Reads the saved conversations once; conversations started meanwhile are kept. */
   load(): Promise<void> {
     this.loading ??= this.enqueue(async (store) => {
-      const { records, skipped } = await store.load();
-      for (const record of records) {
-        const session = (() => { try { return fromRecord(record); } catch { return null; } })();
-        if (session) session.runLabels = this.deps.runLabels ?? null;
-        if (session && !this.sessions.has(session.id)) this.sessions.set(session.id, session);
-        const choice = session?.choice();
-        // A choice made since start-up is newer than anything saved.
-        if (session && choice && this.lastChoiceAt !== Number.POSITIVE_INFINITY && session.updated > this.lastChoiceAt) {
-          this.lastChoice = choice;
-          this.lastChoiceAt = session.updated;
-        }
-      }
+      const { sessions, skipped } = await this.readSessions(store);
+      this.mergeHistory(sessions);
       if (skipped) console.warn(`Tangrow skipped ${skipped} saved conversations it could not read`);
     }, 'load').then(() => { this.loaded = true; this.syncRuns(); this.notify(); });
     return this.loading;
   }
 
-  private openStore(): ChatStore | null {
+  private mergeHistory(sessions: ChatSession[], ids?: Set<string>) {
+    for (const session of sessions) {
+      if (ids?.has(session.id)) continue;
+      ids?.add(session.id);
+      if (!this.sessions.has(session.id)) {
+        this.sessions.set(session.id, session);
+        const choice = session.choice();
+        // A choice made since start-up is newer than anything saved.
+        if (choice && this.lastChoiceAt !== Number.POSITIVE_INFINITY && session.updated > this.lastChoiceAt) {
+          this.lastChoice = choice;
+          this.lastChoiceAt = session.updated;
+        }
+      }
+    }
+  }
+
+  private openStore(): ChatStore | null | undefined {
     if (this.store !== undefined) return this.store;
     try { this.store = this.deps.store(); } catch (error) {
       console.error('Tangrow could not open conversation storage', error);
-      this.store = null;
+      return undefined;
     }
     return this.store;
   }
@@ -286,7 +317,7 @@ export class ChatSessions {
     if (this.disposed) return Promise.resolve(false);
     const next = this.queue.then(async () => {
       const store = this.openStore();
-      if (!store) { this.fail(kind); return withoutStore; }
+      if (!store) { this.fail(kind); return store === null && withoutStore; }
       try {
         await work(store);
         return true;
@@ -314,22 +345,109 @@ export class ChatSessions {
     if (!this.unsaved.size && this.problem === 'save') { this.problem = null; this.notify(); }
   }
 
+  private warnedAboutRetries = false;
+
+  // A proof means the ordinary parent did commit. Absence after that point
+  // is a deletion, not permission to reconstruct the conversation.
+  private parentProofs = new Set<string>();
+
+  private async confirmParents(ids: Iterable<string>, store: ChatStore) {
+    if (!this.deps.parentSaved) return true;
+    let cleaned = true;
+    for (const id of ids) {
+      try {
+        const clear = this.deps.parentSaved(id);
+        if (!clear) continue;
+        await clear;
+        ownerBot: if (this.parentProofs.has(id)) {
+          await store.forgetParent?.(id);
+          this.parentProofs.delete(id);
+          const session = this.sessions.get(id);
+          if (session) session.pendingParent = false;
+        }
+      } catch { cleaned = false; }
+    }
+    if (!cleaned && !this.warnedAboutRetries) this.deps.retryWarning?.();
+    this.warnedAboutRetries = !cleaned;
+    return cleaned;
+  }
+
+  private async saveRecord(store: ChatStore, session: ChatSession) {
+    try {
+      const remember = session.pendingParent;
+      await store.put(toRecord(session), remember);
+      ownerBot: if (remember) this.parentProofs.add(session.id);
+      session.persisted = true;
+    } finally {
+      if (session.persisted) await this.confirmParents([session.id], store);
+    }
+  }
+
   private save(session: ChatSession): void {
     if (!session.stored) return;
     void this.enqueue(async (store) => {
       // Saved as it is when the write runs; a conversation deleted meanwhile stays deleted.
       if (this.sessions.get(session.id) !== session) return;
-      await store.put(toRecord(session));
+      await this.saveRecord(store, session);
     }).then((ok) => this.saved(session.id, ok));
   }
 
   /** Writes back every stored conversation; after the database was deleted while Obsidian ran. */
-  restore(): void { for (const session of this.sessions.values()) this.save(session); }
+  restore(): void {
+    for (const session of this.sessions.values()) {
+      session.persisted = false;
+      this.save(session);
+    }
+  }
 
   /** Stored conversations, in no particular order. */
   list(): ChatSession[] { return [...this.sessions.values()].filter((session) => session.stored); }
 
   searchQuestions() { return this.deps.searchQuestions?.(this.list().map(session => session.id)); }
+
+  async refreshHistory() {
+    await this.load();
+    if (this.clearing || (!this.deps.retryChats && this.problem !== 'load')) return;
+    const known = new Set(this.sessions.keys());
+    await this.enqueue(async store => {
+      let saved = this.problem === 'load' ? await this.completeHistory(store, known) : undefined;
+      if (saved) this.notify();
+      const retries = await this.deps.retryChats?.();
+      if (!retries || (!retries.length && !this.parentProofs.size)) { this.warnedAboutRetries = false; return; }
+      saved ??= await this.completeHistory(store, known);
+      await this.reconcileHistory(store, known, saved, retries);
+      this.notify();
+    }, 'load');
+  }
+
+  private async completeHistory(store: ChatStore, ids: Set<string>) {
+    const { sessions, skipped } = await this.readSessions(store);
+    if (skipped) throw new Error('The saved conversation list is incomplete.');
+    this.mergeHistory(sessions, ids);
+    if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
+    return new Set(sessions.map(session => session.id));
+  }
+
+  private async reconcileHistory(store: ChatStore, ids: Set<string>, saved: Set<string>, retries: RetryChat[]) {
+    let recovered = false;
+    const persisted = new Set(this.parentProofs);
+    for (const { id, at, title } of retries) {
+      if (saved.has(id) || persisted.has(id)) {
+        persisted.add(id);
+        continue;
+      }
+      if (ids.has(id) || this.sessions.has(id)) continue;
+      const session = new ChatSession(id, at);
+      session.runLabels = this.deps.runLabels ?? null;
+      session.title = title;
+      session.stored = true;
+      ownerBot: session.pendingParent = true;
+      this.sessions.set(id, session);
+      ids.add(id);
+      recovered = true;
+    }
+    return { recovered, cleaned: await this.confirmParents(persisted, store) };
+  }
 
   get(id: string): ChatSession | undefined { return this.sessions.get(id); }
 
@@ -654,23 +772,34 @@ export class ChatSessions {
   }
 
   private async deleteRecord(session: ChatSession): Promise<boolean> {
-    if (this.deps.forget) {
-      try { await this.deps.forget(session.id); }
-      catch {
-        if (!this.sessions.has(session.id)) {
-          this.sessions.set(session.id, session);
-          this.save(session);
-          await this.flush();
-        }
-        return false;
-      }
-    }
-    if (!session.stored || await this.enqueue(store => store.delete(session.id), 'save', true)) {
-      this.saved(session.id, true);
+    const { id } = session;
+    let deleted = false;
+    const remove = async (store: ChatStore | null, coordinated = false) => {
+      await store?.delete(id, coordinated);
+      if (coordinated) this.parentProofs.delete(id);
+      session.persisted = false;
+      if (this.deps.forget && this.disposed) return false;
+      await this.deps.forget?.(id, coordinated);
       return true;
-    }
-    if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
-    return false;
+    };
+    let saved = true;
+    if (session.stored && this.openStore() !== null) {
+      saved = await this.enqueue(async store => {
+        const preparation = this.deps.prepareDelete?.(id, async () => {
+          // Keep an interrupted prepare distinguishable from a committed delete.
+          if (await store.protectParent?.(id)) this.parentProofs.add(id);
+        });
+        await preparation;
+        deleted = await remove(store, !!preparation).catch(() => false);
+        if (!deleted) {
+          ownerBot: if (preparation) session.pendingParent = true;
+          await this.saveRecord(store, session);
+        }
+      });
+    } else deleted = await remove(null).catch(() => false);
+    if (!deleted && !this.sessions.has(id)) this.sessions.set(id, session);
+    this.saved(id, saved);
+    return deleted;
   }
 
   /** Deletes a conversation: its record leaves the store. Notes, proposals, change sets and receipts are untouched. */
@@ -690,21 +819,42 @@ export class ChatSessions {
   }
 
   /** Deletes every conversation of this vault on this device; on a storage failure they all come back, as above. */
-  async clear(): Promise<void> {
+  clear(confirmed?: ReadonlySet<string>): Promise<'deleted' | 'changed'> {
+    if (this.clearing) return confirmed ? this.clearing.then(() => 'changed' as const) : this.clearing;
+    this.clearing = this.clearStored(confirmed && new Set(confirmed)).finally(() => { this.clearing = undefined; });
+    return this.clearing;
+  }
+
+  private async clearStored(confirmed?: ReadonlySet<string>): Promise<'deleted' | 'changed'> {
     // Saved conversations still loading would otherwise come back after the store is cleared.
-    await this.load();
-    if (this.inFlight) this.stop(this.inFlight.turn);
-    if (this.running) this.stopRun(this.running.run);
-    const removed = [...this.sessions.values()].filter((session) => session.stored);
+    const loading = this.load();
+    const targets = new Set(this.list().map(session => session.id));
+    let recovered = false;
+    let cleaned = true;
+    const complete = await this.enqueue(async store => {
+      const saved = await this.completeHistory(store, targets);
+      const retries = await this.deps.retryChats?.() ?? [];
+      ({ recovered, cleaned } = await this.reconcileHistory(store, targets, saved, retries));
+    }, 'load', true);
+    await loading;
+    const changed = confirmed && (confirmed.size !== targets.size || [...targets].some(id => !confirmed.has(id)));
+    if (complete && (recovered || changed)) {
+      this.notify();
+      return 'changed';
+    }
+    if (!complete || !cleaned) throw new Error('The conversations could not be deleted on this device. Try again.');
+    if (this.inFlight && targets.has(this.inFlight.session.id)) this.stop(this.inFlight.turn);
+    if (this.running && targets.has(this.running.session.id)) this.stopRun(this.running.run);
+    const removed = this.list().filter(session => targets.has(session.id));
     for (const session of removed) this.sessions.delete(session.id);
     this.notify();
     if (this.deps.forget) {
       const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
-      if (deleted.every(Boolean)) return;
+      if (deleted.every(Boolean)) return 'deleted';
     } else {
-      if (await this.enqueue((store) => store.clear(), 'save', true)) {
+      if (await this.enqueue(store => store.clear(targets), 'save', true)) {
         for (const session of removed) this.saved(session.id, true);
-        return;
+        return 'deleted';
       }
       for (const session of removed) if (!this.sessions.has(session.id)) this.sessions.set(session.id, session);
     }

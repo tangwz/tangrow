@@ -661,3 +661,28 @@ test('soak: regrant after a folder move cannot revive stale windows or send now-
   assert.doesNotMatch(f.tasksSent[0]!, /Restricted/u);
   current.stop(); old.stop();
 });
+
+test('the current day receipt survives restart and moves off the main thread the next day', async () => {
+  const f = await fixture();
+  const a = await f.start();
+  const pile = a.piles.todayReview!;
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.reviewed, false);
+  while (pile.current) await pile.decide(pile.current, false);
+  assert.ok(pile.reviewed);
+  a.stop();
+  f.restart();
+  const b = await f.start();
+  assert.ok(b.piles.todayReview?.reviewed);
+  const requests = f.sent.length;
+  let updated = false;
+  b.piles.addEventListener('change', () => { updated = true; });
+  f.host.automatic!.quiet = () => true;
+  f.now.setDate(f.now.getDate() + 1);
+  await b.piles.tick();
+  assert.ok(updated);
+  assert.equal(b.piles.todayReview, undefined);
+  assert.ok(b.piles.screens[0]?.pile.reviewed);
+  assert.equal(f.sent.length, requests);
+  b.stop();
+});

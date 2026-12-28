@@ -183,7 +183,8 @@ export class FollowUps extends EventTarget {
   private session?: string;
   private moves: [string, string][] = [];
 
-  constructor(private host: BotHost, private briefs: Briefs, readonly splits: import('./split').Splits) {
+  constructor(private host: BotHost, private briefs: Briefs, readonly splits: import('./split').Splits,
+    private capture?: () => import('./journal-log').JournalCapture) {
     super();
     briefs.addEventListener('change', () => this.sync());
   }
@@ -274,6 +275,7 @@ export class FollowUps extends EventTarget {
     if (!snapshot) return false;
     const { rows, unreadable } = snapshot;
     const { day } = permit;
+    const journal = action?.update.kind === 'ignore' ? this.capture?.() : undefined;
     let saved: Ledger | undefined;
     await withStore(this.host, 'readwrite', store => {
       const read = store.get(key);
@@ -302,6 +304,7 @@ export class FollowUps extends EventTarget {
         } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime(), snapshot.projects);
         if (!live()) return;
         store.put({ ...state, rows: state.rows.concat(pending) }, key);
+        journal?.stage(store, 'ignored');
         saved = state;
       };
     }, 'strict');
@@ -322,6 +325,7 @@ export class FollowUps extends EventTarget {
     this.records = new Map(saved.rows.map(row => [taskKey(row), row]));
     this.dispatchEvent(new Event('change'));
     this.host.ui?.refresh?.();
+    await journal?.flush().catch(() => {});
     return true;
   }
 
@@ -361,11 +365,14 @@ export class FollowUps extends EventTarget {
   }
   private laterTag = '';
   get later() { return this.laterTag; }
-  async review(row: Follow, edit: TaskEdit) {
+  current(row: Follow) {
     const clock = this.host.automatic;
+    return !!clock && this.lookup(row)?.raw === row.raw
+      && !!scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw && r.list === row.list);
+  }
+  async review(row: Follow, edit: TaskEdit) {
     const tasks = this.host.ui?.tasks;
-    if (!this.visible || !clock || !tasks || this.records.get(taskKey(row))?.id !== row.id
-      || !scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw)) return false;
+    if (!tasks || !this.current(row)) return false;
     const { path, line, raw: original } = row;
     const match = TASK_LINE.exec(original)!;
     const request = { path, line, original, status: match[2]!, label: match[4]!, edit };

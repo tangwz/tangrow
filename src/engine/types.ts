@@ -215,12 +215,24 @@ export interface EngineHost {
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;
+  factUndo?(path: string, id: string, revision: string): Promise<{
+    valid(): boolean; committed(next: string, version: string): Promise<void>;
+  } | undefined>;
+  writeFact?(path: string, expected: string | null, next: string, valid: () => boolean,
+    permitted: () => boolean): Promise<string | undefined>;
+  factWritten?(id: string, version: string): void;
+  allowFact?(edit: MemoryChange): boolean;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
+  saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
+  taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
+  taskNow?(): number;
+  laterTag?(): string;
   allowTaskEdit?(path: string, content: string): boolean;
   /** Current content: open editor buffer when it has unsaved edits, otherwise disk. `null` when missing. */
   read(path: string): Promise<string | null>;
+  /** Flush the expected buffer and check every view and disk. Recovery only verifies. */
+  saveTask?(path: string, expected: string, valid: () => boolean, options?: { verifyOnly?: boolean; settle?: () => Promise<void> }): Promise<boolean>;
   /** Same current content, including whether an edit will use the editor and need a read-back revision. */
-  saveTask?(path: string, expected: string, valid: () => boolean): Promise<boolean>;
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: () => boolean): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */

@@ -7,7 +7,7 @@ import { budget } from '../src/bot/budget';
 import { dayKey } from '../src/model';
 import { prepareBrief } from '../src/bot/brief';
 import { Scheduler } from '../src/bot/scheduler';
-import { drafts } from '../src/bot/drafts';
+import { drafts, persist, markOpened } from '../src/bot/drafts';
 
 const path = 'Work/Plan.md';
 async function fixture(rows: string[], options = { autoTag: true, proactive: true }, folders = ['Work']) {
@@ -172,7 +172,7 @@ test('only an authorized, recent, verbatim completion statement can raise a ques
     return { ...index, notes: [...index.notes, ...[source, 'Private/Sensitive.md'].map(path =>
       ({ path, modified: state.now.getTime() - 120000, fields: { tangrow_kind: 'capture' } }))] };
   };
-  host.read = async path => { reads.push(path); return { body: '发票交了\n还没有付了\n~~~\n已提交别的东西\n~~~', fields: null }; };
+  host.read = async path => { reads.push(path); return { body: '> 引用他人\n已提交引用里的发票\n\n> - 转述\n已完成转述的工作\n\n发票交了\n还没有付了\n~~~\n已提交别的东西\n~~~', fields: null }; };
   host.request = async (_, req, dispatch) => {
     await dispatch();
     calls.push(req.messages[0]!.content);
@@ -343,5 +343,75 @@ test('instruction guard: the same task cannot start from either automatic path, 
   assert.ok(payloads.every(body => body.includes('Outline the launch') && !body.includes('RED')));
   assert.equal((await budget(host, host.today())).used, 2);
   second.stop();
+  bot.stop();
+});
+
+test('opening a returned draft during another preparation preserves the working row and both final outcomes', async () => {
+  const { bot, host, tick } = await fixture(['Ready #bot', 'Pending #bot']);
+  await tick();
+  const ready = bot.delegate.list[0]!;
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const request = host.request!;
+  host.request = async (...args) => { entered(); await wait; return request(...args); };
+  const pending = tick();
+  await started;
+  try {
+    assert.equal(bot.delegate.unread, 1);
+    await bot.delegate.mark(ready);
+    assert.equal(bot.delegate.unread, 0);
+    assert.ok((await drafts(host)).items.find(d => d.id === ready.id)?.opened);
+  } finally { release(); await pending; }
+  const saved = (await drafts(host)).items;
+  assert.equal(saved.length, 2);
+  assert.ok(saved.every(d => d.state === 'returned'));
+  assert.deepEqual(saved.map(d => !!d.opened), [false, true]);
+  bot.stop();
+});
+
+test('automatic returns stage one short fact and retry with the same id after restart, never after revocation', async () => {
+  Object.assign(globalThis, { IDBKeyRange: (await import("fake-indexeddb")).IDBKeyRange });
+  for (const revoke of [false,true]) {
+    const { bot, host, state, tick } = await fixture(['PRIVATE_GOAL #bot']);
+    const attempts: import('../src/engine/journal').JournalEvent[] = [];
+    host.memory = {
+      path: day => 'Helper/Bot 日志/' + day + '.md',
+      log: async event => { attempts.push(event); if (attempts.length === 1) throw Error('offline'); }
+    } as NonNullable<BotHost['memory']>;
+    state.quiet = true;
+    assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, journal: true }, false, false, { autoTag: true }));
+    state.quiet = false;
+    await tick(2);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0]!.event, 'returned');
+    assert.doesNotMatch(JSON.stringify(attempts), /PRIVATE_GOAL|Draft/);
+    if (revoke) assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, journal: false }));
+    bot.stop();
+    const restored = createBot(host)!;
+    await restored.memory.logs.flush();
+    await restored.memory.logs.flush();
+    assert.equal(attempts.length, revoke ? 1 : 2);
+    if (!revoke) assert.deepEqual(attempts[1], attempts[0]);
+    restored.stop();
+  }
+});
+
+test('another window cannot clear a read or mark a later delivery using an old snapshot', async () => {
+  const { bot, host, tick } = await fixture(['Ready #bot']);
+  await tick();
+  const stale = await drafts(host);
+  const old = bot.delegate.list[0]!;
+  await bot.delegate.mark(old);
+  await persist(host, stale.version, stale.items, () => true);
+  const latest = await drafts(host);
+  const item = latest.items[0]!;
+  assert.ok(item.opened);
+  item.opened = false;
+  item.returnedAt = old.returnedAt! + 1;
+  await persist(host, latest.version, latest.items, () => true);
+  assert.equal(await markOpened(host, old, () => true), false);
+  assert.equal((await drafts(host)).items[0]!.opened, false);
   bot.stop();
 });

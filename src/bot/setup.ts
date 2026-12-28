@@ -1,8 +1,10 @@
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
-import { isLater } from '../task-lists';
+import { indexedTaskLabel } from '../task-tools';
+import { dateInputValue, isLater } from '../task-lists';
 import { dayKey } from '../model';
 import type { BotHost, BotIndex } from './host';
+import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
 import { validFolder, type Grants } from './store';
 
@@ -14,11 +16,15 @@ export function ordinaryNotes(index: BotIndex) {
     .map(note => [note.path, note.modified]));
 }
 
-function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean) {
+function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean, dependencies?: Set<string>) {
   const now = Date.parse(today);
   const next = day(new Date(now + 86400000))!;
   const soon = day(new Date(now + 3 * 86400000))!;
   let loading = !index.ready;
+  const seen = new Set<string>();
+  let links: VaultLinks | undefined;
+  let definitions: Map<string, BotIndex['notes'][number]['referenceLinks']> | undefined;
+  const resolvers = new Map<string, ReturnType<VaultLinks['taskReferences']>>();
   const tasks = index.tasks.flatMap(task => {
     if (task.done || !notes.has(task.path)) return [];
     if (task.labelPending) { loading = true; return []; }
@@ -28,8 +34,24 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
     const due = day(display.due);
     const current = !!((planned && planned <= today) || (due && due <= today));
     if (!current && (preview || (planned !== next && (!due || due > soon)))) return [];
+    const original = index.original(task);
+    const raw = original ?? task.text;
+    const key = taskKey(task);
+    if (!raw || seen.has(key)) return [];
+    const label = indexedTaskLabel(raw) ?? raw;
+    if (label.includes('[')) {
+      if (!index.ready) return [];
+      links ??= new VaultLinks(index.notes);
+      definitions ??= new Map(index.notes.map(note => [note.path, note.referenceLinks]));
+      const resolve = resolvers.get(task.path) ?? links.taskReferences(task.path, definitions.get(task.path));
+      resolvers.set(task.path, resolve);
+      const targets = resolve(label);
+      if (targets.some(ref => !ref.target || !notes.has(ref.target))) return [];
+      for (const ref of targets) if (original && ref.target && ref.target !== task.path) dependencies?.add(ref.target);
+    }
+    seen.add(key);
     return [{
-      key: taskKey(task), title: display.title || task.text, raw: index.original(task) ?? task.text,
+      key, title: display.title || task.text, raw,
       planned, due, overdue: !!due && due < today, current
     }];
   });
@@ -56,16 +78,68 @@ export function distinctFolders(folders: string[]): string[] {
   return [...new Set(folders)].filter(path => !folders.some(parent => path.startsWith(parent + '/')));
 }
 
+// A nested or hidden heading may end the current grant but cannot open one.
+// The scanner has already distinguished comments from literal code. Ignore
+// complete comment rows without discarding the following visible contents.
+function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
+  let uncertainSpan = false;
+  for (const [row, line] of parsed.lines.entries()) {
+    const { text, kind, container, hidden } = line;
+    // An escaped delimiter or a possible multiline code span can reverse
+    // subsequent comment boundaries. Never infer a grant past that point.
+    uncertainSpan = !!line.uncertainSpan || (line.continues && uncertainSpan);
+    if (hidden && (uncertainSpan || /\\(?:%%|<!--|-->)/u.test(text))) return;
+    if (kind === 'heading' || kind === 'setext') {
+      const heading = kind === 'heading' && !container && !hidden
+        ? /^ {0,3}##[ \t]+(.*)$/u.exec(text)?.[1]?.trim() ?? '' : '';
+      yield { row, text, kind, heading };
+    } else if (!hidden && kind !== 'blank' && kind !== 'code' && kind !== 'rule') {
+      yield { row, text, kind, heading: undefined };
+    }
+  }
+}
+
+export function memoryProjects(body: string) {
+  const names = new Set<string>();
+  for (const { heading } of sectionRows(markdownBlocks(body, true))) {
+    const name = heading && /^(?:项目|Project)\s*·\s*(.+)$/u.exec(heading)?.[1]?.trim();
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+// Only headings accepted by the shared scanner can grant a section. A hidden,
+// unknown or nested heading closes it without ever opening a new grant.
+export function projectedRows(body: string, projects: Set<string>, relevant?: Set<string>) {
+  const rows: number[] = [];
+  const parsed = markdownBlocks(body, true);
+  let include = !relevant;
+  let blockedParent = false;
+  for (const { row, text, kind, heading } of sectionRows(parsed)) {
+    if (heading !== undefined) {
+      const line = parsed.lines[row]!;
+      if (!line.container && kind === 'heading' && /^ {0,3}#[ \t]+/u.test(text)) {
+        blockedParent = !!line.hidden || !/^ {0,3}#[ \t]+Bot (memory|记忆)\s*$/iu.test(text);
+        include = !blockedParent && !relevant;
+      } else {
+        const name = /^(?:项目|Project)\s*·\s*(.+)$/u.exec(heading)?.[1]?.trim();
+        const open = !!name && projects.has(name);
+        include = !blockedParent && (name ? open && (!relevant || relevant.has(name))
+          : ['你定的', '关于你', 'Your rules', 'About you'].includes(heading));
+        if (!blockedParent && open && !include) rows.push(row);
+      }
+    }
+    if (include && kind !== 'definition') rows.push(row);
+  }
+  return rows;
+}
+
 export function memoryPreview(body: string, relevant: Set<string>, allHeadings = true) {
   let include = false;
   const lines: string[] = [];
-  const rows = markdownBlocks(body).lines;
-  for (const { text, kind } of rows) {
-    if (kind === 'code' || kind === 'definition' || kind === 'rule') continue;
-    if (kind === 'setext') { include = false; continue; }
-    const heading = /^ {0,3}#{1,6}(?:[ \t]+(.*)|$)/.exec(text);
-    if (heading) {
-      const title = heading[1]?.trim() ?? '';
+  for (const { text, kind, heading: title } of sectionRows(markdownBlocks(body, true))) {
+    if (kind === 'definition') continue;
+    if (title !== undefined) {
       const project = /^(?:项目|Project)\s*·\s*(.+)$/.exec(title)?.[1];
       include = project ? relevant.has(project) : ['你定的', '关于你', 'Your rules', 'About you'].includes(title);
       if (include || (allHeadings && project)) lines.push(title);
@@ -74,22 +148,18 @@ export function memoryPreview(body: string, relevant: Set<string>, allHeadings =
   return lines;
 }
 
-export function logFactLines(source: string | ReturnType<typeof markdownBlocks>, includeMemory = false) {
-  const parsed = typeof source === 'string' ? markdownBlocks(source) : source;
+export function logFactLines(body: string, includeMemory = false, parsed = markdownBlocks(body, true)) {
   let include = false;
   const lines: { row: number; text: string }[] = [];
-  for (const [row, { text, kind }] of parsed.lines.entries()) {
-    if (kind === 'blank' || kind === 'code' || kind === 'rule') continue;
-    if (kind === 'setext') { include = false; continue; }
-    if (kind === 'heading') {
-      const title = text.trim().replace(/^##[ \t]+/u, '');
+  for (const { row, text, heading: title } of sectionRows(parsed)) {
+    if (title !== undefined) {
       include = /^(今天发生的事|What happened today|Today's events)$/i.test(title)
         || includeMemory && /^(记下的|Recorded)$/i.test(title);
       if (include && includeMemory) lines.push({ row, text });
       continue;
     }
     if (!include) continue;
-    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
+    if (!includeMemory && /你定的|关于你|记忆|新记|顶掉|合并 ·|移出 ·|(?:项目|Project)\s*·|your rules|about you|memor(?:y|ies)|previously:/i.test(text)) continue;
     lines.push({ row, text });
   }
   return lines;
@@ -107,7 +177,7 @@ export function specialPaths(index: BotIndex, today: string) {
   const memory = candidates.find(note => ['Bot 记忆.md', 'Bot memory.md'].includes(note.path.slice(prefix.length)));
   const logs = candidates.flatMap(note => {
     const date = /^(?:Bot 日志|Bot log)\/(\d{4}-\d{2}-\d{2})\.md$/.exec(note.path.slice(prefix.length))?.[1];
-    return date && date < today ? [{ path: note.path, date }] : [];
+    return date && dateInputValue(date) && date < today ? [{ path: note.path, date }] : [];
   }).sort((a, b) => b.date.localeCompare(a.date));
   return { rules, memoryPath: memory?.path, logPath: logs[0]?.path, logDate: logs[0]?.date };
 }
@@ -118,12 +188,71 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
   return note && !exclusionReason(path, note.fields, rules) ? note.body : null;
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>) {
+export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false,
+  project?: (name: string) => Promise<boolean>) {
+  const parsed = markdownBlocks(body, true);
+  const rows: number[] = [];
+  for (const { text, row } of logFactLines(body, includeMemory, parsed)) {
+    const names = [...text.matchAll(/(?:项目|Project)\s*·\s*([^：:→]+)(?=[:：→]|$)/gu)].map(m => m[1]!.trim());
+    if (!names.length || project && (await Promise.all(names.map(project))).every(Boolean)) rows.push(row);
+  }
+  return { ...await links.filter(path, body, allowed, rows, parsed), rows };
+}
+
+export async function briefFields(host: BotHost, path: string) {
+  try { return await (host.currentFields?.(path) ?? host.read(path)); }
+  catch { return null; }
+}
+
+export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview') {
+  const targets = new Map<string, Promise<boolean>>();
+  const allowed = async (path: string) => {
+    if (!notes.has(path)) return false;
+    if (checked === 'preview' ? !host.currentFields : checked.has(path)) return true;
+    let pending = targets.get(path);
+    if (!pending) {
+      pending = briefFields(host, path).then(note => !!note && !exclusionReason(path, note.fields, index.exclusions));
+      targets.set(path, pending);
+    }
+    return pending;
+  };
+  let links: VaultLinks | undefined;
+  return async (path: string, body: string, rows?: number[]) => {
+    if (!body.includes('[')) {
+      if (!rows) return body;
+      const lines = body.split(/\r?\n/u);
+      return rows.map(row => lines[row]!).join('\n');
+    }
+    links ??= new VaultLinks(index.notes);
+    return (await links.filter(path, body, allowed, rows)).body;
+  };
+}
+
+async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, filter: ReturnType<typeof briefLinks>,
+  projects: ReturnType<typeof reviewSignals>['projects']) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
-  const [content, log] = await Promise.all([readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)]);
+  const [content, log] = await Promise.all([
+    readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)
+  ]);
+  const active = new Set<string>();
+  const referenced = content && memoryProjects(content);
+  const count = new Map<string, number>();
+  for (const { name } of index.projects) count.set(name, (count.get(name) ?? 0) + 1);
+  for (const project of projects) {
+    if (!referenced || !referenced.has(project.name) || count.get(project.name) !== 1) continue;
+    if (project.notePath && host.currentFields) {
+      const current = await briefFields(host, project.notePath);
+      if (!current || exclusionReason(project.notePath, current.fields, index.exclusions)
+        || current.fields?.tangrow_status && current.fields.tangrow_status !== 'open') continue;
+    }
+    active.add(project.name);
+  }
+  const memory = memoryPath && content ? await filter(memoryPath, content, projectedRows(content, active, relevant)) : '';
+  const facts = log && logPath ? await filter(logPath, log, logFactLines(log).slice(-60).map(line => line.row)) : '';
   return {
-    memory: memoryPreview(content ?? '', relevant), memoryPath: content === null ? undefined : memoryPath,
-    log: logFacts(log ?? ''), logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
+    memory: memoryPreview(memory, relevant), memoryPath: content === null ? undefined : memoryPath,
+    log: facts ? facts.split('\n') : [],
+    logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
   };
 }
 
@@ -131,29 +260,33 @@ export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 
-export function reviewSignals(host: BotHost) {
-  const index = host.index();
+export function reviewSignals(host: BotHost, index = host.index()) {
   const today = host.today();
   const notes = ordinaryNotes(index);
-  const { tasks, loading } = tasksFor(index, notes, today, false);
+  const dependencies = new Set<string>();
+  const { tasks, loading } = tasksFor(index, notes, today, false, dependencies);
   const current = new Set(tasks.filter(t => t.current).map(t => t.key));
   const relevant = new Set<string>();
+  const seen = new Set<string>();
   const projects = index.projects.flatMap(project => {
     if (project.status !== 'open' || folderExclusion(project.path, index.exclusions)
       || (project.notePath && !notes.has(project.notePath))) return [];
     const modified = [project.notePath, ...project.notes.map(note => note.path)]
       .reduce((latest, path) => path ? Math.max(latest, notes.get(path) ?? 0) : latest, 0);
     if (!modified && project.notes.length) return [];
-    const open = project.tasks.filter(task => !task.done && notes.has(task.path));
+    if (seen.has(project.path)) return [];
+    seen.add(project.path);
+    const open = [...new Map(project.tasks.filter(task => !task.done && notes.has(task.path))
+      .map(task => [taskKey(task), task])).values()];
     if (open.some(task => current.has(taskKey(task)))) relevant.add(project.name);
-    return [{ name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
+    return [{ path: project.path, notePath: project.notePath, name: project.name, open: open.length, modified: modified ? dayKey(modified) : null }];
   });
-  return { index, today, loading, tasks, projects, notes, relevant };
+  return { index, today, loading, tasks, projects, notes, relevant, dependencies };
 }
 
 export async function review(host: BotHost) {
   const { index, today, loading, tasks, projects, notes, relevant } = reviewSignals(host);
-  const special = await specialSources(host, index, today, relevant);
+  const special = await specialSources(host, index, today, relevant, briefLinks(host, index, notes, 'preview'), projects);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 

@@ -408,7 +408,7 @@ test('a failed clear restores usage and a later clear can retry', async () => {
   const { app, host } = setup();
   const { runtime } = runtimeFor(host, { failAt: 2 });
   await echoProposal(app, host, runtime);
-  const before = runtime.toJSON();
+  const before = runtime.activeRuns();
   await assert.rejects(runtime.clearUsage(), /Simulated settings write failure/u);
   assert.deepEqual(runtime.toJSON(), before);
   await runtime.clearUsage();
@@ -743,7 +743,7 @@ test('a proposal edit is kept in memory at once, so a failed or later save never
   const stored = await echoProposal(app, host, runtime);
   (d as unknown as { persist: () => Promise<void> }).persist = async () => { throw new Error('Simulated settings write failure'); };
   const saving = runtime.edit(stored.proposal.id, 'echo', { text: 'Typed before unload.' });
-  const echo = runtime.toJSON().proposals[0]!.proposal.changes.find((change) => change.id === 'echo');
+  const echo = runtime.activeRuns().proposals[0]!.proposal.changes.find((change) => change.id === 'echo');
   assert.ok(echo?.kind === 'append-section');
   assert.equal(echo.text, 'Typed before unload.', 'the next snapshot already carries the edit');
   await assert.rejects(saving, /Simulated/u);
@@ -872,4 +872,77 @@ test('assignment task flush verifies every open buffer and the saved task before
   assert.equal(file.content, 'With link');
   assert.equal(await host.saveTask!('Notes/Task.md', 'Restored', () => true), true);
   assert.equal(file.content, 'Restored');
+});
+
+test('fact writes bind to the exact saved document and leave concurrent edits alone', async () => {
+  for (const mode of ['ok', 'blocked', 'failed', 'copied', 'changed', 'composing', 'second-view']) {
+    const { app, host } = setup();
+    const file = app.vault.seedFile('Support/Bot memory.md', 'before');
+    const view = openEditor(app, file, 'before + manual');
+    const cm = { state: { doc: {} }, composing: mode === 'composing' };
+    Object.assign(view.editor, { cm });
+    host.factVersion = () => 'saved-version';
+    if (mode === 'second-view') openEditor(app, file, 'different');
+    const save = view.save.bind(view);
+    view.save = async () => {
+      if (mode === 'blocked') return;
+      if (mode === 'failed') throw Error('disk full');
+      if (mode === 'changed') view.editor.setValue('keep this edit');
+      if (mode === 'copied') cm.state.doc = {};
+      await save();
+    };
+    const version = await host.writeFact!(file.path, 'before + manual', 'after + manual', () => true, () => true);
+    assert.equal(version, mode === 'ok' ? 'saved-version' : undefined, mode);
+    if (mode === 'changed') assert.equal(view.getViewData(), 'keep this edit');
+    else if (mode === 'ok' || mode === 'copied') assert.equal(file.content, 'after + manual');
+    else {
+      assert.equal(file.content, 'before');
+      assert.equal(view.getViewData(), 'before + manual');
+    }
+  }
+});
+
+test('a closed memory file opened, edited and closed during replace cannot supply an ownership stamp', async () => {
+  const { app, host } = setup();
+  const file = app.vault.seedFile('Support/Bot memory.md', 'before');
+  let generation = 0;
+  host.factVersion = () => 'same-disk-' + generation;
+  host.factGeneration = () => String(generation);
+  const replace = host.replace.bind(host);
+  host.replace = async (...args) => {
+    const ok = await replace(...args);
+    const view = openEditor(app, file);
+    view.editor.setValue('handwritten');
+    generation++;
+    view.editor.setValue('after');
+    generation++;
+    app.workspace.rootLeaves.pop();
+    return ok;
+  };
+  assert.equal(await host.writeFact!(file.path, 'before', 'after', () => true, () => true), undefined);
+  assert.equal(file.content, 'after');
+});
+
+test('collection verifies recovery without saving and rechecks the editor after index settlement', async () => {
+  for (const mode of ['ok', 'manual', 'other view', 'revoked']) {
+    const { app, host } = setup();
+    const file = app.vault.seedFile('Notes/Task.md', 'Draft');
+    const view = openEditor(app, file, 'Linked');
+    let allowed = true;
+    const valid = () => allowed;
+    assert.equal(await host.saveTask!(file.path, 'Linked', valid, { verifyOnly: true }), false);
+    assert.equal(file.content, 'Draft');
+    let settled = false;
+    const settle = async () => {
+      settled = true;
+      assert.equal(file.content, 'Linked');
+      if (mode === 'manual') view.editor.setValue('Handwritten');
+      if (mode === 'other view') openEditor(app, file, 'Other');
+      if (mode === 'revoked') allowed = false;
+    };
+    assert.equal(await host.saveTask!(file.path, 'Linked', valid, { settle }), mode === 'ok');
+    assert.equal(settled, true);
+    assert.equal(file.content, 'Linked');
+    assert.equal(view.getViewData(), mode === 'manual' ? 'Handwritten' : 'Linked');
+  }
 });

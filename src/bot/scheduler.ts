@@ -1,5 +1,5 @@
 import { dayKey } from '../model';
-import { budget, type Job, type Limit } from './budget';
+import { budget, releaseUnsent, type Job, type Limit } from './budget';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
@@ -22,13 +22,21 @@ interface Clock {
 export interface Permit {
   day: string;
   signal: AbortSignal;
-  dispatch(): Promise<void>;
+  dispatch(check?: () => void): Promise<void>;
   step?(): Promise<void>;
   beforeDelivery?(verify: () => Promise<void>): Promise<void>;
 }
 
 export function schedule(host: BotHost) {
-  try { return validate((host.loadLocal(SCHEDULE_KEY) ?? { ...defaults }) as Schedule); }
+  try {
+    const current = host.loadLocal(SCHEDULE_KEY);
+    if (current != null) return validate(current as Schedule);
+    const access = host.ownerTrial && load(host, true);
+    const previous = access && access !== 'removing' && access.legacySettings?.briefing;
+    if (!previous || typeof previous !== 'object') return { ...defaults };
+    const { proactive, daily, time, limit } = previous as Record<string, unknown>;
+    return validate({ ...defaults, active: proactive, brief: daily, time, limit } as Schedule);
+  }
   catch {
     // Corrupt preferences must not start work or hide the removal controls.
     return { ...defaults, active: false, brief: false };
@@ -132,11 +140,23 @@ export class Scheduler {
     };
     let attempted = false;
     let granted = false;
-    const dispatch = async () => {
+    const dispatch = async (check?: () => void) => {
       if (attempted || !active()) throw new Deferred();
       attempted = true;
-      granted = (await budget(this.host, day, { job, limit: () => this.settings().limit, active })).granted;
-      if (!granted || !active()) throw new Deferred();
+      const vault = this.host.vaultId();
+      const reservation = job === 'brief' ? crypto.randomUUID() : undefined;
+      granted = (await budget(this.host, day, { job, reservation, limit: () => this.settings().limit, active })).granted;
+      if (!granted) throw new Deferred();
+      try {
+        if (!active() || vault !== this.host.vaultId()) throw new Deferred();
+        check?.();
+      } catch (error) {
+        granted = false;
+        if (reservation) {
+          await releaseUnsent(this.host, day, reservation, vault);
+        }
+        throw error;
+      }
     };
     try {
       const usage = await budget(this.host, day);

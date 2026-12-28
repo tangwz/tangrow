@@ -1,3 +1,4 @@
+import { focusCard } from './focus';
 import { memoryPage } from './memory';
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
@@ -27,6 +28,15 @@ export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStat
   };
 }
 
+function updateTabBadge(badge: HTMLElement | undefined, count: number) {
+  const tab = badge?.parentElement;
+  if (!badge || !tab) return;
+  const text = count ? String(count) : '';
+  if (badge.textContent === text) return;
+  badge.textContent = text;
+  tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
+}
+
 export class BotPanel {
   private readonly root: HTMLElement;
   private readonly chat: ReturnType<ViewHost['chat']>;
@@ -44,9 +54,11 @@ export class BotPanel {
   private releasePiles?: () => void;
   private releaseAssignments?: ReturnType<typeof assignments>;
   private decisions?: HTMLElement;
-  delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
+  delegateTask(row: Row, kind?: 'relay' | 'proactive', goal = '') { this.show('assigned', false, goal, undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
+  private memoryEditing?: () => boolean;
+  private delayedLanguage = false;
   private conversation?: Conversation;
 
   constructor(view: ItemView, private readonly host: ViewHost, private readonly bot: Bot,
@@ -85,6 +97,10 @@ export class BotPanel {
       this.releaseAssignments?.refresh();
       if (locale !== this.host.language()) {
         locale = this.host.language();
+        if (this.memoryEditing?.() || this.root.querySelector('.tangrow-bot-focus[data-editing]')) {
+          this.delayedLanguage = true;
+          return;
+        }
         this.show(this.page);
       } else if (this.page === 'results') this.results?.render();
       else if (this.page === 'ordinary') this.chat.refresh();
@@ -133,21 +149,28 @@ export class BotPanel {
       void this.bot.delegate?.restore().catch(() => {});
       this.bot.splits?.ensure();
     }
+    if (this.page === 'main' && !this.bot.focus?.pending) {
+      const card = this.root.querySelector('.tangrow-bot-focus');
+      card?.remove();
+      if (card && this.delayedLanguage) {
+        this.show('main');
+        return;
+      }
+    }
     const briefs = this.bot.briefs;
     if (this.page === 'settings' && this.settingsKey !== JSON.stringify(briefs.settings)) {
       this.show('settings');
       return;
     }
     if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
-    if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
+    updateTabBadge(this.decisions, this.bot.delegate?.count ?? 0);
     const page = this.summary && briefs.page(false);
     if (this.summary) {
       const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
       if (this.summary.textContent !== title) this.summary.textContent = title;
       this.summary.hidden = !title;
     }
-    const count = Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0);
-    if (this.badge) this.badge.textContent = count ? String(count) : '';
+    updateTabBadge(this.badge, Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
   showTasks() { if (this.bot.established) this.show('main'); }
 
@@ -180,6 +203,14 @@ export class BotPanel {
     }, true).hidden = !!this.bot.removal;
   }
 
+  private legacyHistory(parent: HTMLElement) {
+    const history = this.host.legacyHistory?.();
+    if (!history) return;
+    const details = parent.createEl('details', { cls: 'tangrow-bot-details' });
+    details.createEl('summary', { text: this.t('Earlier version · {pending} pending, {changes} change records (read-only)', history) });
+    note(details, this.t('Back up the vault including {file}. To review or undo old changes, use the earlier version on a backup on the original device. Do not downgrade this vault.', history));
+  }
+
   private readonly refreshIntro = () => {
     const intro = this.root.querySelector<HTMLElement>('.tangrow-bot-intro');
     if (!intro) return;
@@ -200,6 +231,7 @@ export class BotPanel {
         break;
       default:
         note(intro, t('Use ordinary conversations now, or preview your tasks before setting up Bot.'));
+        this.legacyHistory(intro);
         this.entryButton(intro);
     }
   };
@@ -238,22 +270,29 @@ export class BotPanel {
 
   private tabs() {
     const nav = this.root.createEl('nav', { cls: 'tangrow-bot-tabs', attr: { 'aria-label': this.t('Bot') } });
+    nav.createEl('style', { text: `
+      .tangrow-bot-view .tangrow-bot-tabs { flex-wrap: nowrap; }
+      .tangrow-bot-view .tangrow-bot-tabs button.tangrow-bot-action.tangrow-bot-icon {
+        flex: 1 1 0; min-height: 36px; padding: 6px 2px; flex-direction: row;
+      }
+      .tangrow-bot-view .tangrow-bot-tabs svg { flex: none; width: 18px; height: 18px; }
+      .tangrow-bot-tabs span:empty { display: none; }
+    ` });
     for (const [page, label, icon] of [
-      ['main', 'Chats', 'messages-square'], ['assigned', 'Assignments', 'list-checks'], ['results', 'Results', 'files']
+      ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
       const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
-      const item = button(nav, '', () => this.show(page));
-      const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
-      this.host.setIcon(symbol, icon);
-      item.createSpan({ text: this.t(label) });
+      const item = this.icon(nav, icon, this.t(label), () => this.show(page));
       item.setAttribute('aria-pressed', String(active));
       if (page === 'assigned') this.decisions = item.createSpan();
       if (page === 'results') this.badge = item.createSpan();
     }
   }
 
-  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row, kind?: 'relay' | 'proactive') {
-    if (!this.mounted) return;
+  private show(page: Page, prepare = false, seed = '', draft?: string, row?: Row | Row[], kind?: 'relay' | 'proactive', reviewDay?: string) {
+    if (!this.mounted || this.bot.established && this.bot.access(false) && this.memoryEditing?.()) return;
+    this.memoryEditing = undefined;
+    this.delayedLanguage = false;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
     this.bot.cancel();
     if (this.page === 'ordinary') this.chat.destroy();
@@ -265,7 +304,7 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
-    this.summary = this.badge = undefined;
+    this.summary = this.badge = this.decisions = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -284,15 +323,18 @@ export class BotPanel {
       case 'preview': this.preview(body); break;
       case 'consent': void this.authorize(body, revision); break;
       case 'memory':
-        memoryPage(body, this.bot, this.host, t, () => this.show('consent'), seed,
+        this.memoryEditing = memoryPage(body, this.bot, this.host, t, () => this.show('consent'), seed,
           () => {
             if (draft && this.bot.established) void this.bot.questions.load('main').then(thread => {
               if (thread.draft === draft && this.bot.established) this.bot.questions.draft('main', '', []);
             }).catch(() => {});
+          }, reviewDay, () => this.show('memory'), () => {
+            if (this.delayedLanguage && this.revision === revision) this.show('memory', false, '', undefined, undefined, undefined, reviewDay);
           });
         break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
+        this.legacyHistory(body);
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.settingsKey = JSON.stringify(this.bot.briefs.settings);
@@ -317,13 +359,14 @@ export class BotPanel {
         void this.bot.delegate?.restore().catch(() => {});
         this.connected = this.bot.authorized();
         if (page === 'main') this.summary = button(body, '', () => this.show('results'));
+        if (page === 'main') focusCard(body, this.bot, t);
         this.question = new QuestionView(body, this.host, this.bot.questions, t, () => this.show('consent'),
           () => this.show('ordinary'), page === 'lookup' ? this.conversation : undefined, () => this.show('results', true), (seed, draft) => this.show('memory', false, seed, draft),
-          this.bot.delegate?.enabled ? (goal, original) => this.show('assigned', false, goal, original) : undefined, this.bot.followUps, this.bot.relays, parent => {
+          this.bot.delegate?.enabled ? (goal, original, target) => this.show('assigned', false, goal, original, target) : undefined, this.bot.followUps, this.bot.relays, parent => {
             if (!this.bot.briefs.active || this.bot.briefs.settings.questions === false) return;
             const task = this.bot.briefs.page(true)?.visible.find(item => item.completed);
             if (task) evidence(parent, this.bot.briefs, task, t, true);
-          }, this.bot.briefs);
+          }, this.bot.briefs, this.bot);
         break;
       case 'results': {
         const slot = body.createDiv();
@@ -339,13 +382,17 @@ export class BotPanel {
           });
           this.releasePiles = () => { disposed = true; release?.(); };
         }
-        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare);
+        this.results = results(body.createDiv(), this.bot, t, () => this.show('consent'), prepare, day => this.show('memory', false, '', undefined, undefined, undefined, day),
+          this.bot.delegate?.enabled ? (target, goal) => this.show('assigned', false, goal, undefined, target) : undefined);
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true);
         break;
       }
       case 'assigned':
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
-        else note(body, t('No assignments yet.'));
+        else {
+          body.createEl('h3', { text: t('Tasks') });
+          note(body, t('No tasks for Bot yet.'));
+        }
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();
@@ -411,24 +458,9 @@ export class BotPanel {
         submit: async (choice, automatic, follow, pile, work) => {
           try {
             const first = !this.bot.established;
-            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work });
+            const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first });
             if (revision !== this.revision) return;
-            if (saved) {
-              this.show('main');
-              const projects = review.projects.slice(0, 2).map(project => project.name).join(' · ');
-              const feed = this.root.querySelector<HTMLElement>('.tangrow-bot-body');
-              if (first && choice.memory && projects && feed) {
-                const card = feed.createDiv({ cls: 'tangrow-bot-card tangrow-bot-memory' });
-                feed.prepend(card);
-                note(card, this.t('What I know about you'));
-                const input = card.createEl('input', { attr: { type: 'text', 'aria-label': this.t('New preference') } });
-                input.value = this.t('I work on {projects}.', { projects });
-                note(card, this.t('Recent focus · {count} current tasks. Only the preference above can be saved.',
-                  { count: review.tasks.filter(task => task.current).length }));
-                button(card, this.t('Preview preference'), () => this.show('memory', false, input.value));
-                button(card, this.t('Maybe later'), () => card.remove());
-              }
-            }
+            if (saved) this.show('main');
             else {
               note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
               button(body, this.t('Review again'), () => this.show('consent'));

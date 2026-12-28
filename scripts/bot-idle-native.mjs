@@ -1,4 +1,3 @@
-// Linux, Node 22+, OBSIDIAN_BIN and a disposable display. Never accept a vault as input.
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
@@ -34,6 +33,8 @@ if (mode==='release') {
 console.log(mode,createHash('sha256').update(source).digest('hex'),[...new Set(modules)].filter(x=>x.startsWith('src/bot/')));
 await writeFile(join(plugin,'main.js'),source);
 const note='# Launch\n\n这是一条用于提炼的合成笔记。先核对项目预算，再安排交付时间。\n';
+const task = '- [ ] 合成任务 PRIVATE_TOKEN';
+const addition = ' 添加';
 await writeFile(join(vault,'Work/Launch.md'),note);
 for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
 
@@ -119,7 +120,7 @@ async function run() {
       p.aiProviderConfig=()=>({id:'custom',baseUrl:'https://synthetic.invalid',model:'test',apiKey:'fake'});
       p.serviceLabel=()=> 'Synthetic';
       p.providerFactory=()=>({id:'openai-compatible',async generate(req){
-        sent.push(Object.keys(req));
+        sent.push(JSON.stringify(req).includes('PRIVATE_TOKEN'));
         return {text:'收到合成消息',json:sent.length===1?{title:'合成',blocks:[{text:'收到合成消息',evidence:[]}]}:{cards:[{confidence:'high',reason:'test',title:'知识',body:'合成知识'}]},usage:{input:1,output:1}};
       }});
       window.NativeDate=Date;
@@ -137,12 +138,12 @@ async function run() {
           const fn=obj[name]; obj[name]=function(...args){calls.push(name);return fn.apply(this,args)};
         }
       }
-      window.item=await app.vault.create('Inbox/Item.md','- [ ] 合成任务');
+      window.item=await app.vault.create('Inbox/Item.md',${JSON.stringify(task)});
     `);
     for(let i=0;i<=25;i++){
       await evaluate(`
         window.now=Date.UTC(2026,11,25,7+${i});
-        if(${i}===2)await app.vault.process(item,x=>x+' 添加');
+        if(${i}===2)await app.vault.process(item,x=>x+${JSON.stringify(addition)});
         if(${i}===5)await app.vault.rename(item,'Inbox/Changed.md');
         if(${i}===9)app.commands.executeCommandById('tangrow:open-tasks');
         window.dispatchEvent(new Event('focus'));document.dispatchEvent(new Event('visibilitychange'));
@@ -175,12 +176,14 @@ async function run() {
       console.log('release gated');
     }
     await wait(1400);
-    assert.deepEqual(await evaluate('return [!!p.bot?.established,sent.length,calls]'),[false,mode==='owner'?2:0,[]]);
+    assert.deepEqual(await evaluate('return [!!p.bot?.established,sent,calls]'),[false,mode==='owner'?[false,false]:[],[]]);
     const stores=await evaluate('return [...(await indexedDB.databases()).map(d=>d.name), ...Object.keys(localStorage)].filter(k=>/bot|tangrow-pause-override/i.test(k))');
     assert.deepEqual(stores,[]);
     assert.equal(await readFile(join(vault,'Work/Launch.md'),'utf8'),note);
+    assert.equal(await readFile(join(vault,'Inbox/Changed.md'),'utf8'),task + addition);
     assert.deepEqual((await readdir(vault,{recursive:true})).filter(f=>f.endsWith('.md')).sort(),['Inbox/Changed.md','Work/Launch.md']);
     await evaluate("await app.plugins.disablePlugin('tangrow')");
+    assert.deepEqual(await evaluate('return sent'), mode === 'owner' ? [false, false] : []);
     const ev=await evaluate('return events');
     assert(ev.length>0);
     const counts={};

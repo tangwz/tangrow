@@ -1,8 +1,10 @@
 # 主线拆小与上次日志 · 复验
 
+> 历史验收记录。结果对应文中指定的产品提交和隔离环境。复跑请使用一次性检出和[固定脚本](https://github.com/tangwz/tangrow/tree/02beddb7286317cd7cb000d5f3e5570e8e8e7fc9/scripts)，不要连接个人库。
+
 [产品 #197](https://github.com/tangwz/tangrow/pull/197) 的 `910398ff96911143031e39cba91d0a79299b9e36` 基于 #189 `1c161ce`，已含 #195。双构建和 2110 项测试通过。[CI](https://github.com/tangwz/tangrow/actions/runs/51941720159) 及[独立 GitHub Codex 复审](https://github.com/tangwz/tangrow/pull/197#issuecomment-8091971530)通过。本地 autoreview 在只读沙箱预检失败。
 
-沿用[上轮复跑命令和环境](BOT-HOST-BOUNDARIES-D.md)，将本草稿 scripts/bot-owner-recheck.mjs 复制到上述产品检出再运行。上轮命令末尾两项在本次应当退出 0。[48 项原生摘录](owner-receipt-footer-d.txt)按模式和参数查找。
+沿用[上轮复跑命令和环境](BOT-HOST-BOUNDARIES-D.md#复跑)，将[本轮脚本](https://github.com/tangwz/tangrow/blob/e0d7c76c42d0b8e07ea4d55a5360245dae3104e2/scripts/bot-owner-recheck.mjs)复制到 910398f 的 scripts/bot-owner-recheck.mjs 再运行。此脚本与上方 02beddb 中的文件相同，增加了实际点击检查。上轮命令末尾两项在本次应当退出 0。[48 项原生摘录](owner-receipt-footer-d.txt)按模式和参数查找。
 
 | 场景 | 修复前 5b7f747 | 修复后 910398f |
 | --- | --- | --- |

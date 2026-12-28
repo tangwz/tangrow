@@ -1,5 +1,7 @@
 # D 线宿主补测 · 交办、日志和版本回切
 
+> 历史验收记录。结果对应文中指定的产品提交和隔离环境。复跑请使用一次性检出和[当时的固定脚本](https://github.com/tangwz/tangrow/blob/2352bf16e2cd00462283047b20381f9b5d277e14/scripts/bot-owner-recheck.mjs)，不要连接个人库。两条失败路径的后续复验见[主线撤销与日志](BOT-RECEIPT-FOOTER-D.md)。
+
 受测 #189 为 `5b7f747adc0fd6e237dfc9a7a2cc4ba775342445`。已包含 #196，集成提交 cd336b3 的树与早先在 027bc6e 单独叠加 #196 的结果完全相同。仅把 #194 的复验脚本复制到独立检出，不需要合入测试分支。未更改正式版本号或产品代码。
 
 双构建通过，受测源 npm test 2093 项通过。原生宿主 48 次独立场景执行，46 次通过，2 次明确失败。每种模式连同参数计一次，跨进程步骤不重复计数。[原生摘录](owner-host-boundaries-d.txt)以模式名定位。相同常规所有者包分批运行，调试中增加对异步面板和回执的等待后复跑相应场景，非一次连续运行。
@@ -31,10 +33,14 @@
 
 ## 复跑
 
-使用上述受测提交的临时检出，将本草稿 scripts/bot-owner-recheck.mjs 放入 scripts。需要 Node 24、Xvfb 和已指定绝对路径的 OBSIDIAN_BIN。脚本自行创建库，不接收用户库路径。release.cjs 仅存放在临时检出，不提交、不部署。
+在 5b7f747 的临时检出中，将上方固定的 `2352bf1` 脚本复制到 scripts/bot-owner-recheck.mjs。复跑后续记录时，按对应页面选择配套的产品和脚本提交。需要 Node 24、Xvfb 和已指定绝对路径的 OBSIDIAN_BIN。脚本自行创建库，不接收用户库路径。release.cjs 仅存放在临时检出，不提交、不部署。
 
 ~~~sh
-set -e
+set -eu
+test -s scripts/bot-owner-recheck.mjs
+node --check scripts/bot-owner-recheck.mjs
+test -x "$OBSIDIAN_BIN"
+export OBSIDIAN_BIN
 npm ci
 npm run build
 cp main.js release.cjs
@@ -47,7 +53,7 @@ for m in fileNote fileTask link; do run_host "$m" reject; done
 for m in append edit fileNote fileTask link tagWrite taskDone taskDue taskPlan today
 do run_host "$m" conflict; done
 run_host edit deleteConflict
-# 当前两条独立失败均需要运行
+# Exercise both failures independently.
 status=0
 run_host breakdown strict || status=1
 run_host week || status=1

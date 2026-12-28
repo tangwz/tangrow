@@ -115,7 +115,7 @@ test('limits that shape the pile: 8 new notes per apply, 50 finished change sets
     await runtime.apply(id, new Set([`card-${100 + n}`]));
   }
   // Left out of what is saved, though it is minutes old: after a restart it can no longer be undone.
-  const saved = runtime.toJSON().changeSets.map((entry) => entry.record.id);
+  const saved = runtime.activeRuns().changeSets.map((entry) => entry.record.id);
   assert.equal(saved.length, MAX_CHANGE_SETS);
   assert.ok(!saved.includes(first));
   assert.ok(vault.files.has('Cards/Card 1.md'));

@@ -1,3 +1,6 @@
+import { isSetting } from './intent';
+import { dateInputValue } from '../task-lists';
+import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
 import { specialSource } from './access';
 import type { BotHost } from './host';
@@ -9,7 +12,15 @@ export interface MemoryPort {
   read(path: string, grant: string): Promise<string | null>;
   log(row: import('../engine/journal').JournalEvent): Promise<void>;
   submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<string>;
+  owned?(grant: string): import('./facts').Owned[];
+  settle?(): Promise<void>;
+  fileVersion?(path: string): string | undefined;
+  device?(): string;
+  persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
+  sourceStamp?(path: string): string | undefined;
+  source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
   receipts(grant: string): string[];
+  receiptTime?(id: string): string | undefined;
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;
 }
@@ -29,6 +40,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     const groups = sections(content);
     const receipts = port.receipts(grant);
     function preview(text: string | null, row?: { title: string; line: number }) {
+      if (text && isSetting(text)) return;
       if (!row && text && /(?:简报.{0,6}(?:[0-9一二三四五六七八九十]+点|时间)|每天最多问|周末.{0,4}简报|brief.{0,5}\d{1,2}:\d{2})/iu.test(text)) return;
       const group = groups.find(g => row ? g.title === row.title : rules(g.title));
       if (!group || (!row && !text) || (text !== null && !plainEntry(text.trim()))) return;
@@ -54,7 +66,26 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (access(false) !== grant || !service.receipts(grant).includes(id) || !await service.undo(id)) return false;
       return true;
     }
-    return { path, exists: current !== null, groups, receipts, preview, undo };
+    return { path, exists: current !== null, groups, receipts, preview, undo,
+      time: (id: string) => receipts.includes(id) && access(false) === grant ? service.receiptTime?.(id) : undefined };
+  }
+  function previousLog() {
+    if (!port || !canOpen()) return;
+    const index = host.index();
+    if (!index.ready || !index.exclusions.supportFolder) return;
+    const today = host.today();
+    const { supportFolder: _, ...rules } = index.exclusions;
+    let date = '';
+    let path = '';
+    for (const note of index.notes) {
+      const source = specialSource(note.path, index.exclusions);
+      if (source?.kind !== 'log' || source.date >= today || source.date < date
+        || !dateInputValue(source.date) || exclusionReason(note.path, note.fields, rules)) continue;
+      path = date === source.date ? '' : note.path;
+      date = source.date;
+    }
+    if (!path) return;
+    return { path, date, yesterday: date === previousDayKey(today) };
   }
   async function logPath(date = host.today()) {
     if (!port || !canOpen()) return;
@@ -74,7 +105,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
     return path;
   }
-  return { page, logs, logPath, path: () => port?.path(), folder: async () => {
+  return { page, logs, logPath, previousLog, path: () => port?.path(), folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');
     const path = port.path(host.today());
     await port.folder(path.slice(0, path.lastIndexOf('/')));

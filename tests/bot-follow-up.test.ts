@@ -335,3 +335,62 @@ test('project prompts rotate past the three-day cooldown across restart without 
   assert.equal(restored.followUps.projectQuestion?.name, 'Project0');
   restored.stop();
 });
+
+test('ignore logs a single fixed fact across competing answers and restart, snooze and undo stay local', async () => {
+  Object.assign(globalThis, { IDBKeyRange: (await import("fake-indexeddb")).IDBKeyRange });
+  const { host, bot, f, row } = await fixture(1);
+  const events: import('../src/engine/journal').JournalEvent[] = [];
+  host.memory = {
+    path: day => 'Helper/Bot 日志/' + day + '.md',
+    log: async event => { events.push(event); }
+  } as NonNullable<BotHost['memory']>;
+  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, journal: true }, false, true));
+  await until(() => f.visible);
+  assert.ok(await f.respond(row()!, 'snooze', '2026-12-26'));
+  assert.ok(await f.respond(row()!, 'undo'));
+  assert.equal(events.length, 0);
+  const target = row()!;
+  const answers = await Promise.all([f.respond(target, 'ignore'), f.respond(target, 'ignore')]);
+  assert.equal(answers.filter(Boolean).length, 1);
+  bot.stop();
+  const fresh = createBot(host)!;
+  await fresh.memory.logs.flush();
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.event, 'ignored');
+  assert.equal(events[0]?.day, host.today());
+  assert.doesNotMatch(JSON.stringify(events), /Task 0|Inbox|Test.md/);
+  fresh.stop();
+});
+
+test('today and idle shortcuts only open a first-step preview or submit a single date for approval', async () => {
+  const { host, f, tasks, tick, bot } = await fixture(2);
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const { followCard } = await import('../src/bot/view/follow-up');
+  const proposals: unknown[] = [];
+  const previews: unknown[] = [];
+  host.ui = { tasks: { async submit(request: unknown) { proposals.push(request); } } } as unknown as BotHost['ui'];
+  tasks[0]!.text = 'Read ⏳ 2026-12-25';
+  tasks[1]!.text = 'Prepare ⏳ 2027-02-01';
+  await tick(0);
+  const card = (idx: number) => {
+    const root = new ViewElement();
+    followCard(root as unknown as HTMLElement, f, f.highlights[idx]!, s => s, false, (row, goal) => previews.push([row, goal]));
+    return (label: string) => root.all().find(el => el.tag === 'button' && el.text === label)!.click();
+  };
+  await tick(48);
+  const first = card(0);
+  first('Help me take the first step');
+  assert.deepEqual(previews, [[{ path: 'Inbox/Test.md', line: 0, original: '- [ ] Read ⏳ 2026-12-25' }, 'Help me take the first step · Read']]);
+  assert.deepEqual(proposals, []);
+  card(0)('Do it tomorrow');
+  assert.equal(proposals.length, 1);
+  await tick(12 * 24);
+  card(1)('Plan for today');
+  assert.deepEqual(proposals.at(-1), { path: 'Inbox/Test.md', line: 1, original: '- [ ] Prepare ⏳ 2027-02-01',
+    status: ' ', label: tasks[1]!.text, edit: { kind: 'date', marker: '⏳', date: f.today } });
+  const stale = card(1);
+  tasks[1]!.text = 'Hand edited';
+  stale('Plan for today');
+  assert.equal(proposals.length, 2);
+  bot.stop();
+});

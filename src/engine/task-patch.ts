@@ -22,6 +22,7 @@ export function taskPatch(line: unknown, original: unknown, input: unknown) {
     } else if (value.kind === 'link' && typeof value.path === 'string') {
       edit = { kind: 'link', path: value.path };
     } else return null;
+    ownerBot: if (value.precise === true && (edit.kind === 'date' || edit.kind === 'tag')) edit.precise = true;
     const ref = { line: 0, status: match[2]!, label: match[4] ?? '' };
     const replacement = editTaskLine(original, ref, edit).content;
     if (original === replacement || !TASK_LINE.exec(replacement)?.[4]?.trim()) return null;
@@ -34,6 +35,10 @@ export function patchedContent(host: Pick<EngineHost, 'split'>, current: string,
   const lines = current.split('\n');
   const line = lines[change.line];
   if (line === undefined || line.replace(/\r$/u, '') !== (undo ? change.replacement : change.original)) return null;
+  ownerBot: if (lines.some((raw, index) => {
+    const text = raw.replace(/\r$/u, '');
+    return index !== change.line && (text === change.original || text === change.replacement);
+  })) return null;
   const { body } = host.split(current);
   const offset = lines.length - body.split('\n').length;
   if (!taskLines(body).some(task => task.line === change.line - offset + 1)) return null;

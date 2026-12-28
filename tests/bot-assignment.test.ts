@@ -1,3 +1,4 @@
+import { clarification, typedReply } from '../src/bot/clarification';
 import { editTaskLabel } from '../src/task-edit';
 import { EngineRuntime } from "../src/engine/runtime";
 import test from 'node:test';
@@ -1470,4 +1471,559 @@ test('accepted 181–280 character relay steps can be reviewed as one task witho
   }
   await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(281)));
   await assert.rejects(bot.splits.preview(parent.relay!.row, 'x'.repeat(180) + ' #bot'));
+});
+
+test('edited relay keeps its causal parent on restart without inheriting model context', async () => {
+  const { delegate, bot, parent, host } = await collectedRelay();
+  const edited = await bot.relays.change(parent, 'replace', 'Compare only the new material');
+  const plan = await delegate.preview(edited.relay!.row.original, edited.relay!.row, undefined, 'relay');
+  const { draft } = await plan.decide('once', ['Work']);
+  assert.equal(draft?.relaySource, undefined);
+  assert.equal(delegate.canUndo(edited), false);
+  const reopened = createBot(host)!;
+  await reopened.delegate.restore();
+  const source = reopened.delegate.list.find(d => d.id === parent.id)!;
+  await assert.rejects(reopened.delegate.unfile(source));
+});
+
+test('a skipped child-date inverse keeps its place in the schedule chain after restart and pruning', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  function schedule(original: string, date: string) {
+    const edit = { kind: 'date', marker: '⏳', date } as const;
+    return { target: child.path, line: child.line, original, edit,
+      replacement: '- [ ] ' + editTaskLabel(original.slice(6), edit) };
+  }
+  const first = schedule(child.original, '2026-12-27');
+  const second = schedule(first.replacement, '2026-12-28');
+  const before = files.get(overview)!;
+  files.set(overview, before.replace(child.original, second.replacement));
+  const skipped = { id: 'first', state: 'undone', edits: [{ change: first, skipped: true }] };
+  const applied = { id: 'second', state: 'applied', edits: [{ change: second }] };
+  let receipts: unknown[] = [skipped, applied];
+  const fresh = createBot(host)!;
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  assert.equal(bot.splits.handoffRow(group)?.original, second.replacement);
+  await bot.splits.restore();
+  receipts = [];
+  await fresh.splits.restore();
+  const restored = fresh.splits.group(row)!;
+  assert.equal(fresh.splits.progress(restored), 0);
+  files.set(overview, before.replace(child.original, second.replacement.replace('[ ]', '[x]')));
+  assert.equal(fresh.splits.progress(restored), 1);
+  receipts = [{ ...applied, state: 'undone' }];
+  assert.equal(fresh.splits.progress(restored), undefined);
+  files.set(overview, before.replace(child.original, first.replacement));
+  assert.equal(fresh.splits.progress(restored), 0);
+  receipts = [{ ...skipped, edits: [{ change: first, skipped: true, paused: true }] }, ...receipts];
+  assert.equal(fresh.splits.progress(restored), undefined);
+});
+
+test('approved split child dates survive pruning without keeping an undo or trusting a manual replacement', async () => {
+  const { bot, files, host, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  const child = group.children[0]!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(child.original.slice(6), edit);
+  const change = { target: child.path, line: child.line, original: child.original, replacement, edit };
+  const before = files.get(overview)!;
+  files.set(overview, before.replace(child.original, replacement));
+  let receipts: unknown[] = [{ id: 'applied', state: 'applied', edits: [{ change }] }];
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  await bot.splits.restore();
+  receipts = [];
+  const ui = host.ui;
+  host.ui = undefined;
+  const fresh = createBot(host)!;
+  host.ui = ui;
+  await fresh.splits.restore();
+  const reloaded = fresh.splits.group(row)!;
+  assert.equal(fresh.splits.handoffRow(reloaded)?.original, replacement);
+  files.set(overview, before.replace(child.original, replacement.replace('[ ]', '[x]')));
+  assert.equal(fresh.splits.progress(reloaded), 1);
+  files.set(overview, before.replace(child.original, replacement + ' manual'));
+  assert.equal(fresh.splits.progress(reloaded), undefined);
+  receipts = [{ id: 'applied', state: 'undone', edits: [{ change }] }];
+  await fresh.splits.restore();
+  receipts = [];
+  files.set(overview, before);
+  host.ui = undefined;
+  const undone = createBot(host)!;
+  host.ui = ui;
+  await undone.splits.restore();
+  assert.equal(undone.splits.progress(undone.splits.group(row)!), 0);
+  files.set(overview, before.replace(child.original, replacement));
+  assert.equal(undone.splits.progress(undone.splits.group(row)!), undefined);
+});
+
+test('a scheduled split parent retains its exact identity after receipt eviction and restart', async () => {
+  for (const edit of [
+    { kind: 'tag', tag: 'later', present: true },
+    { kind: 'date', marker: '⏳', date: '2026-12-27' }
+  ] as const) {
+    const { bot, host, files, row } = await splitFixture();
+    const { group } = await (await bot.splits.preview(row)).approve();
+    const replacement = '- [ ] ' + editTaskLabel(row.original.slice(6), edit);
+    const updated = { ...row, original: replacement };
+    const change = { target: row.path, line: row.line, original: row.original, replacement, edit };
+    const fresh = createBot(host)!;
+    const afterUndo = createBot(host)!;
+    const receipt = { id: 'parent', state: 'applied', edits: [{ change }] };
+    let records = [receipt];
+    host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+    files.set(task, replacement);
+    await bot.splits.restore();
+    records = [];
+    await fresh.splits.restore();
+    assert.equal(fresh.splits.group(updated)?.id, group.id);
+    assert.equal(fresh.splits.progress(fresh.splits.group(updated)!), 0);
+    await assert.rejects(fresh.splits.preview(updated));
+    assert.equal(fresh.splits.group({ ...updated, original: replacement + ' manual' }), undefined);
+    records = [{ ...receipt, state: 'undone' }];
+    files.set(task, row.original);
+    await fresh.splits.restore();
+    records = [];
+    await afterUndo.splits.restore();
+    assert.equal(afterUndo.splits.group(updated), undefined);
+    assert.equal(afterUndo.splits.group(row)?.id, group.id);
+  }
+});
+
+test('relay scheduling survives receipt pruning and restart, without treating manual changes as approved', async () => {
+  const { bot, host, next, files } = await collectedRelay();
+  const reopened = createBot(host)!;
+  const final = createBot(host)!;
+  const afterUndo = createBot(host)!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(next.original.slice(6), edit);
+  const change = { target: task, line: next.line, original: next.original, replacement, edit };
+  const receipt = { id: 'relay-date', state: 'applied', edits: [{ change }] };
+  let records = [receipt];
+  host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+  files.set(task, replacement);
+  await reopened.delegate.restore();
+  assert.equal(bot.relays.list.length, 1);
+  records = [];
+  await final.delegate.restore();
+  const d = final.relays.list[0]!;
+  assert.equal(final.relays.list.length, 1);
+  assert.equal(final.relays.row(d).original, replacement);
+  files.set(task, replacement + ' manual');
+  assert.equal(final.relays.list.length, 0);
+  files.set(task, replacement);
+  assert.equal((await final.delegate.preview(replacement, final.relays.row(d), undefined, 'relay')).step?.text, 'Expand outline');
+  records = [{ ...receipt, state: 'undone' }];
+  files.set(task, next.original);
+  await final.delegate.syncSchedules();
+  records = [];
+  await afterUndo.delegate.restore();
+  assert.equal(afterUndo.relays.row(afterUndo.relays.list[0]!).original, next.original);
+  files.set(task, replacement);
+  assert.equal(afterUndo.relays.list.length, 0);
+});
+
+test('brief first step retains its approved scheduled line after temporary history expires', async () => {
+  const { first, host, files, bot } = await firstFixture();
+  const fresh = createBot(host)!;
+  const edit = { kind: 'date', marker: '⏳', date: '2026-12-27' } as const;
+  const replacement = '- [ ] ' + editTaskLabel(first.row.original.slice(6), edit);
+  const change = { target: task, line: first.row.line, original: first.row.original, replacement, edit };
+  let receipts: unknown[] = [{ state: 'applied', edits: [{ change }] }];
+  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  files.set(task, replacement);
+  await bot.briefs.first.restore();
+  receipts = [];
+  await fresh.briefs.first.restore();
+  assert.equal(fresh.relays.firstFor()[0]?.row.original, replacement);
+  files.set(task, replacement + ' manual');
+  assert.deepEqual(fresh.relays.firstFor(), []);
+});
+
+test('split undo includes the exact seventh day only with a retained receipt', async t => {
+  const { host, bot, row } = await splitFixture();
+  const { group } = await (await bot.splits.preview(row)).approve();
+  let now = group.at - 1;
+  t.mock.method(Date, 'now', () => now);
+  let retained = true;
+  host.assignment!.retained = () => retained;
+  assert.equal(bot.splits.canUndo(group), false);
+  now = group.at + 7 * 86400000 + 1;
+  assert.equal(bot.splits.canUndo(group), false);
+  await assert.rejects(bot.splits.undo(group));
+  now--;
+  retained = false;
+  assert.equal(bot.splits.canUndo(group), false);
+  await assert.rejects(bot.splits.undo(group));
+  retained = true;
+  assert.equal(bot.splits.canUndo(group), true);
+  await bot.splits.undo(group);
+});
+
+test('main split receipts require exact local, current and undoable rows across redraw and restart', async () => {
+  const { bot, host, files, state, row } = await splitFixture();
+  const before = files.get(overview)!;
+  const { group } = await (await bot.splits.preview(row)).approve();
+  assert.deepEqual(bot.splits.receipts(), []);
+  host.assignment!.retained = id => id === group.id;
+  const restored = createBot(host)!;
+  await restored.splits.restore();
+  for (let i = 0; i < 2; i++) assert.deepEqual(restored.splits.receipts().map(g => g.id), [group.id]);
+  state.deny = true;
+  assert.deepEqual(restored.splits.receipts(), []);
+  state.deny = false;
+  files.set(task, original + ' changed');
+  assert.deepEqual(restored.splits.receipts(), []);
+  files.set(task, original);
+  const after = files.get(overview)!;
+  files.set(overview, after.replace('Collect', 'Changed'));
+  assert.deepEqual(restored.splits.receipts(), []);
+  files.set(overview, after);
+  const receipt = restored.splits.receipts()[0]!;
+  const attempts = await Promise.allSettled([restored.splits.undo(receipt), restored.splits.undo(receipt)]);
+  assert.equal(attempts.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(files.get(overview), before);
+  assert.deepEqual(restored.splits.receipts(), []);
+  restored.stop();
+  bot.stop();
+});
+
+async function asking() {
+  const f = await fixture();
+  const generate = f.host.request!;
+  f.host.request = async (_, req, dispatch) => {
+    await dispatch();
+    f.state.calls++;
+    assert.match(req.system, /Never send/);
+    return { usage: { input: 1, output: 2 }, json: { action: 'finish', complete: false, blocks: [],
+      nextOwner: 'user', nextStep: 'A different decision', missing: '用哪次示例？', options: ['例子用 12 月那次', '例子用 11 月那次'] } };
+  };
+  const plan = await f.delegate.preview('把提纲发给同事', f.row);
+  const item = (await plan.decide('once', ['Work'])).draft!;
+  assert.equal(f.state.calls, 1);
+  assert.equal(item.state, 'decision');
+  assert.equal(f.delegate.question(item)?.question, '用哪次示例？');
+  assert.equal(item.outcome?.next, undefined);
+  const sent: string[] = [];
+  f.host.request = (...args) => {
+    sent.push(args[1].messages[0]!.content);
+    return generate(...args);
+  };
+  return { ...f, item, sent };
+}
+test('clarification stops after one request and carries only the approved answer as data across reload', async () => {
+  for (const reply of [{ source: 'delegate' }, { source: 'option', text: '例子用 12 月那次' }, { source: 'typed', text: '例子换成 10 月那次' }] as const) {
+    const { bot, host, sent, files, state } = await asking();
+    bot.stop();
+    const fresh = createBot(host)!;
+    const service = fresh.delegate;
+    await service.restore();
+    const old = service.list[0]!;
+    const before = [...files];
+    const start = () => service.preview(old.goal, undefined, old, undefined, reply);
+    const plan = await start();
+    const stale = await start();
+    assert.deepEqual(plan.allowed, []);
+    await assert.rejects(plan.decide('once', []));
+    await assert.rejects((await start()).decide('once', ['Extra']));
+    assert.equal(sent.length, 0);
+    const item = (await plan.decide('once', ['Work'])).draft!;
+    assert.deepEqual(item.reply, reply);
+    assert.equal(item.goal, old.goal);
+    assert.equal(item.state, 'returned');
+    await assert.rejects(stale.decide('once', ['Work']));
+    await assert.rejects(plan.decide('once', ['Work']));
+    assert.equal(state.calls, 2);
+    assert.deepEqual([...files], before);
+    assert.deepEqual(fresh.grants?.folders, []);
+    assert.match(sent[0]!, new RegExp(reply.source));
+    if (reply.source !== 'delegate') {
+      assert.ok(sent[0]!.includes(reply.text));
+      assert.doesNotMatch(sent[0]!, /11 月/);
+    } else assert.match(sent[0]!, /11 月/);
+    fresh.stop();
+    const reopened = createBot(host)!.delegate;
+    await reopened.restore();
+    assert.deepEqual(reopened.list[0]?.reply, reply);
+    assert.equal(state.calls, 2);
+  }
+});
+test('unissued, revoked, stale, stopped or edited choices cannot dispatch', async () => {
+  for (const cause of ['stop', 'edit', 'revoke', 'changed source', 'recipient']) {
+    const { delegate, bot, host, item, files, sent } = await asking();
+    await assert.rejects(delegate.preview(item.goal, undefined, item, undefined, { source: 'option', text: 'Not shown' }));
+    const plan = await delegate.preview(item.goal, undefined, item, undefined, { source: 'delegate' });
+    if (cause === 'stop') delegate.cancel();
+    if (cause === 'edit') files.set(task, 'changed');
+    if (cause === 'revoke') {
+      await bot.confirm(await bot.review(), grants);
+      assert.equal(delegate.question(item), undefined);
+    }
+    if (cause === 'changed source') files.set('Work/Topic.md', 'Changed background');
+    if (cause === 'recipient') host.connections = () => [];
+    await assert.rejects(plan.decide('once', ['Work']));
+    assert.deepEqual(sent, []);
+  }
+});
+test('one plain question, at most two distinct model choices and no inferred user answer', () => {
+  assert.equal(typedReply(' '), undefined);
+  assert.deepEqual(typedReply('你来选。'), { source: 'delegate' });
+  assert.deepEqual(typedReply('You choose'), { source: 'delegate' });
+  assert.deepEqual(clarification('A? B?', ['Bad'], false).options, ['提纲', '要点']);
+  assert.deepEqual(clarification('Which?', ['[[private]]', 'A', 'A', 'You choose', 'B\nC', 'C', 'D'], true).options, ['A', 'C']);
+});
+test('question-only revision retains the previous draft locally, with separate provenance and opt-in after reload', async () => {
+  for (const action of ['omit', 'resend', 'stale', 'keep']) {
+    const { bot, host, delegate, row, files } = await fixture();
+    const draft = (await (await delegate.preview('outline', row)).decide('once', ['Work'])).draft!;
+    const generate = host.request!;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 2 }, json: { action: 'finish', complete: false, blocks: [],
+        missing: 'Which example?', options: ['A', 'B'] } };
+    };
+    await (await delegate.preview('revise', undefined, draft)).decide('once', ['Extra']);
+    bot.stop();
+    const service = createBot(host)!.delegate;
+    await service.restore();
+    const item = service.list[0]!;
+    const plan = await service.preview(item.goal, undefined, item, undefined, { source: 'option', text: 'A' });
+    assert.equal(plan.priorText, 'Draft');
+    if (action === 'keep') {
+      await service.acceptPartial(item);
+      const saved = service.list[0]!;
+      assert.equal(saved.state, 'returned');
+      assert.deepEqual(saved.outcome, draft.outcome);
+      assert.deepEqual(saved.revisions, draft.revisions);
+      assert.equal(saved.previous, undefined);
+      continue;
+    }
+    const sent: string[] = [];
+    host.request = (...args) => { sent.push(args[1].messages[0]!.content); return generate(...args); };
+    files.set('Work/Topic.md', action === 'resend' ? 'Background' : 'changed');
+    const start = () => plan.decide('once', action === 'omit' ? ['Extra'] : ['Work', 'Extra'], action !== 'omit');
+    if (action === 'stale') {
+      await assert.rejects(start());
+      assert.deepEqual(sent, []);
+    } else {
+      await start();
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0]!.includes('Previous draft for revision'), action === 'resend');
+    }
+  }
+});
+test('an interrupted clarification can be answered again manually after reload until consent changes', async () => {
+  for (const cause of ['error', 'stop']) {
+    const { delegate, host, bot, item, state } = await asking();
+    const previous = host.request!;
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      if (cause === 'stop') delegate.cancel();
+      throw Error('offline');
+    };
+    const plan = await delegate.preview(item.goal, undefined, item, undefined, { source: 'delegate' });
+    if (cause === 'stop') await assert.rejects(plan.decide('once', ['Work']));
+    else await plan.decide('once', ['Work']);
+    bot.stop();
+    host.request = previous;
+    const fresh = createBot(host)!;
+    await fresh.delegate.restore();
+    const current = fresh.delegate.list[0]!;
+    assert.deepEqual(fresh.delegate.question(current)?.options, ['例子用 12 月那次', '例子用 11 月那次']);
+    assert.equal(state.calls, 1);
+    const retry = await fresh.delegate.preview(current.goal, undefined, current, undefined, { source: 'option', text: '例子用 11 月那次' });
+    if (cause === 'error') {
+      await fresh.confirm(await fresh.review(), grants);
+      await assert.rejects(retry.decide('once', ['Work']));
+      assert.equal(state.calls, 1);
+    } else {
+      const next = (await retry.decide('once', ['Work'])).draft!;
+      assert.equal(next.questionConsent, undefined);
+      assert.equal(next.reply?.source, 'option');
+      assert.equal(state.calls, 2);
+    }
+  }
+});
+
+test('collection waits for the exact task on disk and recovery never saves an open buffer', async () => {
+  const { host, delegate, row, engine, files } = await fixture();
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  let disk = files.get(task);
+  const saves: boolean[] = [];
+  engine.saveTask = async (file, expected, valid, options) => {
+    assert.ok(valid());
+    assert.equal(files.get(file), expected);
+    if (file !== task) return true;
+    saves.push(!!options?.verifyOnly);
+    return disk === expected;
+  };
+  await assert.rejects(plan.approve());
+  assert.equal(delegate.list[0]?.state, 'returned');
+  assert.ok(delegate.list[0]?.collecting);
+  const restore = async () => {
+    const next = createBot(host)!.delegate;
+    await next.restore();
+    return next.list[0]!;
+  };
+  assert.ok((await restore()).collecting);
+  assert.equal(disk, draft!.patch.after);
+  disk = files.get(task);
+  assert.ok(disk?.includes(plan.output.path.slice(0, -3)));
+  assert.equal((await restore()).state, 'filed');
+  assert.deepEqual(saves, [false, true, true]);
+});
+
+test('assignment start and undo require disk confirmation for an existing task and an appended row', async () => {
+  for (const append of [false, true]) for (const undo of [false, true]) {
+    const { delegate, host, files, row, state, engine, bot } = await fixture();
+    const path = append ? overview : task;
+    let disk = files.get(path);
+    let blocked = !undo;
+    const checks: boolean[] = [];
+    engine.saveTask = async (file, expected, valid, options) => {
+      assert.equal(file, path);
+      assert.equal(expected, files.get(file));
+      assert.ok(valid());
+      checks.push(!!options?.verifyOnly);
+      if (!blocked && !options?.verifyOnly) disk = expected;
+      return disk === expected;
+    };
+    const card = await delegate.preview('outline', append ? undefined : row);
+    if (undo) {
+      const { draft } = await card.decide('once', ['Extra']);
+      blocked = true;
+      await assert.rejects(delegate.undo(draft!));
+    } else await assert.rejects(card.decide('once', ['Extra']));
+    assert.notEqual(disk, files.get(path));
+    assert.equal(state.calls, undo ? 1 : 0);
+    bot.stop();
+    const restarted = createBot(host)!.delegate;
+    await restarted.restore();
+    assert.ok(undo ? restarted.list[0]?.undoing : restarted.list[0]?.starting);
+    assert.deepEqual(checks, [...(undo ? [false] : []), false, true]);
+    disk = files.get(path);
+    const saved = createBot(host)!.delegate;
+    await saved.restore();
+    if (undo) assert.equal(saved.list.length, 0);
+    else assert.equal(saved.list[0]?.starting, false);
+  }
+});
+
+test('an unfinished unfile keeps its credential across 200 newer Bot groups and restart until trash succeeds', async () => {
+  const { host, delegate, row, files, engine } = await fixture();
+  let now = Date.now();
+  let data: ReturnType<EngineRuntime['toJSON']>;
+  const adapter = { ...engine, resolveLink: () => null, exists: (path: string) => files.has(path) };
+  const runtime = new EngineRuntime({
+    host: adapter, now: () => now, id: () => crypto.randomUUID(), device: () => 'local', locale: () => 'en',
+    canUse: () => true, notify() {}, persist: async () => { data = JSON.parse(JSON.stringify(runtime.toJSON())); }
+  });
+  host.assignment!.retained = id => runtime.hasAssignment(id);
+  host.assignment!.apply = (action, dest, valid) => runtime.assignment(action, dest, valid);
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const plan = delegate.collection(draft!);
+  await plan.approve();
+  const filed = delegate.list[0]!;
+  const id = filed.collectionId!;
+  adapter.trash = async () => false;
+  await assert.rejects(delegate.unfile(filed));
+  assert.equal(files.get(task), filed.patch.after);
+  assert.ok(files.has(plan.output.path));
+  assert.ok(runtime.toJSON().assignmentReceipts?.find(r => r.id === id)?.reverting);
+  const fill = () => Array.from({ length: 200 }, () => ({
+    id: crypto.randomUUID(), device: 'local', at: ++now, digest: 'r:' + '1'.repeat(64)
+  }));
+  runtime.load({ ...data!, assignmentReceipts: [...data!.assignmentReceipts!, ...fill()] });
+  runtime.load(JSON.parse(JSON.stringify(runtime.toJSON())));
+  const restored = createBot(host)!.delegate;
+  await restored.restore();
+  assert.equal(runtime.toJSON().assignmentReceipts?.length, 200);
+  assert.ok(restored.canUndo(restored.list[0]!));
+  adapter.trash = engine.trash;
+  await restored.unfile(restored.list[0]!);
+  assert.equal(files.has(plan.output.path), false);
+  assert.equal(files.get(task), filed.patch.after);
+  assert.equal(restored.list[0]?.state, 'returned');
+  runtime.load({ ...data!, assignmentReceipts: [...data!.assignmentReceipts!, ...fill()] });
+  assert.equal(runtime.hasAssignment(id), false);
+});
+
+test('a newly created overview is the only index addition allowed during start persistence', async () => {
+  for (const change of ['none', 'other', 'substitution', 'denied', 'disk', 'early'] as const) {
+    const { files, engine, delegate, host, state, bot } = await fixture();
+    files.delete(overview);
+    const plan = await delegate.preview('outline');
+    if (change === 'early') files.set(overview, 'Manual note');
+    engine.saveTask = async (file, expected, valid) => {
+      assert.equal(file, overview);
+      if (change === 'other') files.set('Work/New.md', 'New');
+      if (change === 'substitution') files.delete('Work/Topic.md');
+      if (change === 'denied') state.deny = true;
+      if (change === 'disk') files.set(file, 'Manual replacement');
+      return valid() && files.get(file) === expected;
+    };
+    const start = plan.decide('once', ['Work']);
+    if (change !== 'none') {
+      await assert.rejects(start);
+      assert.equal(state.calls, 0);
+      if (change === 'early' || change === 'disk') assert.match(files.get(overview)!, /^Manual/);
+      continue;
+    }
+    const result = await start;
+    assert.equal(result.draft?.state, 'returned');
+    assert.equal(state.calls, 1);
+    assert.deepEqual(bot.grants!.folders, []);
+    const restored = createBot(host)!.delegate;
+    await restored.restore();
+    assert.equal(restored.list[0]?.outcome?.blocks[0]?.text, 'Draft');
+    assert.equal(files.get(overview), '- [ ] outline #bot\n');
+    await restored.undo(restored.list[0]!);
+    assert.equal(files.get(overview), '');
+  }
+});
+
+test('main thread infers an outline preview only from current authorized and sendable open rows', async () => {
+  const { bot, host, files, state, delegate } = await fixture();
+  const goal = '给第二章列个提纲';
+  files.set(task, '- [ ] 给第二章列提纲 ⏳ 2026-12-25');
+  files.set('Extra/B.md', '- [ ] 给第二章列提纲（私人）');
+  const index = host.index;
+  host.index = () => {
+    const base = index();
+    return { ...base, original: item => files.get(item.path),
+      tasks: [task, 'Extra/B.md', overview].map(path => ({ path, line: 0, text: files.get(path)!, done: false })) };
+  };
+  assert.deepEqual(delegate.outlineMatches(goal), []);
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }));
+  for (const text of ['给第二章列个提纲？', '给第二章怎么列提纲', '请问给第二章列个提纲', '给第二章列提纲了吗', '给第三章列个提纲', '不要给第二章列提纲']) {
+    assert.deepEqual(delegate.outlineMatches(text), []);
+  }
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const { QuestionView } = await import('../src/bot/view/question');
+  const root = new ViewElement();
+  const ui = { setIcon() {}, language: () => 'en' } as unknown as NonNullable<BotHost['ui']>;
+  const previews: unknown[] = [];
+  const view = new QuestionView(root as unknown as HTMLElement, ui, bot.questions, key => key, () => {}, () => {},
+    undefined, undefined, undefined, (_, draft, target) => previews.push([draft, target]),
+    undefined, undefined, undefined, undefined, bot);
+  await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = goal;
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  assert.deepEqual(previews, [[goal, delegate.outlineMatches(goal)]]);
+  const rows = delegate.outlineMatches(goal);
+  assert.deepEqual(rows.map(row => row.path), [task]);
+  const plan = await delegate.preview(goal, rows[0]);
+  files.set(overview, '- [ ] 给第二章列提纲（第二版）');
+  assert.deepEqual(delegate.outlineMatches(goal).map(row => row.path), [task, overview]);
+  files.set(task, '- [ ] 手改');
+  await assert.rejects(plan.decide('once', []));
+  assert.equal(files.get(task), '- [ ] 手改');
+  state.deny = true;
+  assert.deepEqual(delegate.outlineMatches(goal), []);
+  assert.equal(state.calls, 0);
+  view.destroy();
+  bot.stop();
 });

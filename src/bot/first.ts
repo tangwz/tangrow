@@ -1,4 +1,4 @@
-import { scheduledRow, sameRow } from './relay';
+import { scheduledRow, scheduledFirst, sameRow } from './relay';
 import type { Row } from '../engine/assignment';
 import type { BotHost } from './host';
 import { load } from './store';
@@ -10,6 +10,7 @@ import { AccessChanged } from './access';
 // the user. The model cannot specify paths, write actions or a delegation.
 export interface FirstStep {
   row: Row;
+  scheduled?: string;
   text: string;
   day: string;
   consent: string;
@@ -53,13 +54,29 @@ export class FirstSteps {
     read.onsuccess = () => {
       const rows: FirstStep[] = (read.result ?? []).filter((s: FirstStep) => s.consent === step.consent);
       const current = scheduledRow(this.host, step.row);
-      if (rows.some(s => taskKey(s.row) === taskKey(step.row) && sameRow(scheduledRow(this.host, s.row), current))) return;
+      if (rows.some(s => taskKey(s.row) === taskKey(step.row) && sameRow(scheduledFirst(this.host, s), current))) return;
       store.put([step, ...rows.filter(s => taskKey(s.row) !== taskKey(step.row))], key);
     };
   }
   async restore() {
     let read!: IDBRequest<FirstStep[] | undefined>;
-    await withStore(this.host, 'readonly', store => { read = store.get(key); });
+    const grants = load(this.host);
+    const consent = grants && grants !== 'removing' && grants.briefConsent;
+    await withStore(this.host, 'readwrite', store => {
+      read = store.get(key);
+      read.onsuccess = () => {
+        if (!consent || !read.result?.length) return;
+        let changed = false;
+        for (const step of read.result) {
+          if (step.consent !== consent) continue;
+          const current = scheduledFirst(this.host, step).original;
+          if (current === (step.scheduled ?? step.row.original)) continue;
+          step.scheduled = current === step.row.original ? undefined : current;
+          changed = true;
+        }
+        if (changed) store.put(read.result, key);
+      };
+    }, 'strict');
     this.items = read.result ?? [];
   }
   async change(step: FirstStep, action: 'replace' | 'remove' | 'undo', text = '') {
@@ -74,7 +91,7 @@ export class FirstSteps {
       read.onsuccess = () => {
         const rows: FirstStep[] = read.result ?? [];
         if (!this.list.some(s => s.version === step.version) || !rows.some(s => s.version === step.version)) return;
-        store.put(rows.map(s => s.version === step.version ? next : s), key);
+        store.put(rows.map(s => s.version === step.version ? { ...next, scheduled: s.scheduled } : s), key);
         updated = true;
       };
     }, 'strict');

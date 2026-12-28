@@ -1,5 +1,7 @@
 # D 线独立验收记录
 
+> 历史验收记录。结果对应文中指定的产品提交和隔离环境。复跑请使用一次性检出和[当时的固定脚本](https://github.com/tangwz/tangrow/blob/80a0cb7dfb934d85458e0d388a0db0050021e800/scripts/bot-soak-native.mjs)，不要连接个人库。
+
 > [#197 修复后的 48 项复验及实际点击](BOT-RECEIPT-FOOTER-D.md)。
 > [#189 最新受测快照上的宿主补测、两个复现和回切风险](BOT-HOST-BOUNDARIES-D.md)。
 
@@ -54,19 +56,31 @@ reopen 模式在 12 月 25 日建立后关闭插件、退出进程，再启动�
 
 ## 复跑
 
-仅在隔离 Linux 环境使用。指定 Obsidian 二进制，不接收已有库路径。每次输出临时配置位置。默认 day 不代替 journal 和 badges 两条独立断言，后两条在被测版本应返回非零。后续版本需要把本脚本放入对应检出的 scripts 目录，重新构建并核对散列。
+仅在隔离 Linux 环境使用。预先将 OBSIDIAN_BIN 设为可执行文件的绝对路径，不接收已有库路径。原始脚本与产品中的脚本同名，以下命令另存临时副本。每次输出临时配置位置。默认 day 不代替 journal 和 badges 两条独立断言。后两条在 57e6bcb 应返回非零，全部场景结束后保留失败状态。
 
 ~~~sh
+set -eu
+test "$(git rev-parse HEAD)" = 57e6bcbee82c596505b1701cfa78150f51ce0b5d
+driver=80a0cb7dfb934d85458e0d388a0db0050021e800
+git fetch --no-tags origin "$driver"
+test "$(git rev-parse FETCH_HEAD)" = "$driver"
+script=$(mktemp scripts/acceptance-XXXXXX.mjs)
+git show "$driver:scripts/bot-soak-native.mjs" > "$script"
+test -s "$script"
+node --check "$script"
+test -x "$OBSIDIAN_BIN"
+export OBSIDIAN_BIN
 npm ci
 npm run build
 npm test
 npm run build:owner
 node scripts/bot-soak.mjs
-export OBSIDIAN_BIN=/absolute/path/to/obsidian
+status=0
 for mode in none brief tag follow pile prepare reopen day reject apply failure peer badges journal
 do
-  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode" || echo "FAILED $mode"
+  xvfb-run -a node "$script" "$mode" || status=1
 done
+exit "$status"
 ~~~
 
 基线双构建通过，npm test 2083 项通过。压力脚本 UTC 166 项、洛杉矶与上海各 8 项。[原生输出摘录](owner-acceptance-d.txt)来自同一散列的 14 个场景，12 个通过，2 个失败。手工核对断言和日志，本地 autoreview 在只读沙箱预检失败，未完成独立代码复审。

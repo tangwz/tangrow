@@ -1,6 +1,8 @@
 # D 线复验 · #196
 
-[原始验收](BOT-OWNER-ACCEPTANCE-D.md)保留 #194 最初的两项失败。本轮将此处的 scripts/bot-owner-recheck.mjs 复制到 [#196](https://github.com/tangwz/tangrow/pull/196) 的独立检出，运行常规所有者包。只取 #196 的产品改动，不需要合入 #194。
+> 历史验收记录。结果只对应 #196 的指定提交和隔离环境。请在一次性检出中使用[当时的复验脚本](https://github.com/tangwz/tangrow/blob/f1b16b78841769218c8f57b11a4a79935bc988b6/scripts/bot-owner-recheck.mjs)，不要连接个人库。
+
+[原始验收](BOT-OWNER-ACCEPTANCE-D.md)保留 #194 最初的两项失败。本轮在 [#196](https://github.com/tangwz/tangrow/pull/196) 的独立检出运行常规所有者包。#194 的 `9044abe` 所用脚本在 `f1b16b7` 改名为 `bot-owner-recheck.mjs`，文件内容相同，无需合入 #194。
 
 - 受测源 `4a7f7aa800d8f723d413c45f8e14ffe7fdaa40ba`，基于 #189 `bfdee7140df94c831b8afa637eded7fec836852f`。与随后 #189 的 `027bc6e` 试合并无冲突，未执行合并。B 需要在最终组合上另跑。
 - 双构建通过，npm test 2089 项通过。UTC、洛杉矶、上海分别 171、8、8。[CI](https://github.com/tangwz/tangrow/actions/runs/51938812086) 和 [GitHub Codex 复审](https://github.com/tangwz/tangrow/pull/196#issuecomment-8091495150)通过。本地 autoreview 只读沙箱预检未通过。
@@ -29,25 +31,44 @@
 | reject、apply | 卡片及归位分别拒绝、接受及整叠撤销 | 最新一笔共享引擎回执验期限，未逐卡验冲突 |
 | snooze | 推迟及撤销提醒 | 本地状态，不产生写入回执 |
 
-共享引擎在刚满 7 天仍可撤，+1ms 不可。拆小组在精确边界早 1ms 失效，见 src/bot/split.ts 的 canUndo。交由 B 与拆小负责人核对。拆小批准后主线曾未显示撤销，实际从任务详情找到按钮。各处确认前的说明、会话内长期可见回执还没全部证实。暂未逐项覆盖同类按钮的所有入口、每个失败分支、自动记忆和后续阶段的引用等写入，不能关闭整个第 36 项。
+当时共享引擎在刚满 7 天仍可撤，+1ms 不可。[#196 的 canUndo](https://github.com/tangwz/tangrow/blob/4a7f7aa800d8f723d413c45f8e14ffe7fdaa40ba/src/bot/split.ts) 使用严格小于，拆小组在刚满 7 天已不可撤。拆小批准后主线曾未显示撤销，实际从任务详情找到按钮。后续的[期限复验](BOT-HOST-BOUNDARIES-D.md)和[主线撤销复验](BOT-RECEIPT-FOOTER-D.md)另有记录。本轮未逐项覆盖同类按钮的所有入口、每个失败分支、自动记忆和后续阶段的引用等写入，不能关闭整个第 36 项。
+
+## 历史断言与后续复验
+
+对第 7 天前 1ms、刚满 7 天和之后 1ms，`split` 和 `breakdown` 的原始结果均为 `[true,false,false]`。下方固定脚本按此核对。产品 `5b7f747` 及其[后续复验脚本](../scripts/bot-owner-recheck.mjs)采用 `[true,true,false]`。
+
+历史脚本只在部分场景核对排除内容，逾期跟进批准后只断言任务文件发生变化。后续脚本要求每个所有者进程结束前检查全部模型请求，按预期任务行逐字比较整个文件，改计划必须保留原截止日期。新增的任务归位场景还要验证旧总览原文保留、撤销后逐字恢复。原始通过数不包含这些加强的断言。
+
+收进交办成果时，旧记录主要核对撤销后的内容。后续复验以加标签后的任务文件为准，先检查预览中的路径、正文、三个选项和任务差异，再核对收进后的完整文件。只允许移除交办标签并插入新成果链接，其他行、任务文字、日期和完成状态都要保留。链接应能解析到本次新建的笔记。正常撤销后检查原任务恢复、成果移出，手改冲突时检查可见提示与文件保护。接力改期和拆小也先做这项核对。
 
 ## 复跑
 
-在 Linux 上准备独立检出，复制本脚本到其 scripts 目录并设 OBSIDIAN_BIN 为绝对路径。只接受脚本自己新建的空库。冲突模式仅适用于下列第二组。
+在 Linux 上准备上述 #196 提交的一次性检出、Node 24 和 Xvfb。预先将 OBSIDIAN_BIN 设为隔离 Obsidian 可执行文件的绝对路径。脚本只使用自己新建的空库。第二组单独验证手改冲突。
 
 ~~~sh
-set -e
+set -eu
+test "$(git rev-parse HEAD)" = 4a7f7aa800d8f723d413c45f8e14ffe7fdaa40ba
+driver=f1b16b78841769218c8f57b11a4a79935bc988b6
+git fetch --no-tags origin "$driver"
+test "$(git rev-parse FETCH_HEAD)" = "$driver"
+script=$(mktemp scripts/recheck-XXXXXX.mjs)
+git show "$driver:scripts/bot-owner-recheck.mjs" > "$script"
+test -s "$script"
+node --check "$script"
+test -x "$OBSIDIAN_BIN"
+export OBSIDIAN_BIN
 npm ci
 npm run build
 npm test
 npm run build:owner
+sha256sum main.js
 node scripts/bot-soak.mjs
 for mode in none brief tag follow pile prepare reopen day reject apply failure peer badges journal edit append plan due complete snooze clearPlan clearDue later project relay finish split breakdown batch
 do
-  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode"
+  xvfb-run -a node "$script" "$mode"
 done
 for mode in plan due complete clearPlan clearDue later project relay finish split breakdown batch
 do
-  xvfb-run -a node scripts/bot-owner-recheck.mjs "$mode" conflict
+  xvfb-run -a node "$script" "$mode" conflict
 done
 ~~~

@@ -120,6 +120,8 @@ export class Pile {
   get position() { return this.index + 1; }
   get total() { return this.items.length || this.history.length; }
   get receipts(): readonly Readonly<Receipt>[] { return this.history; }
+  // A paused decision may have advanced the cursor without a durable write.
+  get reviewed() { return !this.current && !this.paused && this.history.length > 0; }
   get busy() { return this.locked; }
   get error() { return this.issue ?? (this.paused ? 'paused' : undefined); }
   get available() { return !!this.current && this.host.available(this.current.proposalId); }

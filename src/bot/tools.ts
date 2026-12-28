@@ -4,6 +4,7 @@ import { looksLikeInstructions } from '../engine/injection';
 import { searchTerms } from '../engine/knowledge-query';
 import { dayKey } from '../model';
 import { AccessChanged, accessibleProject, LookupAccess, projectFiles, specialSource, type SourceText } from './access';
+import { oversizedRules, sections } from '../engine/memory-patch';
 import { memoryPreview } from './setup';
 
 export type { LookupScope, LookupVault } from './access';
@@ -156,7 +157,7 @@ export class ReadTools {
     }
   }
 
-  async initial(confirmed?: readonly string[]) {
+  async initial(confirmed?: readonly string[], onLongRules?: () => void) {
     const { scope, anchor, entries, index } = this.access;
     const results: ToolResult[] = [];
     if (scope.selected) {
@@ -174,11 +175,12 @@ export class ReadTools {
       const source = path && await this.access.open(path);
       if (source) {
         const relevant = this.access.memoryProject ?? anchor;
-        const text = memoryPreview(source.body, new Set(relevant ? [relevant.name] : [])).join('\n');
+        const text = memoryPreview(source.body, new Set(relevant ? [relevant.name] : []), !scope.historyFolder).join('\n');
         if (text) {
           this.access.track(source);
           const part = this.fragment(source.path, 'part', text);
           part.original = source.original;
+          if (onLongRules && oversizedRules(sections(source.body))) onLongRules();
           results.push(result('memory', part.id + ' | ' + titleOf(source.path) + '\n' + text, [part]));
         }
       }
@@ -189,6 +191,11 @@ export class ReadTools {
   async run(call: ToolCall) {
     this.access.check();
     const path = this.issued.get(call.note.trim().toUpperCase());
+    if (this.access.scope.historyFolder) {
+      // Memory was already sent in the main-thread preview. Never expand it via a tool.
+      if (call.tool === 'tasks' || call.tool === 'project' || path && specialSource(path, this.access.index.exclusions)?.kind !== 'log')
+        return result(call.tool, 'Only permitted Bot log entries can be looked up.');
+    }
     if (call.tool === 'read') {
       if (!path) return result('read', 'This note cannot be read. Use an id supplied in a previous reply.');
       return this.excerpt(await this.access.require(path), call.from);
@@ -217,7 +224,7 @@ export class ReadTools {
 
   private heading(path: string) {
     const part = this.fragment(path, 'title');
-    const date = dayKey(this.access.entries.get(path)!.modified);
+    const date = part.date ?? dayKey(this.access.entries.get(path)!.modified);
     return { part, line: [part.id, titleOf(path), folderOf(path), date].join(' | ') };
   }
 
@@ -235,22 +242,27 @@ export class ReadTools {
       return wanted.reduce((n, term) => n + (title.includes(term) ? 4 : 0)
         + (data.text.includes(term) || data.tags.some(t => t.includes(term)) ? 1 : 0), 0);
     };
-    const hits: { path: string; score: number; modified: number }[] = [];
-    const entries = [...this.access.entries.values()];
+    const hits: { path: string; score: number; modified: number; date?: string }[] = [];
+    const entries = [...this.access.entries.values()].filter(entry => !this.access.scope.historyFolder
+      || specialSource(entry.path, this.access.index.exclusions)?.kind === 'log');
     for (let i = 0; i < entries.length; i += 12) {
       this.access.check();
       await Promise.all(entries.slice(i, i + 12).map(async ({ path, modified }) => {
         if (path === near) return;
         const data = await this.cache.get(this.access, path);
         const value = data && score(path, data);
-        if (value) hits.push({ path, score: value, modified });
+        const source = specialSource(path, this.access.index.exclusions);
+        if (value) hits.push({ path, score: value, modified, date: source?.kind === 'log' ? source.date : undefined });
       }));
       if (i && i % 600 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
     hits.sort((a, b) => b.score - a.score || b.modified - a.modified || a.path.localeCompare(b.path));
     const lines: string[] = [];
     const parts: Fragment[] = [];
-    for (const { path } of hits) {
+    const logs = hits.filter(item => item.date).sort((a, b) => b.score - a.score || b.date!.localeCompare(a.date!));
+    let nextLog = 0;
+    for (const hit of hits) {
+      const { path } = hit.date ? logs[nextLog++]! : hit;
       const source = await this.access.open(path);
       if (!source || !score(path, searchable(source))) { this.cache.invalidate(path); continue; }
       this.access.track(source);

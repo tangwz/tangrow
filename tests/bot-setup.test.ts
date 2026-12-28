@@ -81,6 +81,70 @@ test('only a user opening setup reads the current task index and cancellation ha
   assert.deepEqual([...files], before);
 });
 
+test('setup previews the same visible log sections as lookup', async () => {
+  const { bot, files } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## Private notes', '', '<!--', '## What happened today', '-->', '',
+    'Confidential details', '## 今天发生的事', '%% 私有 %%', '<pre>私有</pre>', '<span>私有</span>', '示例 `<!--`', '~~~', '%%', '~~~',
+    '- [ ] 公开任务', '## Private %% note %%', 'Confidential details', '<div>', '## 今天发生的事', 'Confidential details'].join('\n'));
+  assert.deepEqual((await bot.review()).log, ['示例 `<!--`', '- [ ] 公开任务']);
+});
+
+test('log review hides inline markup, split references and private sections without reading linked notes', async () => {
+  const { bot, files, reads } = fixture();
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## What happened today', 'Read [HiddenAlias', '%% annotation', '%%',
+    'plan](../../Private/Client.md)', '- [ ] Prepare <span hidden>Confidential</span>', 'Keep [public](../../Projects/Atlas.md)',
+    '', 'Private notes <!--', 'internal -->', '---', 'Confidential details', '## 今天发生的事', '- [ ] Visible action'].join('\n'));
+  const { log } = await bot.review();
+  assert.match(log.join(' '), /Keep \[public\].*Visible action/);
+  assert.doesNotMatch(log.join(' '), /HiddenAlias|Client\.md|Confidential|Prepare/);
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
+test('log preview keeps public entries around hidden headings, comments and angle destinations', async () => {
+  const { bot, files, reads } = fixture();
+  files.set('Project Files/Agenda.md', 'Do not read');
+  files.set('Helper/Bot 日志/2026-12-25.md', ['## What happened today', 'Before', 'Done <em>today', '', '## Recorded',
+    'First item</em>', 'Confidential details', '## 今天发生的事', 'Done <!-- today', '', '## Personal', '-->',
+    'Confidential comment tail', '## 今天发生的事', '<!--', '~~~', '-->', 'Read [memory',
+    'plan](../../Private/Private.md)', 'Keep nearby', '', '[Agenda](<Project Files/Agenda.md>)', '',
+    '[Agenda]: <Project Files/Agenda.md>', '- [ ] First action', '## Personal', 'Confidential tail',
+    '## What happened today', '- [ ] Last action'].join('\r\n'));
+  const preview = (await bot.review()).log.join('\n');
+  assert.match(preview, /Before.*Keep nearby.*\[Agenda\]\(<Project Files\/Agenda.md>\).*\[Agenda\]: <Project Files\/Agenda.md>.*First action.*Last action/s);
+  assert.doesNotMatch(preview, /Confidential|Private|plan\]/);
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
+test('log preview accepts definitions after standalone HTML comments and still filters private targets and headings', async () => {
+  const { bot, files, reads, excluded } = fixture();
+  files.set('Team Files/Plan.md', 'Do not read');
+  for (const eol of ['\n', '\r\n']) for (const comment of ['<!-- references -->', '  <!-- references --> \t']) {
+    files.set('Helper/Bot 日志/2026-12-25.md', ['# Log', '## What happened today', '- [ ] Before task', '', comment,
+      '[plan]: <Team Files/Plan.md>', '', '- [ ] Middle task [Work plan][plan]', '## Personal', '- [ ] Confidential task',
+      '', '## 今天发生的事', '- [ ] After task', '## Personal', '<!--', '## Private -->', '[label]: <Project Files/Agenda.md>',
+      '## What happened today', '- [ ] Confidential tail', '</Project>'].join(eol));
+    assert.deepEqual((await bot.review()).log, ['- [ ] Before task', '[plan]: <Team Files/Plan.md>',
+      '- [ ] Middle task [Work plan][plan]', '- [ ] After task']);
+    excluded.push('Team Files');
+    assert.deepEqual((await bot.review()).log, ['- [ ] Before task', '[…]', '- [ ] Middle task […]', '- [ ] After task']);
+    excluded.pop();
+  }
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
+test('log preview distinguishes filename punctuation from tags in paragraph continuations', async () => {
+  const { bot, files, reads } = fixture();
+  const target = "Team Files/Pat's Plan.md";
+  files.set(target, 'Do not read');
+  for (const eol of ['\n', '\r\n']) {
+    files.set('Helper/Bot 日志/2026-12-25.md', ['## 今天发生的事', 'Before', '## Personal', 'Regular prose',
+      '[label]: <div hidden section.md>', '## What happened today', '- [ ] ConfidentialMarker', '</div>',
+      '## 今天发生的事', '[Plan](<' + target + '>)', '', '[Plan]: <' + target + '>', '- [ ] After'].join(eol));
+    assert.deepEqual((await bot.review()).log, ['Before', '[Plan](<' + target + '>)', '[Plan]: <' + target + '>', '- [ ] After']);
+  }
+  assert.ok(reads.every(path => path.startsWith('Helper/')));
+});
+
 test('missing or unsupported connections, stale recipients and widened folders cannot be confirmed', async () => {
   const { bot, connections, local } = fixture();
   const saved = connections.pop()!;

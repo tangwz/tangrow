@@ -1,4 +1,3 @@
-// Linux, Node 24 and OBSIDIAN_BIN. Runs headless. Never accept a vault as input.
 import { spawn } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, utimes, writeFile } from 'node:fs/promises';
 import { join, isAbsolute } from 'node:path';
@@ -25,10 +24,49 @@ const race = ['copyUndo','copyCorrect','copyRetire','copyInverse'].includes(mode
 assert(race || target || dirty || ['aged', 'quota', 'manual', 'device'].includes(mode));
 const journal = '99-Tangrow/Bot 日志/2026-12-26.md';
 const memo = '99-Tangrow/Bot 记忆.md';
+const morning = '我习惯上午写作';
+const recordedHeading = '## 记下的';
 const disk = path => readFile(join(vault, path), 'utf8');
+function habitSourceIds(body) {
+  return Array.from(body.matchAll(/^- \d\d:\d\d:\d\d\.\d{3} 明确了一项工作习惯 · ([a-f0-9]{32})\r?$/gm), match => match[1]);
+}
+function assertSourceBuffer(source, initial) {
+  const rows = source.split('\n');
+  const [entry] = rows.splice(rows.indexOf('- USER_ROW') + 1, 1);
+  assert.equal(habitSourceIds(entry).length, 1);
+  assert.equal(rows.join('\n'), initial.replace('KEEP', 'KEEP_UNSAVED'));
+}
+
+function assertSavedJournal(source, actual) {
+  if (source === actual) return;
+  const before = source.split('\n');
+  const at = before.indexOf(recordedHeading) + 1;
+  assert.ok(at > 0 && before[at] === '');
+  const rows = actual.split('\n');
+  const [entry] = rows.splice(at, 1);
+  assert.match(entry, /^- \d\d:\d\d:\d\d\.\d{3} \S+ · \S+ · \S+ · [a-f0-9]{32}$/);
+  assert.ok(entry.endsWith(' · ' + habitSourceIds(source)[0]));
+  assert.equal(rows.join('\n'), source, 'Saved journal lost or changed source content');
+}
+
+function assertLearned(before, after) {
+  assert.ok(after.startsWith(before), 'Existing handwritten memory changed');
+  const added = after.slice(before.length);
+  assert.ok(added.startsWith('- ' + morning));
+  assert.match(added, /^- [^\r\n]*2026-12-26[^\r\n]*\n$/);
+}
+
+function assertTargetBuffer(checks, live, initial, persisted, saved) {
+  assert.equal(checks.attempts, 1);
+  assert.equal(checks.before, initial);
+  assert.equal(checks.dirty, true);
+  const expected = saved ? persisted : initial;
+  assert.equal(checks.after, expected, 'Wrong editor contents when submit settled');
+  assert.equal(live, expected, 'Editor changed after submit settled');
+}
 await mkdir(join(vault, '99-Tangrow/Bot 日志'), { recursive: true });
 const files = {
-  [journal]: '---\ntangrow_bot_log: 2026-12-26\n---\n## 今天发生的事\n- USER_ROW\n\n## 记下的\n\n## 个人\nKEEP\n',
+  [journal]: '---\ntangrow_bot_log: 2026-12-26\n---\n## 今天发生的事\n- USER_ROW\n\n' + recordedHeading + '\n\n## 个人\nKEEP\nPRIVATE_TOKEN\n',
   [memo]: '## 你定的\n- KEEP_RULE\n\n## 关于你\n- KEEP_HANDWRITTEN\n',
   '20-Project/Demo/Demo.md': '---\ntangrow_kind: project\ntangrow_status: open\n---\n# Project\n- [ ] 把提纲发给同事\n',
   'Work/Launch.md': '- [ ] 测试拆小 📅 2026-12-26\n- [ ] 测试接力 #later\n',
@@ -47,7 +85,7 @@ await writeFile(join(plugin,'main.js'),owner);
 for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
 
 console.log('Synthetic profile', dir);
-let original, firstId, beforeVersion;
+let original, firstId, beforeVersion, savedJournal;
 async function run(restart) {
   const child = spawn(bin, ['--ozone-platform=headless','--disable-dev-shm-usage','--user-data-dir=' + profile, '--disable-gpu', '--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost'],
@@ -128,7 +166,7 @@ async function run(restart) {
       h.automatic.quiet = () => true;
       h.automatic.watch = () => () => {};
       p.providerFactory = () => ({id:'openai-compatible', async generate(req) {
-        sent.push(req.messages[0].content);
+        sent.push(JSON.stringify(req).includes('PRIVATE_TOKEN'));
         const json = {order:[1],planToday:[], firstTask:0,firstStep:'',action:'finish',complete:true,missing:'',blocks:[{text:'合成提纲草稿',evidence:[]}],nextOwner:'user',nextStep:'选择参数'};
         return {json,usage:{input:1,output:1}};
       }});
@@ -143,8 +181,15 @@ async function run(restart) {
       for (const label of ['在本机为已确认','自动记下','同意并建立']) await click(label);
     }
     await wait(1300);
-    const send = async (text, requests = 1) => {
-      const n = await evaluate('return sent.length');
+    assert.deepEqual(await evaluate('return sent'), []);
+    assert.deepEqual(await evaluate(`const g = p.bot.grants;
+      return [g.folders.slice().sort(), g.memory, g.log, !!g.journal, !!g.autoMemory];`),
+      [['20-Project', 'Work'], true, true, true, !(restart && mode === 'revoke')]);
+    let expectedRequests = 0;
+    async function checkRequests() {
+      assert.deepEqual(await evaluate('return sent'), Array(expectedRequests).fill(false), 'Unexpected requests or private log data');
+    }
+    const send = async text => {
       await evaluate(`
         const box = ${panel}.querySelector('textarea[aria-label="给 Bot 留言…"]');
         box.value=${JSON.stringify(text)};
@@ -152,9 +197,22 @@ async function run(restart) {
         ${panel}.querySelector('button[aria-label="发送问题"]').click();
       `);
       await wait(1700);
-      assert.equal(await evaluate('return sent.length'),n + requests);
+      expectedRequests++;
+      await checkRequests();
     };
     const receipts = () => evaluate('return (await p.bot.memory.page()).receipts');
+    const memoryNotice = text => evaluate(`return [...${panel}.querySelectorAll('.tangrow-bot-feed .tangrow-bot-card')]
+      .some(card => card.innerText.includes(${JSON.stringify(text)}))`);
+    async function sendAfterRestart(text) {
+      const previous = habitSourceIds(await disk(journal));
+      assert.equal(previous.length, mode === 'copyInverse' ? 2 : 1);
+      await send(text);
+      const current = habitSourceIds(await disk(journal));
+      assert.equal(current.length, previous.length + 1, 'Expected one new habit source after restart');
+      assert.deepEqual(current.slice(0, -1), previous);
+      assert.equal(new Set(current).size, current.length, 'Reused a habit source ID');
+      if (race || mode === 'manual' || mode === 'device') assert.equal(await memoryNotice(text), false);
+    }
     assert(await evaluate('return p.bot.established'));
     async function injectCopy(inverse) {
       await evaluate(`
@@ -179,7 +237,7 @@ async function run(restart) {
           window.copied={
             sameText:view.getViewData()===text && await app.vault.adapter.read(path)===text,
             sameStat:JSON.stringify(before.slice(0,3))===JSON.stringify(after.slice(0,3)),
-            generations:before[3]!==middle[3] && middle[3]!==after[3]
+            generations:new Set([before[3],middle[3],after[3]]).size===3
           };
           leaf.detach();
         };
@@ -194,7 +252,11 @@ async function run(restart) {
           const save=host.saveRecord.bind(host);
           host.saveRecord=async record=>{
             await save(record);
-            if(!window.copied && record.changes.some(c=>c.target===path && record.items[c.id]?.status==='done'))await copy();
+            if (window.copied || !record.changes.some(c => c.kind === 'update-bot-memory' && c.target === path
+              && c.fact?.action === 'learned' && c.replacement?.startsWith(${JSON.stringify('- ' + morning)})
+              && record.items[c.id]?.status === 'done')) return;
+            window.copiedRecordId = record.id;
+            await copy();
           };
         }
       `);
@@ -204,29 +266,33 @@ async function run(restart) {
       console.log('copy',copy);
       assert.deepEqual(copy,{sameText:true,sameStat:true,generations:true});
     }
-    if (restart) {
+    async function verifyRestart() {
       assert.equal(await disk(memo), original);
       if (race) {
         if (mode!=='copyUndo') {
           assert.deepEqual(await receipts(), []);
-          await send(mode==='copyRetire'?'我习惯下午开会':'我习惯晚上写作');
-          assert.match(await disk(journal),/明确了一项工作习惯/);
+          await sendAfterRestart(mode==='copyRetire'?'我习惯下午开会':'我习惯晚上写作');
         }
         assert.equal(await disk(memo),original,'handwritten copy changed after restart');
+        assert.deepEqual(await receipts(), []);
         return;
       }
       if (target) {
         assert.equal((await receipts()).length, mode === 'targetSaved' ? 1 : 0);
         if (mode === 'targetSaved') {
-          await send('我习惯下午写作');
-          assert.equal(await disk(memo), original.replace('我习惯上午写作','我习惯下午写作'));
+          await sendAfterRestart('我习惯下午写作');
+          original = original.replace(morning,'我习惯下午写作');
+          assert.equal(await disk(memo), original);
         }
         return;
       }
       if (dirty) {
         assert.equal((await receipts()).length, mode === 'saved' ? 1 : 0);
-        if (mode === 'saved') assert.match(await disk(journal),/USER_ROW[\s\S]*明确了一项工作习惯[\s\S]*KEEP_UNSAVED/);
-        else assert.equal(await disk(journal),files[journal]);
+        if (mode === 'saved') {
+          const current = await disk(journal);
+          assertSavedJournal(savedJournal, current);
+          savedJournal = current;
+        } else assert.equal(await disk(journal),files[journal]);
         if (mode === 'revoke') assert.equal(await evaluate('return !!p.bot.grants.autoMemory'), false);
         console.log('restart verified source, memory and receipt');
         return;
@@ -240,8 +306,7 @@ async function run(restart) {
         assert.notEqual(await evaluate('return h.memory.device()'), firstDevice);
         assert.equal(await evaluate('return h.memory.fileVersion(h.memory.path())'), beforeVersion);
       }
-      await send('我习惯下午写作');
-      assert.equal((await disk(journal)).match(/明确了一项工作习惯/g)?.length, 2);
+      await sendAfterRestart('我习惯下午写作');
       if (mode === 'manual' || mode === 'device') {
         assert.equal(await disk(memo), original);
         assert.deepEqual(await receipts(), []);
@@ -257,6 +322,10 @@ async function run(restart) {
         assert.equal(await oldUndo(), false);
         console.log('exact correction and single inverse; no old undo');
       }
+    }
+    if (restart) {
+      await verifyRestart();
+      await checkRequests();
       return;
     }
     if (target) {
@@ -265,9 +334,10 @@ async function run(restart) {
         const leaf=app.workspace.getLeaf('split');
         await leaf.openFile(file);
         const v=leaf.view;
+        window.targetView=v;
         const save=v.save.bind(v);
         const adapter=app.vault.adapter, write=adapter.write.bind(adapter);
-        window.targetCheck={saves:0};
+        window.targetCheck={saves:0,attempts:0};
         v.requestSave=()=>{};
         v.save=async()=>{
           targetCheck.saves++;
@@ -277,35 +347,39 @@ async function run(restart) {
         v.editor.setValue(v.editor.getValue().replace('KEEP_RULE','KEEP_RULE_UNSAVED'));
         const submit=h.memory.submit.bind(h.memory);
         h.memory.submit=async(...args)=>{
-          targetCheck.dirty=v.getViewData()!==await adapter.read(file.path);
+          targetCheck.attempts++;
+          targetCheck.before=v.getViewData();
+          targetCheck.dirty=targetCheck.before!==await adapter.read(file.path);
           try {
             const result=await submit(...args);
             targetCheck.returned=!!result;
             return result;
           } finally {
             const raw=await adapter.read(file.path);
-            targetCheck.onDisk=raw.includes('我习惯上午写作');
-            targetCheck.userRetained=v.getViewData().includes('KEEP_RULE_UNSAVED');
-            targetCheck.equal=raw===v.getViewData();
+            targetCheck.onDisk=raw.includes(${JSON.stringify(morning)});
+            targetCheck.after=v.getViewData();
+            targetCheck.equal=raw===targetCheck.after;
           }
         };
       `);
-      await send('我习惯上午写作');
+      await send(morning);
       const checks=await evaluate('return targetCheck');
       const list=await receipts();
-      console.log('target',checks,'receipts',list.length);
-      assert.equal(checks.dirty,true);
-      assert.equal(checks.userRetained,true);
+      console.log('target saves',checks.saves,'returned',checks.returned,'receipts',list.length);
       original=await disk(memo);
+      const initial = files[memo].replace('KEEP_RULE','KEEP_RULE_UNSAVED');
+      assertTargetBuffer(checks, await evaluate('return targetView.getViewData()'), initial, original, mode === 'targetSaved');
       if(mode==='targetSaved'){
+        assert.equal(checks.returned,true);
         assert.equal(checks.onDisk,true,'receipt before durable target');
         assert.equal(checks.equal,true);
-        assert.match(original,/KEEP_RULE_UNSAVED[\s\S]*我习惯上午写作/);
+        assertLearned(initial, original);
         assert.equal(list.length,1);
       }else{
         assert.equal(original,files[memo]);
         assert.equal(list.length,0,'undoable receipt published for unsaved memory');
         assert.ok(!checks.returned);
+        assert.equal(await memoryNotice(morning), false, 'Rejected memory shown as remembered');
       }
     } else if (dirty) {
       await evaluate(`
@@ -314,9 +388,7 @@ async function run(restart) {
         await leaf.openFile(file);
         window.v=leaf.view;
         const save=v.save.bind(v);
-        window.checks={saves:0};
-        // The editor has an independent debounced save. In negative cases
-        // simulate a dropped write only for this synthetic journal.
+        window.checks={saves:0,submissions:0};
         if ('${mode}' !== 'saved') {
           const adapter=app.vault.adapter, write=adapter.write.bind(adapter);
           adapter.write=async(path,...args)=>path===file.path ? undefined : write(path,...args);
@@ -330,6 +402,7 @@ async function run(restart) {
         v.editor.setValue(v.editor.getValue().replace('KEEP','KEEP_UNSAVED'));
         const persist=h.memory.persistSource.bind(h.memory);
         h.memory.persistSource=async(row,body,valid)=>{
+          checks.sourceBuffer=v.getViewData();
           checks.dirty=v.getViewData()!==await app.vault.read(file);
           checks.before=v.getViewData().includes('明确了一项工作习惯') && v.getViewData().includes(row.id);
           if('${mode}'==='revoke') checks.revoked=await p.bot.confirm(await p.bot.review(),{...p.bot.grants,autoMemory:false});
@@ -339,53 +412,62 @@ async function run(restart) {
         };
         const submit=h.memory.submit.bind(h.memory);
         h.memory.submit=async(...args)=>{
-          const raw=await app.vault.adapter.read(file.path);
-          checks.sourceOnDisk=raw===v.getViewData() && raw.includes('明确了一项工作习惯');
+          checks.submissions++;
+          checks.sourceOnDisk=await app.vault.adapter.read(file.path);
+          checks.sourceInEditor=v.getViewData();
           return submit(...args);
         };
       `);
       await wait(350);
-      await send('我习惯上午写作');
+      await send(morning);
       const checks = await evaluate('return checks');
-      console.log('source guard',checks);
+      console.log('source saves',checks.saves,'persisted',checks.saved);
       assert.equal(checks.saves, mode==='revoke' ? 0 : 1);
+      assert.equal(checks.submissions, mode==='saved' ? 1 : 0);
       assert.equal(checks.dirty, true);
       assert.equal(checks.before, true);
       assert.equal(checks.saved, mode==='saved');
       if(mode==='revoke') assert.equal(checks.revoked,true);
       original=await disk(memo);
       const buffer=await evaluate('return v.getViewData()');
-      assert.match(buffer,/明确了一项工作习惯/);
-      assert.match(buffer,/USER_ROW[\s\S]*KEEP_UNSAVED/);
+      assertSourceBuffer(checks.sourceBuffer, files[journal]);
       if(mode==='saved'){
-        assert.equal(checks.sourceOnDisk,true);
-        assert.match(original,/我习惯上午写作/);
-        assert.match(await disk(journal),/USER_ROW[\s\S]*明确了一项工作习惯[\s\S]*KEEP_UNSAVED/);
+        assert.equal(checks.sourceOnDisk, checks.sourceBuffer);
+        assert.equal(checks.sourceInEditor, checks.sourceBuffer);
+        assertLearned(files[memo], original);
+        assertSavedJournal(checks.sourceBuffer, buffer);
+        savedJournal = await disk(journal);
+        assertSavedJournal(checks.sourceBuffer, savedJournal);
       }else{
         assert.equal(checks.sourceOnDisk,undefined);
+        assert.equal(buffer, checks.sourceBuffer);
+        assert.deepEqual(await receipts(), []);
+        assert.equal(await memoryNotice(morning), false);
         assert.equal(original,files[memo]);
         assert.equal(await disk(journal),files[journal]);
       }
     } else {
       if (race && mode!=='copyInverse') await injectCopy(false);
-      await send('我习惯上午写作');
+      await send(morning);
       original=await disk(memo);
-      assert.match(original,/KEEP_HANDWRITTEN[\s\S]*我习惯上午写作/);
-      [firstId]=await receipts();
+      assertLearned(files[memo], original);
+      firstId = race && mode !== 'copyInverse' ? await evaluate('return window.copiedRecordId') : (await receipts())[0];
+      assert.ok(typeof firstId === 'string' && firstId.length > 0, 'Missing saved memory change set ID');
       if (race) {
         if(mode==='copyInverse'){
           await send('我习惯下午写作');
-          assert.match(await disk(memo),/我习惯下午写作/);
+          assert.equal(await disk(memo), original.replace(morning,'我习惯下午写作'));
           await injectCopy(true);
           await click('撤销');
           await wait(900);
         }
         await verifyCopy();
-        if (mode==='copyUndo' && firstId) {
-          console.log('undo returned',await evaluate(`return (await p.bot.memory.page()).undo(${JSON.stringify(firstId)})`));
+        if (mode === 'copyUndo') {
+          const undone = await evaluate(`return (await p.bot.memory.page()).undo(${JSON.stringify(firstId)})`);
+          assert.equal(undone, false, 'Undo reported success on a handwritten copy');
         }
         assert.equal(await disk(memo),original,'handwritten copy changed before restart');
-      } else assert.ok(firstId);
+      }
       firstDevice=await evaluate('return h.memory.device()');
       beforeVersion=await evaluate('return h.memory.fileVersion(h.memory.path())');
       if (mode==='manual') {
@@ -413,6 +495,7 @@ async function run(restart) {
     await evaluate("await app.plugins.disablePlugin('tangrow')");
     if (mode==='device') await evaluate("localStorage.setItem('tangrow:engine-device:v1',crypto.randomUUID())");
     await wait(500);
+    await checkRequests();
   } finally {
     ws?.close();
     if (child.exitCode===null && !child.signalCode) {
@@ -425,5 +508,8 @@ async function run(restart) {
 let firstDevice;
 await run(false);
 await run(true);
+assert.equal(await disk(memo), original, 'Memory changed when the second process closed');
+if (mode === 'saved') assertSavedJournal(savedJournal, await disk(journal));
+if (mode === 'blocked' || mode === 'revoke') assert.equal(await disk(journal), files[journal]);
 for(const [path,text] of Object.entries(files)) if(path!==journal && path!==memo)assert.equal(await disk(path),text);
 console.log('PASS',mode);

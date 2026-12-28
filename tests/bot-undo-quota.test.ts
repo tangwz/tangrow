@@ -47,3 +47,19 @@ test('assignment and collection credentials compete with other Bot groups only, 
   assert.deepEqual(next.assignmentReceipts, assignmentReceipts.slice(3));
   assert.deepEqual(next.changeSets, [...users, ...newer]);
 });
+
+test('live assignment recovery reserves only its Bot slot and never extends the seven-day window', () => {
+  const pending = { device: 'local', id: crypto.randomUUID(), at: now, digest: 'r:' + '1'.repeat(64), reverting: true as const };
+  const finished = { ...pending, id: crypto.randomUUID(), reverted: true as const };
+  const newer = entries(200, true);
+  const week = 7 * 86400000;
+  for (const e of newer) e.record.appliedAt = new Date(now + 1000).toISOString();
+  const users = entries(50);
+  const data = { ...emptyRuns(), changeSets: [...users, ...newer], assignmentReceipts: [pending, finished] };
+  const boundary = readEngineRuns(data, now + week);
+  assert.deepEqual(boundary.assignmentReceipts, [pending]);
+  assert.deepEqual(boundary.changeSets, [...users, ...newer.slice(1)]);
+  const expired = readEngineRuns(JSON.parse(JSON.stringify(boundary)), now + week + 1);
+  assert.deepEqual(expired.assignmentReceipts, []);
+  assert.deepEqual(expired.changeSets, newer.slice(1));
+});

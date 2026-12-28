@@ -21,6 +21,7 @@ export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 export interface EngineReviewHost {
   app: App;
   settings: { language: Locale };
+  editTaskDialog?(id: string, change: import('./types').EditTaskChange): void;
   engine: EngineRuntime;
   engineHost: Pick<EngineHost, 'read' | 'split'>;
   access: { canUse(): boolean };
@@ -535,6 +536,8 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
     if (stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
+    ownerBot: if (change.kind === 'edit-task' && this.stale.has(change.id))
+      badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
     if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
 
     const target = row.createDiv({ cls: 'tangrow-engine-target' });
@@ -554,6 +557,9 @@ export class TangrowEngineReview extends ItemView {
       const sources = row.createDiv({ cls: 'tangrow-engine-sources' });
       sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
       for (const source of change.sources) this.ui.userButton(sources, noteName(source), () => this.host.openNote(source), { level: 'text', title: source });
+    }
+    ownerBot: if (!expired && change.kind === 'edit-task' && !change.briefConsent && !change.relaySchedule && change.edit.kind !== 'link') {
+      this.ui.button(row, 'Edit', () => this.host.editTaskDialog?.(stored.proposal.id, change), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
     }
     if (this.editing === change.id && editable(change)) this.renderEditor(row, stored, change);
     else this.renderPreview(row, change);
@@ -801,6 +807,8 @@ export class TangrowEngineReview extends ItemView {
 
   private onKey(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
+    ownerBot: if (this.current()?.proposal.taskId === 'edit-task' &&
+      ['BUTTON', 'SELECT', 'OPTION'].includes((event.target as HTMLElement | null)?.tagName ?? '')) return;
     if (isTextField(event.target)) {
       if (event.key === 'Escape' && this.editing) {
         event.preventDefault();

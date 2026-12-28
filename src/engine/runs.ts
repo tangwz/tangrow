@@ -98,6 +98,13 @@ const DROP_REASONS: readonly DropReason[] = [
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
+
+export type StoredRuns = Omit<EngineRuns, 'proposals' | 'changeSets'> & {
+  proposals: unknown[];
+  changeSets: unknown[];
+  legacyBotRecoveryOnly?: true;
+};
+
 function readDropped(value: unknown): DroppedChange[] | null {
   if (!Array.isArray(value)) return null;
   const result: DroppedChange[] = [];
@@ -319,13 +326,16 @@ export function pruneRuns(runs: EngineRuns, now: number): EngineRuns {
   }
   ownerBot: if (runs.assignmentReceipts?.length) {
     // Merge by approval time without changing user history or evicting unfinished writes.
-    const available = Math.max(0, remaining.bot);
+    // An interrupted inverse can be the only proof allowing the remaining
+    // result note to be removed. Reserve its slot until completion or expiry.
+    const live = runs.assignmentReceipts.filter(r => r.at <= now && now - r.at <= UNDO_WINDOW_MS);
+    const receipts = live.filter(r => r.reverting && !r.reverted);
+    const available = Math.max(0, remaining.bot - receipts.length);
     const groups = [
-      ...runs.assignmentReceipts.filter(r => r.at <= now && now - r.at <= UNDO_WINDOW_MS).map(r => ({ at: r.at, group: r })),
+      ...live.filter(r => !r.reverting || r.reverted).map(r => ({ at: r.at, group: r })),
       ...runs.changeSets.filter(e => !keep.has(e) && e.source === 'bot')
         .map(e => ({ at: Date.parse(e.record.appliedAt), group: e })).filter(e => now - e.at <= UNDO_WINDOW_MS)
     ].sort((a, b) => a.at - b.at);
-    const receipts: AssignmentReceipt[] = [];
     for (const { group } of groups.slice(Math.max(0, groups.length - available))) {
       if ('record' in group) keep.add(group);
       else receipts.push(group);

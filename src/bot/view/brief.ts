@@ -1,17 +1,17 @@
 import { evidence } from './evidence';
-import { followCard, projectCard } from './follow-up';
+import { followCard, projectCard, type FirstAction } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
-export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean) {
+export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   const briefs = bot.briefs;
   let expanded = false;
   let loading = true;
   let failed = false;
   async function refresh() {
     failed = false;
-    try { await briefs.refresh(); }
+    try { await briefs.refresh(true); }
     catch { failed = true; }
     render();
   }
@@ -22,9 +22,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     visible = !!entries.at(-1)?.isIntersecting;
     seen();
   });
+  let attempted: object | undefined;
   function seen() {
     if (!disposed && visible && !parent.ownerDocument.hidden && parent.getClientRects().length
-      && parent.querySelector('h4') && briefs.unread) briefs.markRead();
+      && parent.querySelector('h4') && briefs.unread && attempted !== briefs.unreadItem) {
+      attempted = briefs.unreadItem;
+      briefs.markRead();
+    }
   }
   visibility.observe(parent);
   const doc = parent.ownerDocument;
@@ -43,8 +47,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const activeKeys = new Map(highlights.map(row => [JSON.stringify([row.path, row.line]), row]));
     const extra = highlights.filter(row => !inBrief.has(JSON.stringify([row.path, row.line])));
     const projects = bot.followUps.projects;
+    const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const prepared = bot.delegate?.list.filter(d => d.preparation && d.state === 'returned') ?? [];
-    const state = JSON.stringify([prepared.map(d => d.id), projects, highlights, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    const batch = page && briefs.factBatch;
+    const recorded = bot.facts?.count(batch) ?? 0;
+    const state = JSON.stringify([recorded, prepared.map(d => d.id), projects, highlights, prior, bot.grants?.log, approved, connected, active, busy, pending, loading, failed, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -74,7 +81,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         const card = parent.createDiv({ cls: 'tangrow-bot-card' });
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
-          card.createEl('p', { text: task.raw });
+          const label = task.duplicate ? t('Line {line} · {title}', { line: task.line + 1, title: task.title }) : task.raw;
+          const link = button(card.createDiv(), label, async () => {
+            try { await briefs.openOriginal(task.key, task.raw); }
+            catch { render(); if (!disposed) note(parent, t('Could not open this task. Refresh the brief.')); }
+          });
+          link.title = t('Open original task');
+          link.addClass('tangrow-brief-original');
           evidence(card, briefs, task, t);
           if (task.overdue) note(card, t('Overdue'));
           const match = activeKeys.get(task.key);
@@ -82,11 +95,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
             const details = card.createEl('details');
             details.createEl('summary', { text: t('Follow-up') });
             details.addEventListener('toggle', () => {
-              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t);
+              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t, false, first);
             });
           }
           if (task.planToday) note(card, t('Suggested for today'));
         }
+      }
+      if (page.visible.some(task => task.duplicate)) {
+        note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }
       if (page.planToday.length && !busy) {
         const review = button(parent, t('Review plans for today · {count}', { count: page.planToday.length }), async () => {
@@ -112,6 +128,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         });
         toggle.setAttribute('aria-expanded', String(expanded));
       }
+      if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), () => openMemory(batch.day));
     } else if (!busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (extra.length) {
       const list = parent.createEl('details');
@@ -119,7 +136,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       let shown = 0;
       const more = button(list, t('Show more follow-ups'), () => append());
       function append() {
-        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t);
+        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t, false, first);
         shown += 5;
         list.appendChild(more);
         more.hidden = shown >= extra.length;
@@ -133,13 +150,18 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (failed) note(parent, t('Could not prepare the brief. Check access and local storage.')).setAttribute('role', 'alert');
     if (!active) {
-      note(parent, t('Briefs are paused. Resume in Bot settings.'));
-      return;
+      note(parent, t('Automatic briefs are paused. You can still prepare one manually.'));
     }
     if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
     else {
       note(parent, t('Send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
+    }
+    if (prior) {
+      const label = prior.yesterday ? t('Yesterday’s log · Open') : t('Previous log · {date} · Open', { date: prior.date.slice(5) });
+      button(parent, label, async () => {
+        if (!await bot.openLog(prior).catch(() => false) && !disposed) render();
+      });
     }
   }
 
@@ -147,7 +169,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   briefs.addEventListener('change', render);
   bot.piles?.addEventListener('change', render);
   render();
-  const requested = prepare && bot.authorized() && briefs.approved && briefs.active && !bot.preview().loading;
+  const requested = prepare && bot.authorized() && briefs.approved && !bot.preview().loading;
   void briefs.restore().catch(() => { failed = true; }).finally(() => {
     loading = false;
     if (requested && !disposed && !failed) void refresh();
