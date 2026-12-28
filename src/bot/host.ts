@@ -42,6 +42,8 @@ export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
+  /** Every task line in readable notes, finished ones included, to spot identical lines before submitting. */
+  taskLines?(): Array<{ path: string; line: number; original: string }>;
   manualBatch(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;

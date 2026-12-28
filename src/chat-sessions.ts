@@ -264,19 +264,24 @@ export class ChatSessions {
     }
   }
 
+  /** Saved conversations this version cannot read. They are left alone unless the user confirms deleting them. */
+  unreadable: ReadonlySet<string> = new Set();
+
   private async readSessions(store: ChatStore) {
     const result = await store.load();
     const sessions: ChatSession[] = [];
     let skipped = result.skipped;
+    const unreadable = new Set(result.unreadable);
     for (const record of result.records) {
       try {
         const session = fromRecord(record);
         session.runLabels = this.deps.runLabels ?? null;
         sessions.push(session);
-      } catch { skipped++; }
+      } catch { skipped++; unreadable.add(record.id); }
     }
     this.parentProofs = new Set(result.savedParents);
-    return { sessions, skipped };
+    this.unreadable = unreadable;
+    return { sessions, skipped, unreadable };
   }
 
   /** Reads the saved conversations once; conversations started meanwhile are kept. */
@@ -426,6 +431,10 @@ export class ChatSessions {
   private async completeHistory(store: ChatStore, ids: Set<string>) {
     const { sessions, skipped } = await this.readSessions(store);
     if (skipped) throw new Error('The saved conversation list is incomplete.');
+    return this.savedHistory(sessions, ids);
+  }
+
+  private savedHistory(sessions: ChatSession[], ids: Set<string>) {
     this.mergeHistory(sessions, ids);
     if (this.problem === 'load') this.problem = this.unsaved.size ? 'save' : null;
     return new Set(sessions.map(session => session.id));
@@ -834,13 +843,21 @@ export class ChatSessions {
     const targets = new Set(this.list().map(session => session.id));
     let recovered = false;
     let cleaned = true;
+    let unreadable: string[] = [];
     const complete = await this.enqueue(async store => {
-      const saved = await this.completeHistory(store, targets);
+      const history = await this.readSessions(store);
+      // Without names there is nothing to confirm, and without a confirmation nothing unseen is deleted.
+      if (history.skipped > history.unreadable.size || (history.skipped && !confirmed)) throw new Error('The saved conversation list is incomplete.');
+      unreadable = [...history.unreadable].filter(id => !this.sessions.has(id));
+      const saved = this.savedHistory(history.sessions, targets);
+      // Their parent record exists: a pending lookup must not bring them back as a new conversation.
+      for (const id of history.unreadable) saved.add(id);
       const retries = await this.deps.retryChats?.() ?? [];
       ({ recovered, cleaned } = await this.reconcileHistory(store, targets, saved, retries));
     }, 'load', true);
     await loading;
-    const changed = confirmed && (confirmed.size !== targets.size || [...targets].some(id => !confirmed.has(id)));
+    const all = new Set([...targets, ...unreadable]);
+    const changed = confirmed && (confirmed.size !== all.size || [...all].some(id => !confirmed.has(id)));
     if (complete && (recovered || changed)) {
       this.notify();
       return 'changed';
@@ -853,9 +870,17 @@ export class ChatSessions {
     this.notify();
     if (this.deps.forget) {
       const deleted = await Promise.all(removed.map(session => this.deleteRecord(session)));
-      if (deleted.every(Boolean)) return 'deleted';
+      const hidden = await this.enqueue(async store => {
+        for (const id of unreadable) {
+          await store.delete(id, true);
+          await this.deps.forget!(id, false);
+        }
+      }, 'save', true);
+      if (hidden) this.unreadable = new Set();
+      if (hidden && deleted.every(Boolean)) return 'deleted';
     } else {
-      if (await this.enqueue(store => store.clear(targets), 'save', true)) {
+      if (await this.enqueue(store => store.clear(all), 'save', true)) {
+        this.unreadable = new Set();
         for (const session of removed) this.saved(session.id, true);
         return 'deleted';
       }

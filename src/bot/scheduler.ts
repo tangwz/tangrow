@@ -117,7 +117,9 @@ export class Scheduler {
   // Caller supplies a tick on layout/index readiness, wake and clock changes.
   // Reserve at provider dispatch only. A failed send counts and is never
   // automatically replayed. Manual refresh bypasses this scheduler entirely.
-  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>): Promise<T | undefined> {
+  // "spent" reports that today's brief was already sent, here or in an
+  // earlier session, so the caller can explain a missing result.
+  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>, spent?: () => Promise<void>): Promise<T | undefined> {
     const day = dayKey(this.clock.now().getTime());
     if (this.running || !this.eligible(job, day) || this.clock.quiet() || !this.host.index().ready) return;
     const controller = new AbortController();
@@ -160,7 +162,8 @@ export class Scheduler {
     };
     try {
       const usage = await budget(this.host, day);
-      if (!active() || usage.used >= this.settings().limit || (job === 'brief' && usage.brief)
+      if (job === 'brief' && usage.brief && active()) { await spent?.(); return; }
+      if (!active() || usage.used >= this.settings().limit
         || (job === 'knowledge' && usage.knowledge >= 12)) return;
       const result = await prepare({ day, signal, dispatch, step: job === 'other' ? step : undefined });
       if (granted && valid()) return result;

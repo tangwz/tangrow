@@ -642,3 +642,154 @@ test('a mounted composer recovers an interrupted lookup on renewal and ignores i
   }
   a.view.destroy();
 });
+
+test('a storage failure stops saving only until storage works again, without another edit', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  const { databases } = host;
+  await Promise.all([q.load('main'), q.load('chat/A')]);
+  let changes = 0;
+  q.subscribe(() => { changes++; }, 'main');
+  host.databases = () => undefined;
+  q.draft('main', 'first');
+  await q.flush();
+  assert.equal(q.failedFor('main'), true);
+  assert.equal(q.failedFor('chat/A'), false);
+  const announced = changes;
+  assert.ok(announced);
+  q.draft('main', 'first draft');
+  q.draft('main', 'first draft, longer');
+  await q.flush();
+  assert.equal(changes, announced, 'typing during a failure must not redraw the feed');
+  host.databases = databases;
+  q.draft('chat/A', 'other thread');
+  await q.flush();
+  await q.flush();
+  assert.equal(q.failed, false);
+  assert.ok(changes > announced, 'recovery removes the warning');
+  const next = createBot(host)!.questions;
+  assert.equal((await next.load('main')).draft, 'first draft, longer');
+  assert.equal((await next.load('chat/A')).draft, 'other thread');
+});
+
+test('a write aborted after its read waits for another edit or save instead of retrying forever', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  await Promise.all([q.load('main'), q.load('chat/A')]);
+  const { databases } = host;
+  let writes = 0;
+  // The put is accepted, then the commit fails, as when the storage quota runs out.
+  host.databases = () => ({
+    open(name: string, version: number) {
+      const request = databases()!.open(name, version);
+      request.addEventListener('success', () => {
+        const db = request.result;
+        const begin = db.transaction.bind(db);
+        db.transaction = (...args: Parameters<typeof begin>) => {
+          const tx = begin(...args);
+          const objectStore = tx.objectStore.bind(tx);
+          tx.objectStore = (table: string) => {
+            const store = objectStore(table);
+            const put = store.put.bind(store);
+            store.put = (...values: Parameters<typeof put>) => {
+              writes++;
+              const result = put(...values);
+              tx.abort();
+              return result;
+            };
+            return store;
+          };
+          return tx;
+        };
+      });
+      return request;
+    }
+  }) as unknown as IDBFactory;
+  try {
+    q.draft('main', 'kept draft');
+    await q.flush();
+    for (let i = 0; i < 20; i++) await nextFrame();
+    assert.equal(writes, 1);
+    assert.equal(q.failedFor('main'), true);
+  } finally { host.databases = databases; }
+  q.draft('chat/A', 'other thread');
+  await q.flush();
+  await q.flush();
+  assert.equal(q.failed, false);
+  assert.equal((await createBot(host)!.questions.load('main')).draft, 'kept draft');
+});
+
+test('a failed thread read never replaces the stored thread and later saves include both', async () => {
+  const { bot, host } = await setup();
+  await bot.questions.send(await bot.questions.prepare({ ...prompt, selected: [path] }));
+  bot.questions.draft('main', 'stored draft');
+  await bot.questions.flush();
+  const { databases } = host;
+
+  host.databases = () => undefined;
+  const reopened = createBot(host)!.questions;
+  const blank = await reopened.load('main');
+  assert.deepEqual([blank.turns.length, reopened.failedFor('main')], [0, true]);
+  host.databases = databases;
+  assert.equal(await reopened.load('main'), blank, 'a mounted composer keeps its thread object');
+  assert.deepEqual([blank.turns.length, blank.draft, reopened.failedFor('main')], [1, 'stored draft', false]);
+
+  host.databases = () => undefined;
+  const edited = createBot(host)!.questions;
+  const thread = await edited.load('main');
+  edited.draft('main', 'newer draft');
+  await edited.flush();
+  host.databases = databases;
+  await edited.flush();
+  assert.deepEqual([thread.turns.length, thread.draft, edited.failedFor('main')], [1, 'newer draft', false]);
+  const saved = await createBot(host)!.questions.load('main');
+  assert.deepEqual([saved.turns.length, saved.turns[0]!.question, saved.draft], [1, prompt.goal, 'newer draft']);
+});
+
+test('a sentence that only sounds like a rule can still be sent as a question, and the draft stays until then', async () => {
+  const { preference } = await import('../src/bot/view/question');
+  for (const text of ['每次会议的结论在哪篇笔记里', '一直没人处理的事是谁的', '总是逾期的任务有多少']) assert.equal(preference(text), false, text);
+  assert.equal(preference('以后哪怕很短也用提纲'), true);
+  const { bot, sent } = await setup();
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  const remembered: string[] = [];
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, key => key, () => {}, () => {},
+    undefined, undefined, rule => { remembered.push(rule); });
+  const thread = await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  const click = (text: string) => root.all().find(el => el.tag === 'button' && el.textContent === text)!.click();
+  const text = '总是逾期的项目帮我列一下';
+  input.value = text;
+  input.dispatchEvent(new Event('input'));
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  send.click();
+  assert.deepEqual([remembered.length, sent.length, thread.draft], [0, 0, text]);
+  click('Preview preference');
+  assert.deepEqual([remembered, thread.draft], [[text], text]);
+  send.click();
+  click('Send as a question');
+  await nextFrame();
+  await nextFrame();
+  assert.match(root.text, /Where should I look\?/);
+  assert.equal(remembered.length, 1);
+  view.destroy();
+});
+
+test('text with an @ word can be sent once no source is being picked', async () => {
+  const { bot, files } = await setup();
+  assert.ok(files.has(path));
+  const { root, view, input } = await mount(bot.questions);
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  const type = (value: string, caret = value.length) => {
+    Object.assign(input, { value, selectionStart: caret, selectionEnd: caret });
+    input.dispatchEvent(new Event('input'));
+  };
+  type('about @Atl');
+  assert.equal(send.disabled, true, 'a source is being picked');
+  input.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' }));
+  assert.equal(send.disabled, false, 'closing the picker keeps the text as written');
+  type('上周 @张三 提过的事');
+  assert.equal(send.disabled, false);
+  view.destroy();
+});

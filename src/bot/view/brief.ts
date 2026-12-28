@@ -188,13 +188,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const extra = highlights.filter(row => !inBrief.has(taskKey(row)));
     const projects = bot.followUps.projects;
     const local = !loading && !pending && (page || feedback === 'empty') ? briefs.localSignals() : undefined;
+    const unfinished = !page && briefs.unfinished;
     const notes = localNotes(local, new Set(projects.map(project => project.path)), t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
     const batch = page && briefs.factBatch;
     const recorded = bot.facts?.count(batch) ?? 0;
     const state = JSON.stringify([recorded, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, pending, loading, feedback, unfinished, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -263,6 +264,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       if (batch && recorded && openMemory) button(parent, t('Recorded on {day} · {count} · View memory', { day: batch.day, count: recorded }), () => openMemory(batch.day));
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
+    } else if (unfinished && !feedback) {
+      note(parent, t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.')).setAttribute('role', 'status');
     } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
