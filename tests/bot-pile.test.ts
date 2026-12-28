@@ -184,3 +184,89 @@ test('no completion receipt for skipped or partially paused work', async () => {
     assert.equal(pile.reviewed, false);
   }
 });
+
+async function journalPile() {
+  const fixture = await setup();
+  fixture.host.allowTaskEdit = () => false; // Owner host, with no task edit permission.
+  const { bridge, runtime, prepared } = fixture;
+  let next = 0;
+  bridge.decide = async ({ proposalId, selected, edits }) => !selected.length ? null : runtime.applyPile({
+    prepared: prepared.find(entry => entry.proposal.id === proposalId)!, selected, edits,
+    checkpoint: 'review-' + ++next, valid: () => true
+  });
+  return fixture;
+}
+
+function captureUndo(host: Awaited<ReturnType<typeof setup>>['host']) {
+  type Row = import('../src/engine/journal').JournalEvent;
+  const sent: string[] = [];
+  const queue = Object.assign(async () => {}, {
+    token: 'grant',
+    make: (event: Row['event']) => ({
+      id: crypto.randomUUID().slice(0, 8), path: 'Bot log/2026-12-26.md', grant: 'grant', event,
+      day: '2026-12-26', time: '12:00:00.000'
+    }),
+    send: async (row: Row) => { sent.push(row.event); }
+  });
+  host.journal = () => queue;
+  return sent;
+}
+
+test('two cards and six captures log one undo per decision across restart, never memory events', async () => {
+  const { pile, host, runtime } = await journalPile();
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, pile.receipts.length < 2);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  for (const row of filing.rows) pile.choose(filing, row, true);
+  await pile.decide(filing, true);
+  const sent = captureUndo(host);
+  await pile.undo(pile.receipts[0]);
+  assert.deepEqual(sent, ['cardUndo']);
+  runtime.load(runtime.toJSON());
+  await runtime.recover();
+  await pile.undo();
+  await pile.undo();
+  runtime.load(runtime.toJSON());
+  await runtime.recover();
+  assert.deepEqual(sent, ['cardUndo', 'filingUndo', 'cardUndo']);
+});
+
+test('a skipped card has no undo event and a partially reverted filing does not claim full undo', async () => {
+  const { pile, host, app } = await journalPile();
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, !pile.receipts.length);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  for (const row of filing.rows) pile.choose(filing, row, true);
+  await pile.decide(filing, true);
+  for (const path of ['Cards/Limits.md', 'Work/Budget.md']) {
+    app.vault.getMarkdownFiles().find(file => file.path === path)!.content += 'Changed';
+  }
+  const sent = captureUndo(host);
+  await pile.undo();
+  assert.deepEqual(sent, ['filingPartialUndo']);
+});
+
+test('an interrupted filing waits for recovery and never logs under a replacement grant', async () => {
+  for (const revoke of [false, true]) {
+    const { pile, host, runtime } = await journalPile();
+    while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+    const filing = pile.current!;
+    assert.equal(filing.kind, 'filing');
+    for (const row of filing.rows) pile.choose(filing, row, true);
+    await pile.decide(filing, true);
+    const sent = captureUndo(host);
+    const save = host.saveRecord.bind(host);
+    host.saveRecord = async record => {
+      if (record.state === 'undone') throw Error('interrupted');
+      await save(record);
+    };
+    await assert.rejects(runtime.undo(pile.receipts[0]!.id), /interrupted/);
+    assert.deepEqual(sent, []);
+    host.saveRecord = save;
+    if (revoke) host.journal!()!.token = 'replacement';
+    runtime.load(runtime.toJSON());
+    await runtime.recover();
+    await runtime.recover();
+    assert.deepEqual(sent, revoke ? [] : ['filingUndo']);
+  }
+});
