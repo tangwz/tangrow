@@ -258,3 +258,27 @@ test('a new task view remembers the superseded plan only for its own Bot session
   assert.doesNotMatch(fresh.text, /Review current version/);
   assert.ok(button(await view(port()), 'Review current version'));
 });
+
+for (const state of ['undoing', 'undone'] as const) test('paused task text stays hidden during ' + state, async () => {
+  const card = receipt('written');
+  const paused = receipt('unreadable').edits[0]!;
+  paused.change.target = 'Other.md';
+  paused.paused = true;
+  paused.reason = 'conflict';
+  card.edits.push(paused);
+  const tasks = taskHost({
+    conflictReader: () => async () => ({ rows: new Map(), unavailable: new Set(['Other.md']) })
+  });
+  const before = new ViewElement();
+  renderTaskCards(asElement(before), t, tasks, [card]);
+  await next();
+  assert.ok(button(before, 'Undo'));
+  assert.doesNotMatch(before.text, /Other\.md|Task unreadable/);
+  const root = new ViewElement();
+  renderTaskCards(asElement(root), t, tasks, [{ ...card, state, undoable: state === 'undoing' }]);
+  await next();
+  assert.match(root.text, /Task written/);
+  assert.match(root.text, /Skipped/);
+  assert.doesNotMatch(root.text, /Other\.md|Task unreadable|Review current version/);
+  assert.equal(!!button(root, 'Undo'), state === 'undoing');
+});

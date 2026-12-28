@@ -1495,6 +1495,61 @@ test('a pending unlink cannot follow a moved or replaced project while its memor
   assert.equal(f.files.get(path), body);
 });
 
+test('a pending unlink pins the canonical note and its ID inside an unchanged folder', async () => {
+  for (const change of ['replacement', 'new ID', 'missing ID', 'duplicate ID', 'new canonical path', 'during read', 'stale cache', 'during write']) {
+    const f = await syncedProject(true);
+    const project = f.projects[0]!;
+    const folder = 'Work/Atlas';
+    const note = folder + '/Atlas.md';
+    f.files.delete(project.path);
+    f.files.set(note, '# Atlas');
+    Object.assign(project, { path: folder, notePath: note });
+    const parent = {};
+    let file = {};
+    const index = f.host.index;
+    f.host.index = () => ({ ...index(), projectObject: p => p === folder ? parent : p === note ? file : null });
+    assert.equal(await (await f.confirm()).confirm(), true);
+    const action = (await f.bot.memory.page())!.disconnects.get('Project · Atlas')!;
+    assert.equal(action.restore, note);
+    const local = [...f.storage];
+    if (change === 'duplicate ID') f.add('Other', f.ids.get(note));
+    const before = [...f.files];
+    if (change === 'replacement') file = {};
+    if (change === 'new ID') f.ids.set(note, crypto.randomUUID());
+    if (change === 'missing ID') f.ids.delete(note);
+    const id = f.ids.get(note);
+    if (change === 'new canonical path') project.notePath = folder + '/README.md';
+    if (change === 'during read') {
+      const read = f.host.memory!.read;
+      f.host.memory!.read = async (...args) => {
+        const result = await read(...args);
+        file = {};
+        return result;
+      };
+    }
+    if (change === 'stale cache') {
+      const fields = { tangrow_id: crypto.randomUUID() };
+      const inspect = f.host.note;
+      f.host.note = p => p === note ? { ...inspect(p)!, fields } : inspect(p);
+      f.host.currentFields = async () => ({ fields });
+    }
+    if (change === 'during write') {
+      const write = f.engine.writeFact!;
+      f.engine.writeFact = async (...args) => { file = {}; return write(...args); };
+      assert.equal(await action.disconnect(true), 'check');
+      assert.equal(f.ids.get(note), id);
+      assert.deepEqual([...f.files], before);
+      continue;
+    }
+    if (change !== 'during read' && change !== 'stale cache') assert.equal(action.sameProject?.(), false, change);
+    assert.equal(await action.disconnect(false), false, change);
+    assert.equal(await action.disconnect(true), false, change);
+    assert.deepEqual([...f.files], before, change);
+    assert.deepEqual([...f.storage], local, change);
+    assert.equal(f.ids.get(note), id, change);
+  }
+});
+
 test('unlink can undo only this session’s exact ID addition, including after a partial write', async () => {
   for (const mode of ['also undo', 'keep', 'partial', 'retried', 'later edit', 'restart', 'blocked']) {
     const f = await syncedProject(true);
