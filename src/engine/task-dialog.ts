@@ -22,7 +22,8 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
   type Requests = Parameters<EngineRuntime['submitBot']>[0];
   async function submitBatch(requests: Requests, consent?: string) {
     const stored = await engine.submitBot(requests, consent);
-    void show();
+    // Keep the submitting card busy until review opens or the retry notice is ready.
+    await show();
     return stored.proposal.id;
   }
   return {

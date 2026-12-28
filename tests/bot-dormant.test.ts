@@ -5,11 +5,16 @@ import { build, type BuildOptions } from 'esbuild';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
 import labels from '../src/locales/bot.zh-CN.json';
+import type { Draft } from '../src/bot/drafts';
 import type { Bot } from '../src/bot/entry';
+import type { Follow } from '../src/bot/follow-up';
 import type { BotHost } from '../src/bot/host';
 import { matchesSearch, orderSessions, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
 import type { ItemView } from 'obsidian';
 import { QuestionView } from '../src/bot/view/question';
+import { followCard } from '../src/bot/view/follow-up';
+import { relayCard } from '../src/bot/view/relay';
+import { splitCard } from '../src/bot/view/split';
 import { ViewElement } from './fixtures/bot-view';
 
 const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
@@ -100,6 +105,75 @@ test('saved task proposals survive failed navigation and retry only opening Bot'
     Object.assign(owner.engine, { submitBot: async () => { throw Error('disk'); } });
     await assert.rejects(tasks.manualBatch([request]), /disk/);
     assert.equal(opened, submits.length * 3);
+  });
+});
+
+test('task cards keep their submission lock while the saved proposal opens', async t => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; bot: { tab: { openTasks(): Promise<void> } } };
+    const { relays, splits, delegate, followUps } = owner.bot;
+    const row = { path: 'Work/A.md', line: 0, original: '- [ ] Check 📅 2026-12-25' };
+    const draft: Draft = { id: 'filed', at: 0, goal: 'Check', state: 'filed', changes: [],
+      patch: { ...row, tag: 'bot', after: row.original }, relay: { row, version: '1', next: { owner: 'done', text: '' } } };
+    const due = '2026-12-25';
+    const overdue: Follow = { ...row, id: 'follow', raw: row.original, title: 'Check', due, list: 'today',
+      linked: 0, first: due, changed: due, since: due, moves: 0, history: [] };
+    // Keep the row eligible in each service while exercising its real submit path.
+    Object.defineProperty(relays, 'list', { value: [draft] });
+    Object.assign(delegate, { candidates: () => [row] });
+    Object.assign(splits, { grants: () => ({}), progress: () => 1, canUndo: () => false });
+    Object.defineProperty(followUps, 'today', { value: '2026-12-26' });
+    Object.assign(followUps, { current: () => true, lookup: () => overdue });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    for (const name of ['relay', 'finished subtasks', 'overdue follow-up']) await t.test(name, async () => {
+      let attempts = 0, saved = 0, opened = 0;
+      const opening = Promise.withResolvers<void>();
+      Object.assign(owner.engine, { submitBot: async () => {
+        if (++attempts === 3) throw Error('disk');
+        return { proposal: { id: String(++saved) } };
+      } });
+      owner.bot.tab.openTasks = async () => {
+        if (++opened === 1) await opening.promise;
+        else if (opened === 2) throw Error('sidebar');
+      };
+      const root = new ViewElement();
+      const parent = root as unknown as HTMLElement;
+      Object.assign(splits, { group: () => name === 'finished subtasks' ? { children: [row] } : undefined });
+      if (name === 'relay') relayCard(parent, relays, draft, key => key);
+      else if (name === 'finished subtasks') splitCard(parent, splits, row, key => key);
+      else followCard(parent, followUps, overdue, key => key);
+      const click = async () => {
+        root.all().find(el => el.tag === 'button' && el.textContent === 'Mark complete')!.click();
+        await settle();
+      };
+      const hasError = () => root.all().some(el => el.attributes.role === 'alert' && el.textContent);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [1, 1, 1]);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [1, 1, 1]);
+      opening.resolve();
+      await settle();
+
+      // A fresh submission is allowed. If opening it fails, retry only navigation.
+      const previous = obsidian.Notice.last;
+      await click();
+      assert.deepEqual([attempts, saved, opened], [2, 2, 2]);
+      assert.equal(hasError(), false);
+      const notice = obsidian.Notice.last!;
+      assert.notEqual(notice, previous);
+      const retry = notice.messageEl.children.find(el => el.tag === 'button')!;
+      retry.click();
+      retry.click();
+      await settle();
+      assert.deepEqual([attempts, saved, opened], [2, 2, 3]);
+
+      // A rejected save must release the card for a real resubmission.
+      await click();
+      assert.deepEqual([attempts, saved, opened], [3, 2, 3]);
+      assert.equal(hasError(), true);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [4, 3, 4]);
+    });
   });
 });
 
