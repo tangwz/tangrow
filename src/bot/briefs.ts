@@ -14,7 +14,7 @@ import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler'
 import { load } from './store';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 const key = ['brief', 'latest'];
 

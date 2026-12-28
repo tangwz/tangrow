@@ -1,39 +1,9 @@
-import type { BotHost } from './host';
 import { AccessChanged } from './access';
+import { withStore } from './storage/database';
 import { joinThreads } from './thread-merge';
 import { PAGE_SIZE, ThreadSession, type Entry, type Snapshot, type Thread, type Turn } from './thread-session';
 
 export { restoreDraft, type PersistedAccess, type Thread, type Turn } from './thread-session';
-
-export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: IDBObjectStore) => void,
-  durability: IDBTransactionDurability = 'default', current?: () => boolean) {
-  return new Promise<void>((resolve, reject) => {
-    const vault = host.vaultId();
-    const factory = host.databases();
-    if (current && !current()) throw new AccessChanged();
-    if (!factory) { reject(); return; }
-    const request = factory.open('tangrow:bot:v1:' + vault, 1);
-    request.onerror = () => reject(request.error);
-    request.onupgradeneeded = () => {
-      if (current && !current()) request.transaction?.abort();
-      else request.result.createObjectStore('threads');
-    };
-    request.onsuccess = () => {
-      const db = request.result;
-      try {
-        const tx = db.transaction('threads', mode, { durability });
-        tx.onabort = () => reject(tx.error);
-        tx.oncomplete = () => resolve();
-        try {
-          if (current && !current()) throw new AccessChanged();
-          run(tx.objectStore('threads'));
-        }
-        catch (error) { tx.abort(); throw error; }
-      } catch (error) { reject(error); }
-      finally { db.close(); }
-    };
-  });
-}
 
 const retryPrefix = 'retry/';
 const chatRetryPrefix = retryPrefix + 'chat/';

@@ -149,7 +149,8 @@ const KNOWN_CYCLE = ['bot/brief.ts', 'bot/first.ts', 'bot/follow-up.ts', 'bot/re
 const BROWSER_USES: Record<string, number> = { 'bot/facts.ts': 2, 'bot/split.ts': 2, 'bot/tools.ts': 1 };
 // R4. BotHost should describe what the core needs without knowing the core's own modules.
 const HOST_TYPES = ['bot/delegate', 'bot/memory', 'bot/pile', 'bot/pile-queue'];
-// R5. Move these behind a storage layer. Do not add another direct user.
+// R5. Move these behind the storage layer. Do not add another direct user.
+const STORAGE_ENTRY = 'bot/storage/database.ts';
 const DATABASE_USERS = ['briefs', 'budget', 'drafts', 'facts', 'first', 'focus', 'follow-up', 'host', 'journal-log',
   'pile-preparation', 'pile-queue', 'piles', 'split', 'store', 'threads'].map(name => 'bot/' + name + '.ts');
 // R6. The core reaching for host.ui.
@@ -198,7 +199,7 @@ function audit(files: Map<string, Shape>, wired: number) {
   for (const [file, item] of files) {
     capped('R7', file, item.accessChecks, ACCESS_CHECKS[file] ?? 0);
     listed('R9', file, item.keys.map(key => file + ' ' + key), Object.keys(LOCAL_KEYS));
-    if (item.database && !DATABASE_USERS.includes(file)) worse.push('R5 database use: ' + file);
+    if (item.database && file !== STORAGE_ENTRY && !DATABASE_USERS.includes(file)) worse.push('R5 database use: ' + file);
     if (item.lines > MAX_LINES || LONG_FILES[file]) capped('R10', file, item.lines, LONG_FILES[file] ?? MAX_LINES);
     if (file.startsWith('bot/view/')) continue;
     const imports = [...item.runtime, ...item.types];
@@ -223,6 +224,7 @@ test('the architecture ratchet reports each rule once and ignores lookalikes', (
   assert.deepEqual(check({ 'bot/host.ts': "import { App } from 'obsidian';" }), ['R3']);
   assert.deepEqual(check({ 'bot/host.ts': "type A = import('./facts').A;" }), ['R4']);
   assert.deepEqual(check({ 'bot/a.ts': 'const store: IDBObjectStore = open();' }), ['R5']);
+  assert.deepEqual(check({ 'bot/storage/other.ts': "import { withStore } from './database';" }), ['R5']);
   assert.deepEqual(check({ 'bot/a.ts': 'this.host.ui?.language(); host.ui.open();' }), ['R6']);
   assert.deepEqual(check({ 'bot/view/a.ts': 'JSON.stringify(load(host)) === saved;' }), ['R7']);
   assert.deepEqual(check({ 'bot/a.ts': "import { x } from '../engine/other';" }), ['R8']);

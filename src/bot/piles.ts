@@ -8,7 +8,7 @@ import { load, type Authorization } from './store';
 import { consume, discover, pressure, renameQueued, queueKey, type Queue } from './pile-queue';
 import { drafts } from './drafts';
 import { budget } from './budget';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 type Log = Omit<Decision, 'edits'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
 interface Batch {
