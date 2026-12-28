@@ -29,6 +29,12 @@ import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
 
+/**
+ * A conversation asks for the model's longest reply and is not streamed, so a complete answer can take far longer
+ * than a structured task. The user sees the elapsed time and can stop it at any point.
+ */
+const CHAT_TIMEOUT_MS = 60 * 60_000;
+
 export interface EngineRuntimeDeps {
   host: EngineHost & ValidationHost;
   /** Writes plugin data through the shared persistence queue; rejects when nothing was saved. */
@@ -502,7 +508,9 @@ export class EngineRuntime {
   async chat(prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext'],
     kind: typeof CHAT_USAGE_ID | 'bot' = CHAT_USAGE_ID, background = false): Promise<{ json: unknown; usage: ProviderUsage | null }> {
     const usageRecord = this.usageRecord(kind, provider, usageContext);
-    const result = await this.generate(prompt, provider, signal, usageRecord, false, background);
+    // Bot lookups share this entry but keep the adapter's shorter limit.
+    const timeoutMs = kind === CHAT_USAGE_ID ? CHAT_TIMEOUT_MS : undefined;
+    const result = await this.generate(prompt, provider, signal, usageRecord, false, background, timeoutMs);
     // Saved in the background: a slow save or a queued apply never delays showing the answer.
     void this.exclusive(async () => {
       this.runs.usageLedger.push(usageRecord(result.at, result.usage));
@@ -570,7 +578,7 @@ export class EngineRuntime {
    */
   private async generate(
     prompt: EnginePrompt, provider: Provider, signal: AbortSignal | undefined, record: (at: number, usage: ProviderUsage | null) => UsageRecord,
-    wiki = false, background = false
+    wiki = false, background = false, timeoutMs?: number
   ): Promise<{ json: unknown; at: number; usage: ProviderUsage | null }> {
     this.requireAccess();
     signal?.throwIfAborted();
@@ -602,7 +610,7 @@ export class EngineRuntime {
     try {
       result = await provider.generate({
         system: prompt.system, messages: prompt.messages, schema: prompt.schema, maxTokens: prompt.maxTokens,
-        signal: signal ?? new AbortController().signal, onUsage
+        signal: signal ?? new AbortController().signal, onUsage, ...(timeoutMs === undefined ? {} : { timeoutMs })
       });
     } catch (error) {
       rejected = true;

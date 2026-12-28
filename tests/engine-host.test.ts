@@ -426,6 +426,27 @@ test('a background chat fills missing usage from the final reply without countin
   assert.deepEqual(runtime.usage(), { runs: 1, input: 12, output: 8, costUsd: null, unknownRuns: 0 });
 });
 
+test('only a conversation waits longer than the usual request limit', async () => {
+  const { app, host } = setup();
+  const { runtime } = runtimeFor(host);
+  const limits: (number | undefined)[] = [];
+  const provider: Provider = { id: 'openai-compatible', generate: async ({ timeoutMs }) => {
+    limits.push(timeoutMs);
+    return { json: {}, usage: { input: 1, output: 1 } };
+  } };
+  const prompt = { system: 'Answer', messages: [], schema: {}, maxTokens: 32 };
+  const { signal } = new AbortController();
+  await runtime.chat(prompt, provider, signal);
+  await runtime.chat(prompt, provider, signal, undefined, 'bot');
+  await runtime.chat(prompt, provider, signal, undefined, 'bot', true);
+  await runtime.generateWikiPrompt(prompt, provider, signal);
+  app.vault.seedFile('Notes/Idea.md', '# Idea\n');
+  const context = await harness.selectEchoContext(host, 'Notes/Idea.md', JOURNAL, () => ({ fields: {}, body: '' }));
+  await runtime.run({ task: harness.createEchoTask(context), plan: context.plan, provider }).catch(() => {});
+  await runtime.whenIdle();
+  assert.deepEqual(limits, [60 * 60_000, undefined, undefined, undefined, undefined]);
+});
+
 test('usage loads old aggregates without inventing run metadata and tolerates missing ledger fields', async () => {
   const { app, host } = setup();
   const { runtime } = runtimeFor(host);

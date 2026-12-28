@@ -384,6 +384,26 @@ test('online timeout covers both format attempts while a long answer before the 
   }
 });
 
+test('a request with a longer limit keeps a slow answer and still times out at that limit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const timeoutMs = 60 * 60_000;
+  const slow = Promise.withResolvers<HttpResponse>();
+  const stuck = Promise.withResolvers<HttpResponse>();
+  const provider = openAi(stubTransport(() => slow.promise, () => stuck.promise));
+  const answered = provider.generate(request({ timeoutMs }));
+  t.mock.timers.tick(timeoutMs - 1);
+  slow.resolve(completion(JSON.stringify(answer)));
+  assert.deepEqual((await answered).json, answer);
+
+  const seen: ProviderUsage[] = [];
+  const failed = rejectsWith(provider.generate(request({ timeoutMs, onUsage: u => seen.push(u) })), 'timeout', true);
+  t.mock.timers.tick(timeoutMs);
+  await failed;
+  stuck.resolve(completion(JSON.stringify(answer)));
+  await turn();
+  assert.deepEqual(seen, [{ input: 12, output: 7 }]);
+});
+
 test('online timeout distinguishes gateway and host timeouts from connection failures and user cancellation', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   for (const failure of [{ status: 408, text: '' }, { status: 504, text: '' }, new Error('net::ERR_TIMED_OUT')]) {

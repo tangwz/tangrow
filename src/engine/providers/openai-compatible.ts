@@ -124,12 +124,13 @@ function statusError(status: number, message: string): ProviderError {
   return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500);
 }
 
-// Match the five-minute generation limit for local agents. A schema fallback
-// uses the same deadline. Obsidian's requestUrl has no cancellation signal.
+// Match the five-minute generation limit for local agents unless the request
+// sets its own. A schema fallback uses the same deadline. Obsidian's
+// requestUrl has no cancellation signal.
 const REQUEST_TIMEOUT_MS = 5 * 60_000;
 
-function waitForReply<T>(signal: AbortSignal, run: (check: () => void) => Promise<T>): Promise<T> {
-  const deadline = Date.now() + REQUEST_TIMEOUT_MS;
+function waitForReply<T>(signal: AbortSignal, timeoutMs: number, run: (check: () => void) => Promise<T>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
   let timer: ReturnType<typeof setTimeout>;
   let onAbort: () => void;
   return new Promise<T>((resolve, reject) => {
@@ -140,7 +141,7 @@ function waitForReply<T>(signal: AbortSignal, run: (check: () => void) => Promis
     timer = setTimeout(() => {
       expired = true;
       reject(timedOut());
-    }, REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
     run(() => {
       if (signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
       // When waking from sleep the response may run before the timer.
@@ -170,7 +171,7 @@ export class OpenAiCompatibleProvider implements Provider {
     const baseUrl = validateEndpoint(this.baseUrl);
     if (!this.options.model.trim()) throw new ProviderError('unsupported-model', 'Choose a model in Tangrow settings first.');
     if (req.signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
-    return waitForReply(req.signal, check => this.complete(baseUrl, req, check));
+    return waitForReply(req.signal, req.timeoutMs ?? REQUEST_TIMEOUT_MS, check => this.complete(baseUrl, req, check));
   }
 
   private async complete(baseUrl: string, req: GenerateRequest, check: () => void): Promise<GenerateResult> {

@@ -30,6 +30,8 @@ export interface GenerateRequest {
   schema: JsonSchema;
   maxTokens: number;
   signal: AbortSignal;
+  /** How long an online service may take. Unset: the adapter's own limit. Local agents always use their own. */
+  timeoutMs?: number;
   onProgress?(chars: number): void;
   /** Once on a completed reply, even if its output is unusable or the caller stopped waiting. */
   onUsage?(usage: ProviderUsage): void;
