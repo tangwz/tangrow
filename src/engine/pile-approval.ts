@@ -1,4 +1,5 @@
 // Only the selected changes cross from the device-local preview into engine history.
+import type { EngineRuntime } from './runtime';
 import type { prepareBackgroundProposal } from './background-organize';
 import { withNeeds } from './registry';
 import { validateChanges, type ValidationHost } from './validate';
@@ -52,4 +53,36 @@ export function reviewedChanges(input: PileApproval, host: ValidationHost) {
   const fixed = withNeeds(checked.changes, hints);
   if (fixed.some(change => change.requires?.some(id => !selected.has(id)))) throw invalid();
   return { ...proposal, changes: fixed };
+}
+
+/** Keep card receipts and undo on the same device and in the same history as approval. */
+export function pileHistory(engine: Pick<EngineRuntime, 'changeSet' | 'ownDevice' | 'undoable' | 'undo'>) {
+  const localPile = (id: string) => {
+    const entry = engine.changeSet(id);
+    return entry?.source === 'bot' && engine.ownDevice(entry)
+      && ['para-file', 'distill-cards'].includes(entry.record.taskId) ? entry : undefined;
+  };
+  return {
+    checkpoint(id: string) {
+      const entry = localPile(id);
+      if (!entry) return;
+      const { record, proposalId } = entry;
+      if (record.state === 'applying' || record.state === 'undoing') throw new Error('Recovery pending.');
+      const items = Object.entries(record.items);
+      const undo: 'kept' | 'undone' | undefined = record.state === 'undone'
+        ? items.some(([, item]) => item.undo === 'skipped') ? 'kept' : 'undone' : undefined;
+      return { proposalId, result: { changeSetId: id, summary: {
+        done: items.filter(([, item]) => item.status === 'done').map(([key]) => key),
+        paused: items.filter(([, item]) => item.status === 'paused').map(([id]) => ({ id }))
+      } }, undo };
+    },
+    canUndo(id: string) {
+      const entry = localPile(id);
+      return !!entry && engine.undoable(entry);
+    },
+    undo(id: string) {
+      if (!localPile(id)) throw new Error('No local credential.');
+      return engine.undo(id);
+    }
+  };
 }

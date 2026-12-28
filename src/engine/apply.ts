@@ -305,7 +305,7 @@ function nextSeq(record: ChangeSetRecord): number {
 }
 
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
-export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, guard?: () => boolean): Promise<ApplySummary> {
+export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, guard?: (() => boolean) | 'verify'): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
   for (const change of record.changes) {
     const item = record.items[change.id]!;
@@ -315,6 +315,9 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       item.pause = reason;
       await host.saveRecord(record);
     };
+    // Verification must not create a writing checkpoint. After a second
+    // interruption it could otherwise claim a matching manual edit for undo.
+    if (guard === 'verify' && item.status === 'pending') { await pause('conflict'); continue; }
     // Creations run first and never wait on each other: links between new notes only tie their selection together,
     // so mutually linked cards are both written. Everything else waits for the creations it requires.
     if (change.kind !== 'create-note' && (change.requires ?? []).some((id) => record.items[id]?.status !== 'done')) {
@@ -395,6 +398,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       await pause('conflict');
       continue;
     }
+    if (guard === 'verify') { await pause('conflict'); continue; }
     let plan: WritePlan;
     try { plan = planWrite(host, record, change, item, current, fromEditor, guard); }
     catch (error) {

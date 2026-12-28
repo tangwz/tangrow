@@ -163,6 +163,9 @@ const ACCESS_CHECKS: Record<string, number> = { 'bot/brief.ts': 1, 'bot/completi
 const ENGINE_MODULES = ['assignment', 'chat', 'context', 'context-rules', 'decision', 'injection', 'journal', 'knowledge-query',
   'memory-fact', 'memory-patch', 'providers/types', 'providers/usage', 'revision', 'risk', 'validate'].map(name => 'engine/' + name);
 // R9. What removing Bot does with each device-local key.
+// The engine's IndexedDB tangrow:history:v1:<vault> is outside loadLocal/saveLocal.
+// Removal replaces local/current with an empty generation. Its database name,
+// sole key and removal contract are checked in bot-local-history.test.ts.
 const LOCAL_KEYS: Record<string, string> = {
   'bot/store.ts KEY': 'cleared last by clear()',
   'bot/store.ts SCHEDULE_KEY': 'cleared by clear()',

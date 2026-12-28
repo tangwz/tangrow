@@ -22,7 +22,7 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     else change({ active });
   }).disabled = briefs.consentChoice === undefined;
   note(master, enabled ? t('Pause background work on this device.') : t('Briefs run only when you ask. Automatic work is off.'));
-  note(master, t('Undo Bot changes before switching to an older release. Saving there can discard undo records.'));
+  note(master, t('Back up your vault and load this build before switching to an older release. Bot undo history stays on this device.'));
 
   const scope = row();
   scope.createEl('h4', { text: t('Allowed folders') });

@@ -72,7 +72,7 @@ await writeFile(join(plugin, 'main.js'), owner);
 for (const file of ['manifest.json', 'styles.css']) await copyFile(join(root, file), join(plugin, file));
 
 console.log('Synthetic profile', dir, mode);
-let baseline,manualEntries,sharedFriday;
+let baseline,manualEntries,sharedFriday,ownerChanges;
 const data = join(plugin, 'data.json');
 
 async function journalFacts(day) {
@@ -175,7 +175,7 @@ function assertCollected(tagged, written, { path, expected }) {
   for (const f of Object.keys(tagged)) if (f.startsWith('Inbox/')) assert.equal(written[f], tagged[f]);
 }
 
-async function run(peer = false, reopen = false, release = false, seeded = false) {
+async function run(peer = false, reopen = false, release = false) {
   const profile = join(dir, peer ? 'peer' : 'profile');
   await mkdir(profile, { recursive: true });
   await writeFile(join(profile, 'obsidian.json'), JSON.stringify({
@@ -222,7 +222,8 @@ async function run(peer = false, reopen = false, release = false, seeded = false
       const panel = document.querySelector('.tangrow-bot-view');
       const label = ${JSON.stringify(label)};
       const control = [...panel.querySelectorAll('button,input[type=checkbox]')].find(e =>
-        (e.tagName === 'BUTTON' ? (e.innerText.trim() || e.getAttribute('aria-label') || '') : e.parentElement.innerText.trim()).startsWith(label));
+        e.tagName === 'BUTTON' ? [e.innerText, e.getAttribute('aria-label')].some(text => text?.trim().startsWith(label))
+          : e.parentElement.innerText.trim().startsWith(label));
       if (!control || control.disabled) return panel.innerText;
       if (control.tagName === 'BUTTON' || control.checked !== ${checked}) control.click();
       return true;`);
@@ -343,8 +344,9 @@ async function run(peer = false, reopen = false, release = false, seeded = false
       const ids=saved.engine.changeSets.map(e=>e.record.id);
       const manual=Array.from({length:50},(_,i)=>'manual-'+i);
       console.log('counters',release,state.before.length,ids.length);
-      assert.equal(state.before.length,seeded?52:50);
-      assert.equal(ids.length,seeded?52:50);
+      assert.equal(state.before.length,release?50:52);
+      if(!release)assert.deepEqual(state.before.filter(id=>!id.startsWith('manual-')).sort(),ownerChanges.map(e=>e.record.id).sort());
+      assert.equal(ids.length,50);
       for(const list of [state.before,ids])assert.deepEqual(list.filter(id=>id.startsWith('manual-')).sort(),manual.slice().sort());
       assert.deepEqual(saved.engine.changeSets.filter(e=>e.record.id.startsWith('manual-')),manualEntries);
       assert.deepEqual(await markdown(),baseline);
@@ -357,7 +359,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
     const extraFolder = {project:'20-Project', link:'20-Project', fileTask:'10-Life(Meta)', fileNote:'40-Resources'}[mode];
     assert.equal(await evaluate('return p.bot.established'),reopen);
     if (!reopen) {
-      await click('建立 Bot');
+      await click('建立糖果');
       await click('帮我准备今天的工作');
       if(mode==='week' && peer){
         const preview=await evaluate(`const details=[...document.querySelectorAll('.tangrow-bot-view details')].filter(d=>/^预览(记忆|日志事实)/.test(d.querySelector('summary').innerText));
@@ -369,7 +371,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
         assert.deepEqual(await evaluate('return sent'),[]);
         assert.equal(await evaluate('return p.bot.followUps.records.size'),0);
       }
-      for (const label of ['Work ·','Inbox ·','允许使用已有 Bot 记忆','允许使用日志','在本机为已确认']) await click(label);
+      for (const label of ['Work ·','Inbox ·','允许读取糖果已有的记忆','允许使用日志','在本机为已确认']) await click(label);
       for (const [name, label] of Object.entries({
         follow:'本机每 3 小时',brief:'允许在本机每天自动准备',prepare:'由简报每天挑选',tag:'保存 60 秒后',pile:'在本机自动整理'
       })) await click(label, allow(name));
@@ -656,7 +658,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
       const status=await snapshot();
       console.log('receipt',status.text.slice(0,220));
       if(mode==='switch'){
-        await click('Bot 设置');
+        await click('糖果设置');
         const warning=await evaluate("return document.querySelector('.tangrow-bot-view').innerText.split('\\n').filter(s=>s.includes('正式版'))");
         console.log('warning',warning);
         assert.ok(warning.some(line=>line.includes('撤销')));
@@ -666,6 +668,7 @@ async function run(peer = false, reopen = false, release = false, seeded = false
         await until(async()=>/RULE_42/.test((await markdown())['99-Tangrow/Bot 记忆.md']));
         await evaluate("await p.bot.memory.logs.flush();await p.saveSettings()");
         baseline=await markdown();
+        ownerChanges=await evaluate("return p.engine.toJSON().changeSets.filter(e=>e.source==='bot')");
       }else{
         if(mode==='cardConflict')await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${card}'),s=>s+'USER_EDIT')`);
         assert.equal(await evaluate(`const button=document.querySelector('.tangrow-bot-view button[aria-label^="撤销 "]');
@@ -1143,7 +1146,8 @@ if (mode === 'reopen') await run(false, true);
 
 if(mode==='switch'){
   const saved=JSON.parse(await readFile(data,'utf8'));
-  const all=saved.engine.changeSets;
+  assert.equal(saved.engine.changeSets.length,0);
+  const all=ownerChanges;
   const template=all.find(e=>e.record.changes.some(c=>c.target==='Cards/知识.md'));
   assert.ok(template && all.some(e=>e.record.taskId==='update-bot-memory'));
   const manual=Array.from({length:50},(_,i)=>{
@@ -1156,10 +1160,10 @@ if(mode==='switch'){
     return entry;
   });
   manualEntries=manual;
-  saved.engine.changeSets=[...manual,...all];
+  saved.engine.changeSets=manual;
   console.log('seed',manual.length,all.map(e=>e.record.taskId));
   await writeFile(data,JSON.stringify(saved));
-  await run(false,true,false,true);
+  await run(false,true);
   const release=await readFile(join(root,'release.cjs'));
   assert.ok(!release.toString().includes(ownerBanner));
   console.log('release sha256',createHash('sha256').update(release).digest('hex'));

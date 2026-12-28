@@ -194,7 +194,7 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   if (entry.retryable) button(actions, t('Retry failed changes'), () => run(() => tasks.retry(id)));
   if (undoable) {
     button(actions, t('Undo'), () => run(() => tasks.undo(id)));
-    note(card, t('Undo before switching to a release build. It may discard this undo record.'));
+    note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
 }
 
