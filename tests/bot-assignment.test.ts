@@ -1982,3 +1982,48 @@ test('a newly created overview is the only index addition allowed during start p
     assert.equal(files.get(overview), '');
   }
 });
+
+test('main thread infers an outline preview only from current authorized and sendable open rows', async () => {
+  const { bot, host, files, state, delegate } = await fixture();
+  const goal = '给第二章列个提纲';
+  files.set(task, '- [ ] 给第二章列提纲 ⏳ 2026-12-25');
+  files.set('Extra/B.md', '- [ ] 给第二章列提纲（私人）');
+  const index = host.index;
+  host.index = () => {
+    const base = index();
+    return { ...base, original: item => files.get(item.path),
+      tasks: [task, 'Extra/B.md', overview].map(path => ({ path, line: 0, text: files.get(path)!, done: false })) };
+  };
+  assert.deepEqual(delegate.outlineMatches(goal), []);
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }));
+  for (const text of ['给第二章列个提纲？', '给第二章怎么列提纲', '请问给第二章列个提纲', '给第二章列提纲了吗', '给第三章列个提纲', '不要给第二章列提纲']) {
+    assert.deepEqual(delegate.outlineMatches(text), []);
+  }
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const { QuestionView } = await import('../src/bot/view/question');
+  const root = new ViewElement();
+  const ui = { setIcon() {}, language: () => 'en' } as unknown as NonNullable<BotHost['ui']>;
+  const previews: unknown[] = [];
+  const view = new QuestionView(root as unknown as HTMLElement, ui, bot.questions, key => key, () => {}, () => {},
+    undefined, undefined, undefined, (_, draft, target) => previews.push([draft, target]),
+    undefined, undefined, undefined, undefined, bot);
+  await bot.questions.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = goal;
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  assert.deepEqual(previews, [[goal, delegate.outlineMatches(goal)]]);
+  const rows = delegate.outlineMatches(goal);
+  assert.deepEqual(rows.map(row => row.path), [task]);
+  const plan = await delegate.preview(goal, rows[0]);
+  files.set(overview, '- [ ] 给第二章列提纲（第二版）');
+  assert.deepEqual(delegate.outlineMatches(goal).map(row => row.path), [task, overview]);
+  files.set(task, '- [ ] 手改');
+  await assert.rejects(plan.decide('once', []));
+  assert.equal(files.get(task), '- [ ] 手改');
+  state.deny = true;
+  assert.deepEqual(delegate.outlineMatches(goal), []);
+  assert.equal(state.calls, 0);
+  view.destroy();
+  bot.stop();
+});

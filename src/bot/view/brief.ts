@@ -1,10 +1,10 @@
 import { evidence } from './evidence';
-import { followCard, projectCard } from './follow-up';
+import { followCard, projectCard, type FirstAction } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
-export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void) {
+export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   const briefs = bot.briefs;
   let expanded = false;
   let loading = true;
@@ -95,7 +95,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
             const details = card.createEl('details');
             details.createEl('summary', { text: t('Follow-up') });
             details.addEventListener('toggle', () => {
-              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t);
+              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t, false, first);
             });
           }
           if (task.planToday) note(card, t('Suggested for today'));
@@ -136,7 +136,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       let shown = 0;
       const more = button(list, t('Show more follow-ups'), () => append());
       function append() {
-        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t);
+        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t, false, first);
         shown += 5;
         list.appendChild(more);
         more.hidden = shown >= extra.length;

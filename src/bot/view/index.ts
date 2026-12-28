@@ -34,7 +34,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       this.panel = new BotPanel(this, host, bot, removal);
       this.panel.mount();
     }
-    delegate(row: Row, kind?: 'relay' | 'proactive') { this.panel?.delegateTask(row, kind); }
+    delegate(row: Row, kind?: 'relay' | 'proactive', goal?: string) { this.panel?.delegateTask(row, kind, goal); }
     settings() { this.panel?.openSettings(); }
     results() { this.panel?.openResults(); }
     showTasks() { this.panel?.showTasks(); }
@@ -118,7 +118,8 @@ export function registerTab(host: ViewHost, bot: Bot) {
       const first = !disposed && bot.relays?.firstFor().find(f => f.row.path === item.path && f.row.line === item.line);
       if (first) firstCard(parent, bot.relays, first, t, true);
       const follow = !disposed && bot.followUps?.find(item);
-      if (follow) followCard(parent, bot.followUps, follow, t, true);
+      if (follow) followCard(parent, bot.followUps, follow, t, true,
+        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);
       if (!bot.delegate?.enabled) return;
@@ -131,9 +132,9 @@ export function registerTab(host: ViewHost, bot: Bot) {
         button(parent, label, () => this.delegateTask(row));
       }
     },
-    async delegateTask(row: Row, kind?: 'relay' | 'proactive') {
+    async delegateTask(row: Row, kind?: 'relay' | 'proactive', goal?: string) {
       const leaf = await reveal();
-      if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.delegate(row, kind);
+      if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.delegate(row, kind, goal);
     },
     async openSettings() {
       if (disposed) return;

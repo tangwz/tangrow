@@ -1,3 +1,5 @@
+import { openTaskLabel } from '../task-tools';
+import { parseTaskDisplay } from '../task-display';
 import type { Reply } from './clarification';
 import { scheduledDraft, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
@@ -208,13 +210,27 @@ export class Delegate extends EventTarget {
       }
     }
   }
-  candidates(goal: string) {
+  // Infer only a direct request for a concrete deliverable. Never search
+  // outside the current grants or use a model to decide what was meant.
+  outlineMatches(goal: string): Row[] {
+    const request = /^(?:请)?(?:帮我)?(?:给|为)([\p{Script=Han}a-zA-Z0-9]{2,40}?)(?:列|拟|写)(?:一?[个份])?(提纲|大纲)[。！!]?$/u.exec(goal.trim());
+    if (!request || /怎么|如何|什么|为何|是否|能否|可以|别|不|无需|谁|哪|吗|呢|请问/u.test(request[1]!)) return [];
+    const grants = this.grants();
+    if (!grants?.questions || !same(grants, load(this.host))) return [];
+    const subject = request[1]!;
+    return this.candidates('', grants.folders).filter(row => {
+      const title = parseTaskDisplay(openTaskLabel(row.original) ?? '').title;
+      return title.includes(subject) && title.includes(request[2]!);
+    });
+  }
+  candidates(goal: string, scope?: string[]) {
     const index = this.host.index();
     const notes = ordinaryNotes(index);
     const links = new VaultLinks(index.notes);
     const terms = goal.toLowerCase().match(/[a-z0-9]+|[\p{Script=Han}]/gu) ?? [];
     if (!index.ready) return [];
     return index.tasks.flatMap(task => {
+      if (scope && !scope.some(folder => task.path.startsWith(folder + '/'))) return [];
       const original = index.original(task);
       if (task.done || task.labelPending || original && /<!--|%%/u.test(original) || !notes.has(task.path) || !original || !sendableTask(links, notes, task.path, original)) return [];
       const score = terms.filter(term => task.text.toLowerCase().includes(term)).length;

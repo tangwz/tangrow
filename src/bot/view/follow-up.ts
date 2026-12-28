@@ -35,7 +35,9 @@ export function projectCard(parent: HTMLElement, service: FollowUps, project: Em
   });
 }
 
-export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false) {
+export type FirstAction = (row: import('../../engine/assignment').Row, goal: string) => void;
+
+export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   function render(item: Follow) {
     card.empty();
@@ -97,6 +99,19 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
       input.addEventListener('input', update);
       update();
       const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
+      if (kind === 'today' || kind === 'idle') {
+        const day = kind === 'today' ? after(today, 1) : today;
+        button(actions, t(kind === 'today' ? 'Do it tomorrow' : 'Plan for today'), () => run(async () =>
+          today === service.today && service.review(item, { kind: 'date', marker: '⏳', date: day })));
+        if (kind === 'today' && first) {
+          const label = t('Help me take the first step');
+          button(actions, label, () => run(async () => {
+            if (today !== service.today || !service.current(item)) return false;
+            first({ path: item.path, line: item.line, original: item.raw }, label + ' · ' + item.title);
+            return true;
+          }));
+        }
+      }
       if (kind === 'moved') splitCard(actions, service.splits, { path: item.path, line: item.line, original: item.raw }, t);
       if (kind === 'overdue') button(actions, t('Mark complete'), () => run(() => service.review(item, { kind: 'status', done: true })));
       else if (service.later) button(actions, t('Move to Later'), () => run(() =>

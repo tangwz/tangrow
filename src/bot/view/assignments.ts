@@ -11,8 +11,9 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
+  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
   parent.addClass('tangrow-bot-assignments');
+  const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
   let revision = 0;
   let indicators: (() => void)[] = [];
@@ -53,7 +54,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     const field = input(goal);
     button(parent, t('Find tasks'), () => choose(field.value));
-    for (const row of service.candidates(goal)) {
+    const options = Array.isArray(target) ? service.outlineMatches(goal) : service.candidates(goal);
+    for (const row of options) {
       button(parent, row.path + ' · ' + (row.line + 1) + '\n' + row.original, () => card(field.value.trim() || row.original, row));
     }
     button(parent, t('None of these · Add a new task'), () => card(field.value));
@@ -69,6 +71,11 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     button(parent, t('Cancel'), list);
     if (!resume && !kind) button(parent, t('Choose another task'), () => choose(goal === row?.original ? '' : goal));
     try {
+      if (Array.isArray(target) && row && !service.outlineMatches(goal)
+        .some(match => match.path === row.path && match.line === row.line && match.original === row.original)) {
+        fail();
+        return;
+      }
       const plan = await service.preview(goal, row, resume, !resume && selected === row ? kind : undefined, reply);
       if (ticket !== revision) return;
       const { patch, folders, allowed, connection } = plan;
@@ -124,6 +131,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (before !== patch.after) parent.createEl('pre', { text: '+ ' + patch.after });
       else note(parent, t('Task line unchanged'));
       if (!patch.append && before !== patch.after) note(parent, t('Only add the tag. No new task.'));
+      if (row && !resume && !kind && goal !== row.original) button(parent, t('Not this task'), () => card(goal));
       const submit = async (lookup: boolean) => {
         if (ticket !== revision || start.disabled) return;
         start.disabled = find.disabled = true;
