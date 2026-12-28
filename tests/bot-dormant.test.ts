@@ -4,6 +4,7 @@ import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
+import labels from '../src/locales/bot.zh-CN.json';
 import type { Bot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
 import { matchesSearch, orderSessions, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
@@ -61,6 +62,46 @@ async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidi
   try { await inspect?.(plugin, app); } finally { plugin.onunload(); }
   return { effects, reads, views, commands };
 }
+
+test('saved task proposals survive failed navigation and retry only opening Bot', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; settings: { language: string }; bot: { tab: { openTasks(): Promise<void> } } };
+    owner.settings.language = 'en';
+    const tasks = (owner.bot.questions as unknown as { host: BotHost }).host.ui!.tasks!;
+    let saved = 0, opened = 0;
+    const save = async () => ({ proposal: { id: 'saved-' + ++saved } });
+    Object.assign(owner.engine, { submitBot: save, submitProjectCompletion: save });
+    owner.bot.tab.openTasks = async () => { if (++opened % 3) throw Error('sidebar'); };
+    const request = { path: 'Work/A.md', line: 0, original: '- [ ] Check', label: 'Check', status: ' ',
+      edit: { kind: 'status', done: true } } as const;
+    const submits = [
+      () => tasks.submitBatch([request], 'grant'), () => tasks.manualBatch([request]),
+      () => tasks.submit(request), () => tasks.completeProject!('Work/A.md', 'grant')
+    ];
+    for (const [i, submit] of submits.entries()) {
+      owner.settings.language = i === 1 ? 'zh-CN' : 'en';
+      const id = await submit();
+      if (i === 0) assert.equal(id, 'saved-1');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await new Promise(resolve => setImmediate(resolve));
+        const notice = obsidian.Notice.last!;
+        const message = 'Changes saved for review. Could not open Bot.';
+        assert.equal(notice.text, i === 1 ? labels[message] : message);
+        const retry = notice.messageEl.children.find(el => el.tag === 'button')!;
+        const action = 'Open proposal for review';
+        assert.equal(retry.text, i === 1 ? labels[action] : action);
+        retry.click();
+        retry.click();
+        assert.ok(notice.hidden);
+      }
+      assert.equal(saved, i + 1);
+      assert.equal(opened, (i + 1) * 3);
+    }
+    Object.assign(owner.engine, { submitBot: async () => { throw Error('disk'); } });
+    await assert.rejects(tasks.manualBatch([request]), /disk/);
+    assert.equal(opened, submits.length * 3);
+  });
+});
 
 test('local brief counts reuse a current Wiki count without scanning materials on a cache miss', async () => {
   await boot(builds.ownerBuildOptions!, async (plugin, app) => {

@@ -3,6 +3,7 @@ import { ProviderError } from '../src/engine/providers/types';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
+import type { EditTaskChange } from '../src/engine/types';
 import type { Draft } from '../src/bot/drafts';
 import type { BotHost } from '../src/bot/host';
 import { Scheduler } from '../src/bot/scheduler';
@@ -853,6 +854,77 @@ test('only live, authorized suggestions from the displayed brief reach task revi
   assert.equal(bot.allowsPlan(page.day, page.consent), false);
   assert.equal(await bot.planToday(page.day, page.planToday), null);
   assert.equal(pending.length, 1);
+});
+
+test('only an exact live row in the same brief can pass its source to a replacement proposal', async () => {
+  const { bot, tasks, host, confirm, state } = await fixture();
+  let proposal = 'plan';
+  host.ui = { tasks: { submitBatch: async () => proposal } } as unknown as BotHost['ui'];
+  await bot.briefs.refresh();
+  const page = bot.briefs.page(true)!;
+  assert.equal(await bot.planToday(page.day, page.planToday), 'plan');
+  const task = tasks[8]!;
+  task.text = task.text.replace(' ⏳', '   ⏳');
+  const original = '- [ ] ' + task.text;
+  const row: EditTaskChange = { kind: 'edit-task', id: 'replacement', target: task.path, line: task.line, original,
+    replacement: original.replace('2026-12-26', page.day), briefConsent: page.consent,
+    edit: { kind: 'date', marker: '⏳', date: page.day }, sources: [], confidence: 'high', reason: '' };
+  const source = bot.taskBrief!;
+  const link = (from = 'plan', change: Partial<EditTaskChange> = {}) => bot.linkReplan(from, 'next', { ...row, ...change });
+  link('manual');
+  for (const change of [{ target: 'Work/Other.md' }, { line: 7 }, { original: page.planToday[0]!.raw },
+    { briefConsent: 'other' }, { briefConsent: undefined }, { relaySchedule: true },
+    { edit: { kind: 'date', marker: '⏳', date: '2026-12-27' } },
+    { edit: { kind: 'date', marker: '📅', date: page.day } }] as const) link('plan', change);
+  state.date.setDate(state.date.getDate() + 1);
+  link();
+  state.date.setDate(state.date.getDate() - 1);
+  task.text = 'Different title ⏳ 2026-12-26';
+  link('plan', { original: '- [ ] ' + task.text });
+  task.text = original.slice(6);
+  state.ready = false;
+  link();
+  state.ready = true;
+  assert.deepEqual([...source.proposals], ['plan']);
+  link();
+  assert.deepEqual([...source.proposals], ['plan', 'next']);
+  await bot.briefs.refresh(true);
+  proposal = 'refreshed';
+  const fresh = bot.briefs.page(true)!;
+  assert.equal(await bot.planToday(fresh.day, fresh.planToday), proposal);
+  link('next');
+  assert.deepEqual([...bot.taskBrief!.proposals], [proposal]);
+  await confirm(true);
+  link(proposal);
+  assert.equal(bot.taskBrief, undefined);
+});
+
+test('refreshing the task cards reuses the brief already checked for the main view', async () => {
+  const { bot, host } = await fixture();
+  let revision = 0;
+  host.ui = { language: () => 'en', setIcon() {}, tasks: {
+    submitBatch: async () => 'plan', list: () => [], revision: () => revision
+  } } as unknown as BotHost['ui'];
+  await bot.briefs.refresh();
+  const page = bot.briefs.page(true)!;
+  await bot.planToday(page.day, page.planToday);
+  const { el } = resultView();
+  const view = new QuestionView(el, host.ui!, bot.questions, english, () => {}, () => {}, undefined, undefined,
+    undefined, undefined, undefined, undefined, undefined, bot.briefs, bot, {
+      see: assert.fail, start: () => assert.fail(), pile: assert.fail
+    });
+  await bot.questions.load('main');
+  let scans = 0;
+  const read = bot.briefs.page.bind(bot.briefs);
+  bot.briefs.page = expanded => { scans++; return read(expanded); };
+  try {
+    for (let i = 0; i < 3; i++) {
+      revision++;
+      view.refreshRelay();
+      view.refreshTasks();
+    }
+    assert.equal(scans, 3);
+  } finally { view.destroy(); }
 });
 
 test('already scheduled rows stay visible without a redundant review action', async () => {

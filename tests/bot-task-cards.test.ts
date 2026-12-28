@@ -160,7 +160,11 @@ test('the picker distinguishes unchanged, missing, invalid and ambiguous dates f
   tasks.manualBatch = submit;
   review().click();
   await next();
+  review().click();
+  await next();
   assert.equal(batches.length, 1);
+  choose('done');
+  assert.equal(review().disabled, false);
   const first = rows[0]!;
   const empty = picker([{ ...first, label: 'Plain', original: '- [ ] Plain' }, rows[1]!]);
   empty.choose('clear-plan');

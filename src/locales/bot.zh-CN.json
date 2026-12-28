@@ -181,6 +181,8 @@
   "There is no deadline to clear.": "截止日期当前为空，无需清除。",
   "Cannot preview this change. Check the task and access.": "无法预览这项改动，请检查任务和授权。",
   "Could not submit task changes. Check the task and access, then try again.": "提交任务改动失败，请检查任务和授权后重试。",
+  "Changes saved for review. Could not open Bot.": "改动已保存，等待审阅。未能打开糖果。",
+  "Open proposal for review": "打开提案审阅",
   "Could not save the task edit. Check the task and access, then try again.": "保存任务修改失败，请检查任务和授权后重试。",
   "Task changed. The plan was not applied.": "任务原文有变，计划日期未修改。",
   "When approved": "批准时的原文",

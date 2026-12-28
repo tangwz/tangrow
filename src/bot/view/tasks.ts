@@ -217,9 +217,9 @@ export function scheduleTaskExpiry(parent: HTMLElement, cards: TaskCard[], refre
 }
 
 export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards,
-  cards = tasks.list(), state = taskSession(tasks), navigation?: { bot: Pick<Bot, 'taskBrief'>; see(): void }) {
+  cards = tasks.list(), state = taskSession(tasks), navigation?: { brief?: Bot['taskBrief']; bot: Pick<Bot, 'taskBrief'>; see(): void }) {
   const read = tasks.conflictReader?.();
-  const brief = navigation?.bot.taskBrief;
+  const brief = navigation?.brief ?? navigation?.bot.taskBrief;
   function applied(card: TaskCard) {
     return brief && card.proposalId && brief.proposals.has(card.proposalId) && card.state === 'applied'
       && card.edits.some(({ change, paused, skipped, restored }) => !paused && !skipped && !restored

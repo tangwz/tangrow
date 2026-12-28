@@ -5,16 +5,47 @@ import { taskPreview } from './task-patch';
 import type { EditTaskChange } from './types';
 import type { EngineRuntime } from './runtime';
 
+export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('obsidian').Notice,
+  open: () => Promise<void> | undefined, t: (key: string) => string) {
+  async function show() {
+    try {
+      const opening = open();
+      if (!opening) throw Error('Task review unavailable');
+      await opening;
+    } catch {
+      const notice = new Notice(t('Changes saved for review. Could not open Bot.'), 12000);
+      notice.messageEl.createEl('br');
+      const retry = notice.messageEl.createEl('button', { text: t('Open proposal for review') });
+      retry.addEventListener('click', () => { notice.hide(); void show(); }, { once: true });
+    }
+  }
+  type Requests = Parameters<EngineRuntime['submitBot']>[0];
+  async function submitBatch(requests: Requests, consent?: string) {
+    const stored = await engine.submitBot(requests, consent);
+    void show();
+    return stored.proposal.id;
+  }
+  return {
+    submitBatch,
+    async manualBatch(requests: Requests) { await submitBatch(requests); },
+    async submit(request: Requests[number]) { await submitBatch([request]); },
+    async completeProject(target: string, consent: string) {
+      await engine.submitProjectCompletion(target, consent);
+      void show();
+    }
+  };
+}
+
 /** Only a local, manual task proposal can change actions. No model or vault write. */
 export function editTaskDialog(Modal: typeof import('obsidian').Modal, Notice: typeof import('obsidian').Notice,
-  dates: typeof Dates, app: App, engine: EngineRuntime, id: string, change: EditTaskChange, later: string, t: (s: string) => string) {
+  dates: typeof Dates, app: App, engine: EngineRuntime, id: string, change: EditTaskChange, later: string, t: (s: string) => string,
+  updates?: { subscribe(listener: () => void): () => void; refresh(): void }) {
   const { dateInputValue, DATE_INPUT_MIN, DATE_INPUT_MAX } = dates;
   const draft = engine.beginTaskEdit?.(id, change.id);
   const unavailable = t('Cannot preview this change. Check the task and access.');
   if (!draft) { new Notice(unavailable); return; }
   let saving = false;
   const dialog = new Modal(app);
-  dialog.onClose = () => { if (!saving) draft.close(); };
   dialog.setTitle(t('Edit task'));
   const root = dialog.contentEl;
   const action = root.createEl('select', { attr: { 'aria-label': t('Edit task') } });
@@ -29,6 +60,10 @@ export function editTaskDialog(Modal: typeof import('obsidian').Modal, Notice: t
   } else action.value = change.edit.kind === 'tag' ? 'later' : 'done';
   const info = root.createEl('p', { attr: { 'aria-live': 'polite' } });
   const diff = root.createEl('pre', { cls: 'tangrow-engine-diff' });
+  function showDiff(text: string) {
+    diff.textContent = text;
+    diff.hidden = !text;
+  }
   const done = root.createEl('button', { text: t('Done'), cls: 'mod-cta' });
   root.createEl('button', { text: t('Cancel') }).onclick = () => dialog.close();
   let revision = 0;
@@ -36,6 +71,18 @@ export function editTaskDialog(Modal: typeof import('obsidian').Modal, Notice: t
     const entry = engine.proposal(id);
     if (entry && !engine.expired(entry) && entry.proposal.changes.some(c => c.id === change.id)) return entry.proposal;
   }
+  const unsubscribe = updates?.subscribe(() => {
+    if (current()) return;
+    revision++;
+    done.disabled = true;
+    showDiff('');
+    info.textContent = unavailable;
+  });
+  dialog.onClose = () => {
+    revision++;
+    unsubscribe?.();
+    if (!saving) draft.close();
+  };
   function preview() {
     const turn = ++revision;
     const marker = action.value;
@@ -51,18 +98,23 @@ export function editTaskDialog(Modal: typeof import('obsidian').Modal, Notice: t
     const patch = edit && proposal && taskPreview(change.line, change.original, edit);
     if (!patch || typeof patch === 'string') {
       done.disabled = true;
-      diff.textContent = proposal ? change.original : '';
+      showDiff('');
       info.textContent = !edit ? t('Choose a valid date.') : unavailable;
       if (proposal && patch) {
         info.textContent = t('Checking the task line…');
-        void engine.staleTargets({ ...proposal, changes: [change] }).then(stale => {
-          if (turn === revision) info.textContent = !stale.size && current() ? t(patch) : unavailable;
-        }).catch(() => { if (turn === revision) info.textContent = unavailable; });
+        void engine.staleTargets({ ...proposal, changes: [change] }).catch(() => undefined).then(stale => {
+          if (turn !== revision) return;
+          const active = current();
+          const valid = active && stale?.size === 0;
+          showDiff(valid ? change.original : '');
+          info.textContent = valid ? t(patch) : unavailable;
+          if (!active) updates?.refresh();
+        });
       }
       return;
     }
     info.textContent = taskDescription({ ...change, ...patch }, t);
-    diff.textContent = change.original + '\n' + patch.replacement;
+    showDiff(change.original + '\n' + patch.replacement);
     done.disabled = saving;
     return patch.edit;
   }

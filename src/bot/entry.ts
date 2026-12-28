@@ -12,7 +12,7 @@ import { projectRenames } from './project-rename';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
-import { connections, consentReview, permitted, preview, previewVersion, visibleReview, type Review, type ReviewScope, type Source } from './setup';
+import { connections, consentReview, permitted, preview, previewVersion, taskKey, visibleReview, type Review, type ReviewScope, type Source } from './setup';
 import { calibration, saveFocus } from './focus';
 import { rules } from '../engine/memory-patch';
 import { clear, load, save, type Authorization, type Grants } from './store';
@@ -173,10 +173,23 @@ function controller(host: BotHost) {
     allowsPlan(day: string, consent: string) {
       return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
     },
-    get taskBrief() {
+    get taskPlan() {
       const source = briefs.unreadItem;
       const plan = source && plans.get(source);
-      return plan && authorized() && briefs.page(false) ? plan : undefined;
+      return plan && plan.day === host.today() && plan.consent === saved?.briefConsent && authorized() ? plan : undefined;
+    },
+    get taskBrief() {
+      const plan = this.taskPlan;
+      return plan && briefs.page(false) ? plan : undefined;
+    },
+    linkReplan(previous: string, next: string, change: import('../engine/types').EditTaskChange) {
+      const plan = this.taskPlan;
+      const { edit, target, line, original } = change;
+      if (!plan?.proposals.has(previous) || change.relaySchedule || change.briefConsent !== plan.consent
+        || edit.kind !== 'date' || edit.marker !== '⏳' || edit.date !== plan.day) return;
+      const key = taskKey({ path: target, line });
+      const page = briefs.page(true);
+      if (page?.visible.some(row => row.key === key && row.raw === original && !row.duplicate)) plan.proposals.add(next);
     },
     async planToday(day: string, rows: readonly BriefTaskRow[]) {
       const page = briefs.page(true);

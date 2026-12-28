@@ -9,7 +9,7 @@ import { EngineRuntime } from '../src/engine/runtime';
 import { prepareExternalProposal } from '../src/engine/external-proposal';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { readChange } from '../src/engine/validate';
-import { taskPatch } from '../src/engine/task-patch';
+import { taskPatch, taskPreview } from '../src/engine/task-patch';
 import { editTaskDialog } from '../src/engine/task-dialog';
 import * as dates from '../src/task-lists';
 import { taskReview } from '../src/engine/task-review';
@@ -71,6 +71,23 @@ for (const [edit, after] of [
   state.text += 'Unrelated';
   await runtime.undo(result.changeSetId);
   assert.equal(state.text, original + 'Unrelated');
+});
+
+for (const marker of ['📅', '⏳'] as const) test('clearing a missing date ignores literal markers and link names ' + marker, () => {
+  const edit = { kind: 'date', marker, date: null } as const;
+  const expected = marker === '📅' ? 'There is no deadline to clear.' : 'There is no planned date to clear.';
+  for (const text of ['[[📅 Calendar]]', '[[⏳ Plan|Today]]', '[📅 2026-11-01](Calendar)', '`⏳ 2026-11-01`',
+    '<!-- 📅 ⏳ -->', '[[📅 2026-11-01 ⏳ 2026-11-02]]']) {
+    const row = '- [ ] Review ' + text;
+    assert.equal(taskPreview(0, row, edit), expected);
+    assert.equal(taskPatch(0, row, edit), null);
+    const patch = taskPreview(0, row + ' ' + marker + ' 2026-12-23', edit);
+    assert.ok(patch && typeof patch !== 'string');
+    assert.equal(patch.replacement, row);
+  }
+  for (const tail of [' 2026-02-30', ' 2026-12-24 ' + marker + ' 2026-12-25']) {
+    assert.equal(taskPreview(0, '- [ ] Review ' + marker + tail, edit), null);
+  }
 });
 
 test('one stale task pauses independently in one note, changed replacement is never undone', async () => {
@@ -614,19 +631,26 @@ test('E distinguishes an unchanged or missing date from stale access and keeps e
   assert.ok(change.kind === 'edit-task');
   const root = Object.assign(new ViewElement(), { isConnected: true });
   const notices: string[] = [];
+  const listeners = new Set<() => void>();
+  let updates = 0;
   class Modal {
     contentEl = root;
+    onClose?(): void;
     setTitle() {}
     open() {}
-    close() { root.isConnected = false; }
+    close() { root.isConnected = false; this.onClose?.(); }
   }
   class Notice { constructor(text: string) { notices.push(text); } }
   editTaskDialog(Modal as unknown as typeof import('obsidian').Modal, Notice as unknown as typeof import('obsidian').Notice,
-    dates, {} as import('obsidian').App, runtime, proposal.id, change, 'later', key => key);
+    dates, {} as import('obsidian').App, runtime, proposal.id, change, 'later', key => key, {
+      subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+      refresh() { updates++; listeners.forEach(listener => listener()); }
+    });
   const action = root.children.find(el => el.tag === 'select') as unknown as HTMLSelectElement;
   const date = root.children.find(el => el.tag === 'input') as unknown as HTMLInputElement;
   const save = root.children.find(el => el.tag === 'button') as unknown as HTMLButtonElement;
   const info = () => root.children.find(el => el.tag === 'p')!.text;
+  const diff = () => root.children.find(el => el.tag === 'pre')!.text;
   const select = async (value: string, day = '') => {
     action.value = value;
     date.value = day;
@@ -640,10 +664,41 @@ test('E distinguishes an unchanged or missing date from stale access and keeps e
   assert.ok(save.disabled);
   await select('📅', '2026-12-21');
   assert.match(info(), /The deadline is the same as the original/);
+  assert.equal(diff(), change.original);
   assert.ok(save.disabled);
+  const checking = select('📅', '2026-12-21');
+  state.allow = false;
+  await checking;
+  assert.equal(updates, 1);
+  assert.match(info(), /Cannot preview/);
+  assert.equal(diff(), '');
+  assert.ok(save.disabled);
+  state.allow = true;
+  await select('⏳', '2026-12-24');
+  assert.match(diff(), /Demo/);
+  state.allow = false;
+  listeners.forEach(listener => listener());
+  assert.equal(diff(), '');
+  assert.ok(save.disabled);
+  state.allow = true;
+  const expiring = select('clear-plan');
+  state.clock += week + 1;
+  await expiring;
+  assert.match(info(), /Cannot preview/);
+  assert.equal(diff(), '');
+  state.clock -= week + 1;
+  const read = host.read;
+  host.read = async () => { throw Error('unavailable'); };
+  await select('clear-plan');
+  assert.match(info(), /Cannot preview/);
+  assert.equal(diff(), '');
+  await Promise.all([select('clear-plan'), select('⏳', '2026-12-24')]);
+  assert.match(diff(), /⏳ 2026-12-24/);
+  host.read = read;
   state.text = original.replace('Demo', 'Changed');
   await select('📅', '2026-12-21');
   assert.match(info(), /Cannot preview/);
+  assert.equal(diff(), '');
   state.text = original;
   state.allow = false;
   await select('📅', '2026-12-21');
@@ -660,6 +715,7 @@ test('E distinguishes an unchanged or missing date from stale access and keeps e
   state.fail = false;
   await save.onclick!(new Event('click') as PointerEvent);
   assert.ok(!root.isConnected);
+  assert.equal(listeners.size, 0);
   assert.match((runtime.proposal(proposal.id)!.proposal.changes[0] as typeof change).replacement, /⏳ 2026-12-24/);
   assert.equal(state.text, original);
 });
@@ -1137,7 +1193,8 @@ test('overlapping renders cannot share old reads and a replacement preview alway
 
 test('a changed brief row gets its own exact preview, consent, approval and undo, and its siblings stay applied', async () => {
   const { runtime, state, host } = fixture();
-  const cards = taskReview(runtime, host, () => state.allow);
+  const links: unknown[] = [];
+  const cards = taskReview(runtime, host, () => state.allow, (...args) => links.push(args));
   let consent = 'grant';
   host.allowBriefPlan = (token, edit) => token === consent && edit.kind === 'date' && edit.date === plan.date;
   const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }], consent);
@@ -1157,12 +1214,14 @@ test('a changed brief row gets its own exact preview, consent, approval and undo
   state.text = after.replace('My revised title', 'Newer edit');
   await assert.rejects(conflict.preview);
   assert.equal(runtime.pendingCount(), 0);
+  assert.deepEqual(links, []);
   state.text = after;
   await conflict.preview();
   assert.equal(state.text, after);
   const next = cards.list().find(card => card.state === 'pending')!;
   assert.equal(next.edits.length, 1);
   const row = next.edits[0]!.change;
+  assert.deepEqual(links, [[proposal.id, next.id, row]]);
   assert.equal(row.briefConsent, 'grant');
   assert.equal(row.original, conflict.current);
   assert.equal(row.replacement, row.original.replace(' 📅', ' ⏳ ' + plan.date + ' 📅'));
@@ -1174,6 +1233,23 @@ test('a changed brief row gets its own exact preview, consent, approval and undo
   await runtime.undo(second.changeSetId);
   assert.equal(state.text, after);
   await runtime.undo(first.changeSetId);
+  assert.equal(state.text, edited);
+});
+
+test('a brief lookup error after saving the current version cannot prompt another submission', async t => {
+  const { runtime, state, host } = fixture();
+  host.allowBriefPlan = () => true;
+  const cards = taskReview(runtime, host, () => state.allow, () => { throw Error('index unavailable'); });
+  const { proposal } = await runtime.submitBot([request()], 'grant');
+  const id = proposal.changes[0]!.id;
+  const edited = state.text = original.replace('Demo', 'Demo  ');
+  const first = await runtime.apply(proposal.id, new Set([id]));
+  const conflict = await cards.conflict(first.changeSetId, id);
+  assert.ok(conflict?.preview);
+  const warning = t.mock.method(console, 'warn', () => {});
+  await conflict.preview();
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(runtime.pendingCount(), 1);
   assert.equal(state.text, edited);
 });
 

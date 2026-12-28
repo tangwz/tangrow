@@ -172,8 +172,10 @@ export class QuestionView {
   private relayCards = new Map<string, HTMLElement>();
   refreshRelay() {
     if (this.disposed) return;
-    if (this.taskList && this.taskBrief !== this.bot?.taskBrief) this.refreshTasks();
-    const suggested = this.summary?.();
+    const page = this.summary?.();
+    const suggested = page?.suggested;
+    this.hasBrief = !!page;
+    if (this.taskList && this.taskBrief !== (page && this.bot?.taskPlan)) this.refreshTasks();
     if (!this.relaySlot || !this.relays) return;
     const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed
       && !(suggested && taskKey(f.row) === suggested.key && f.row.original === suggested.raw));
@@ -240,12 +242,13 @@ export class QuestionView {
   private taskList?: HTMLElement;
   private taskRevision?: number;
   private taskBrief?: Bot['taskBrief'];
+  private hasBrief = false;
   private clearTaskExpiry?: () => void;
   refreshTasks() {
     this.refreshSplits();
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList) return;
-    const brief = this.bot?.taskBrief;
+    const brief = this.hasBrief ? this.bot?.taskPlan : undefined;
     if (this.taskRevision === tasks.revision() && this.taskBrief === brief) return;
     this.taskBrief = brief;
     this.taskRevision = tasks.revision();
@@ -257,7 +260,7 @@ export class QuestionView {
     this.clearTaskExpiry?.();
     const cards = tasks.list();
     renderTaskCards(this.taskList, this.t, tasks, cards, undefined,
-      this.bot && this.navigation && { bot: this.bot, see: this.navigation.see });
+      brief && this.bot && this.navigation && { brief, bot: this.bot, see: this.navigation.see });
     this.clearTaskExpiry = scheduleTaskExpiry(this.taskList, cards, () => {
       if (this.disposed) return;
       this.taskRevision = undefined;

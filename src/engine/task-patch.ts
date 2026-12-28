@@ -1,4 +1,5 @@
 import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
+import { TASK_TOKENS } from '../task-display';
 import { TASK_LINE } from '../task-tools';
 import { taskLines } from './context-rules';
 import type { EditTaskChange, EngineHost } from './types';
@@ -16,7 +17,9 @@ export function taskPreview(line: number, original: string, edit: TaskEdit) {
   if (edit.kind !== 'date') return 'No change for this task. Choose another date, action or task.';
   if (edit.date !== null) return edit.marker === '⏳'
     ? 'The planned date is the same as the original.' : 'The deadline is the same as the original.';
-  if (original.includes(edit.marker)) return null;
+  for (const token of original.matchAll(TASK_TOKENS)) {
+    if (token.groups?.dateMarker === edit.marker) return null;
+  }
   return edit.marker === '⏳' ? 'There is no planned date to clear.' : 'There is no deadline to clear.';
 }
 

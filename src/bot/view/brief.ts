@@ -66,7 +66,7 @@ export function mainBrief(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tran
     const task = page?.suggested;
     const pile = bot.piles?.screens.some(s => s.pile.available);
     const state = JSON.stringify([page?.day, page?.preparedAt, page?.consent, page?.urgent, page?.planToday.length, task, pile]);
-    if (previous === state) return task;
+    if (previous === state) return page;
     previous = state;
     parent.empty();
     if (page) {
@@ -87,7 +87,7 @@ export function mainBrief(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tran
       } else button(parent, t('See brief'), nav.see);
     }
     if (pile) button(parent, t('Go through yesterday’s notes'), nav.pile);
-    return task;
+    return page;
   };
 }
 
@@ -300,8 +300,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }
       if (page.planToday.length && !busy) {
+        const source = briefs.unreadItem;
         planButton(parent, t('Review plans for today · {count}', { count: page.planToday.length }), t,
-          async () => !disposed && briefs.page(true)?.consent === page.consent ? bot.planToday(page.day, page.planToday) : null);
+          async () => !disposed && source === briefs.unreadItem ? bot.planToday(page.day, page.planToday) : null);
       }
       if (page.hidden || expanded) {
         const label = expanded ? t('Collapse') : page.hiddenOverdue

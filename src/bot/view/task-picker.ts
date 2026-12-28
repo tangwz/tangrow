@@ -110,8 +110,10 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     const requests = render();
     if (submit.disabled) return;
     form.inert = true;
-    try { await tasks.manualBatch(requests); }
-    catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
+    try {
+      await tasks.manualBatch(requests);
+      submit.disabled = true;
+    } catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
     finally { form.inert = false; }
   });
 

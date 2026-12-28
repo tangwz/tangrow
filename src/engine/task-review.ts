@@ -84,7 +84,8 @@ function matchesPlan(original: string, note: ReturnType<typeof planNote>, line: 
   return true;
 }
 
-export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (path: string, consent?: string) => boolean) {
+export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (path: string, consent?: string) => boolean,
+  linkReplan?: (previous: string, next: string, change: EditTaskChange) => void) {
   const watched = new Map<string, { path: string; consent?: string; allowed: boolean }>();
   let last = engine.revision;
   let revision = 0;
@@ -204,8 +205,14 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       if (!fresh?.patch || fresh.current !== current || fresh.change.target !== change.target
         || patchedContent(host, fresh.content, { ...change, ...fresh.patch }) === null) throw new Error('Review changed');
       const match = TASK_LINE.exec(current)!;
-      await engine.submitBot([{ path: change.target, line: change.line, label: match[4]!, status: match[2]!,
+      const { proposal } = await engine.submitBot([{ path: change.target, line: change.line, label: match[4]!, status: match[2]!,
         original: current, edit: change.edit }], change.briefConsent);
+      const next = proposal.changes[0];
+      const previous = change.briefConsent && engine.changeSet(id)?.proposalId;
+      if (previous && next?.kind === 'edit-task') {
+        try { linkReplan?.(previous, proposal.id, next); }
+        catch { console.warn('Tangrow could not verify the source brief for the saved proposal.'); }
+      }
     } };
   }
 
