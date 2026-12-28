@@ -169,6 +169,36 @@ test('a failed write of the replacement draft leaves the previous result readabl
   assert.equal(interrupted?.outcome?.blocks[0]?.text, 'Draft');
 });
 
+test('a continued assignment reports this round’s timeout while retaining the previous draft across reload', async () => {
+  const { delegate, row, host, files } = await fixture();
+  const { ProviderError } = await import('../src/engine/providers/types');
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const first = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  const unchanged = [...files];
+  let item = first.draft!;
+  let current = delegate;
+  for (const code of ['timeout', 'network'] as const) {
+    host.request = async (_, _req, dispatch) => { await dispatch(); throw new ProviderError(code, 'failure', true); };
+    const plan = await current.preview('Revise', undefined, item);
+    const result = await plan.decide('once', ['Work']);
+    assert.equal(result.draft?.state, 'decision');
+    const bot = createBot(host)!;
+    current = bot.delegate;
+    await current.restore();
+    item = current.list[0]!;
+    assert.deepEqual(item.outcome, first.draft!.outcome);
+    const root = new ViewElement();
+    const close = assignments(root as unknown as HTMLElement, bot, {} as NonNullable<BotHost['ui']>,
+      key => key, '', undefined, false, undefined, item.id);
+    try {
+      assert.match(root.text, /Draft/);
+      assert.equal(/timed out.*charge/i.test(root.text), code === 'timeout');
+    } finally { close(); }
+    assert.deepEqual([...files], unchanged);
+  }
+});
+
 test('two stale controllers cannot overwrite each other’s draft list or start a second task silently', async () => {
   const { delegate, row, host, files } = await fixture();
   const other = createBot(host)!.delegate;

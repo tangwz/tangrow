@@ -1503,6 +1503,33 @@ test('online timeout releases a scheduled brief, keeps the charge and offers man
   }
 });
 
+test('a brief timing out in quiet mode notifies the open results page when activity resumes', async () => {
+  const { bot, host, authorize, state, pulse, sent } = await isolated();
+  await authorize();
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    sent.push(req.system);
+    state.quiet = true;
+    throw new ProviderError('timeout', 'timed out', true);
+  };
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  try {
+    bot.start();
+    await until(() => sent.length === 1 && !bot.briefs.busy);
+    assert.doesNotMatch(root.text, /timed out/i);
+    state.quiet = false;
+    pulse();
+    await until(() => /timed out.*charge/i.test(root.text));
+    assert.match(root.text, /Prepare today/);
+    assert.equal(sent.length, 1);
+    assert.equal((await bot.briefs.usage()).used, 1);
+  } finally {
+    view.destroy();
+    bot.stop();
+  }
+});
+
 test('a brief interrupted by a restart is not sent again, and the page explains why and offers a manual one', async () => {
   const { bot, host, authorize, sent, pulse, state } = await isolated();
   await authorize();

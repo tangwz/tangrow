@@ -33,6 +33,8 @@ export interface Draft {
   collecting?: import('../engine/assignment').Collect;
   state: 'decision' | 'working' | 'returned' | 'filed';
   outcome?: LoopOutcome;
+  // A failed continuation can retain an older outcome and its sources.
+  lastAttemptTimedOut?: true;
   filed?: string;
   filedLine?: string;
   recipient?: string[];

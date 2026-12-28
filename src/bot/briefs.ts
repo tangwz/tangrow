@@ -214,7 +214,9 @@ export class Briefs extends EventTarget {
       if (this.active && result?.factBatch && valid()) await this.settle?.(result).catch(() => {});
     } catch (error) {
       if (!(error instanceof ProviderError && error.code === 'timeout') || !valid()) throw error;
-      this.missed = this.timeoutDay = day;
+      this.timeoutDay = day;
+      // During quiet time leave the missed notification for the next active tick.
+      this.missed = this.host.automatic?.quiet() ? undefined : day;
     } finally {
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {

@@ -23,13 +23,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let waiting: { id: string; heading: HTMLElement } | undefined;
   const reset = () => { indicators = []; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
-  const show = (result: LoopOutcome) => {
+  const show = (result: LoopOutcome, timedOut = result.error === 'timeout') => {
     for (const block of result.blocks) {
       parent.createEl('p', { text: block.text });
       for (const { path, quote, line } of block.evidence)
         button(parent, path, () => host.revealSource(path, quote, line));
     }
-    if (result.error === 'timeout') note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
+    if (timedOut) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
     if (result.state === 'step-limit') {
       note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
         steps: result.requests, count: new Set(result.read.map(part => part.path)).size
@@ -250,7 +250,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     parent.createEl('pre', { text: item.patch.after });
     boundary();
     if (item.reply) note(parent, replyLabel(item.reply));
-    if (item.outcome) show(item.outcome);
+    if (item.outcome) show(item.outcome, item.state === 'decision' && item.lastAttemptTimedOut === true);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) {
       button(parent, item.filed, () => host.revealSource(item.filed!));

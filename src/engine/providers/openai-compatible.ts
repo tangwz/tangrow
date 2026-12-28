@@ -134,6 +134,7 @@ function waitForReply<T>(signal: AbortSignal, run: (check: () => void) => Promis
   let onAbort: () => void;
   return new Promise<T>((resolve, reject) => {
     let expired = false;
+    const late = () => expired || Date.now() >= deadline;
     onAbort = () => reject(new ProviderError('aborted', 'Request stopped.'));
     signal.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => {
@@ -143,8 +144,12 @@ function waitForReply<T>(signal: AbortSignal, run: (check: () => void) => Promis
     run(() => {
       if (signal.aborted) throw new ProviderError('aborted', 'Request stopped.');
       // When waking from sleep the response may run before the timer.
-      if (expired || Date.now() >= deadline) throw timedOut();
-    }).then(resolve, reject);
+      if (late()) throw timedOut();
+    }).then(resolve, error => {
+      // A malformed reply can reject before check(). After wake, it must not
+      // look like invalid output and cause the caller to request a correction.
+      reject(late() ? timedOut() : error);
+    });
   }).finally(() => {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);

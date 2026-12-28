@@ -496,6 +496,7 @@ export class Delegate extends EventTarget {
       if (auto) { await tools?.verify(); if (!valid() || signal.aborted) fail(); }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
+      if (outcome.error === 'timeout') item.lastAttemptTimedOut = true;
       if (outcome.question || outcome.blocks.length || !item.outcome) {
         for (const { outcome: previous } of sources) if (previous) {
           outcome.read.push(...previous.read);

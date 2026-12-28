@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { OpenAiCompatibleProvider } from '../src/engine/providers/openai-compatible';
 import { ProviderError, type GenerateRequest } from '../src/engine/providers/types';
 import { locateQuoteIn } from '../src/engine/chat';
 import { runLoop, type LoopRequest } from '../src/bot/loop';
@@ -64,6 +65,24 @@ function fixture() {
   });
   return { files, denied, reads, sent, history, input, scope, run, controller, index };
 }
+
+test('a late malformed online response cannot start a repair request after waking from sleep', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { input } = fixture();
+  let posts = 0;
+  const provider = new OpenAiCompatibleProvider({
+    baseUrl: 'https://api.example.com/v1', apiKey: 'test-key', model: 'test-wake',
+    transport: async () => {
+      if (++posts > 1) throw Error('unwanted repair');
+      // Simulate a queued network callback getting the first turn after sleep.
+      t.mock.timers.setTime(Date.now() + 300_001);
+      return { status: 200, text: '' };
+    }
+  });
+  input.request = async (req, dispatch) => { await dispatch(); return provider.generate(req); };
+  const result = await runLoop(input);
+  assert.deepEqual([posts, result.requests, result.error], [1, 1, 'timeout']);
+});
 
 test('ids must have been dispatched, search never quotes, same response cannot read a guessed id', async () => {
   const f = fixture();
