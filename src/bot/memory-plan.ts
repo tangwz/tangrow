@@ -1,4 +1,4 @@
-import { known, plainEntry, rules } from '../engine/memory-patch';
+import { knownMemorySection as known, plainEntry, rules } from '../engine/memory-patch';
 
 // Pure planning for the synthetic build. No runtime scheduler or write capability.
 // Receipts and quotes are supplied by the caller, never inferred from Markdown.

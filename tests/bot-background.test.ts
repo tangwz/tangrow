@@ -4,7 +4,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
 import { Scheduler } from '../src/bot/scheduler';
-import { budget } from '../src/bot/budget';
+import { budget, releaseUnsent } from '../src/bot/budget';
+import { withStore } from '../src/bot/threads';
 import { briefPage, prepareBrief, suggestions } from '../src/bot/brief';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
@@ -54,6 +55,48 @@ async function fixture(allow = false) {
   const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit));
   return { host, files, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
 }
+
+test('an earlier automatic brief stays charged across windows, refunds and restarts without rewriting the old ledger', async () => {
+  const { host, tick, restart, sent } = await fixture();
+  const day = host.today();
+  const legacy = { count: 1, tokens: 0, reported: 0, brief: true, reservation: 'old' };
+  await withStore(host, 'readwrite', store => {
+    store.put(legacy, 'usage/' + day);
+    store.put({ used: 18, knowledge: 11, brief: false }, ['budget', day]);
+  });
+  await Promise.all([tick(), tick(restart())]);
+  assert.deepEqual(sent, []);
+  await releaseUnsent(host, day, 'old', host.vaultId());
+  const reserve = () => budget(host, day, { job: 'knowledge', limit: () => 20, active: () => true });
+  const both = await Promise.all([reserve(), reserve()]);
+  assert.equal(both.filter(result => result.granted).length, 1);
+  const full = { used: 20, knowledge: 12, brief: true, granted: false };
+  assert.deepEqual(await budget(host, day), full);
+  assert.deepEqual(await budget(host, day, { job: 'other', limit: () => 20, active: () => true }), full);
+  assert.equal((await budget(host, '2026-12-26')).used, 0);
+  let old!: IDBRequest;
+  let current!: IDBRequest;
+  await withStore(host, 'readonly', store => {
+    old = store.get('usage/' + day);
+    current = store.get(['budget', day]);
+  });
+  assert.deepEqual(old.result, legacy);
+  assert.deepEqual(current.result, { used: 19, knowledge: 12, brief: false });
+});
+
+test('corrupt old usage fails closed for that day and valid old totals do not block a new brief', async () => {
+  const { host, tick, sent } = await fixture();
+  const day = host.today();
+  const set = (count: number) => withStore(host, 'readwrite', store => {
+    store.put({ count, reported: 1, tokens: 10 }, 'usage/' + day);
+  });
+  await set(-1);
+  await assert.rejects(budget(host, day, { job: 'brief', limit: () => 40, active: () => true }));
+  await set(2);
+  assert.ok(await tick());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(await budget(host, day), { used: 3, knowledge: 0, brief: true, granted: false });
+});
 
 test('two windows and a restart dispatch only once, no ordinary bodies, live overdue counts and local originals', async () => {
   const { host, tick, restart, sent, tasks, reads } = await fixture();
@@ -872,4 +915,69 @@ test('a failed unsent refund can recover on the next tick without clearing a dis
   assert.equal(await tick(), undefined);
   assert.equal(sent.length, 1);
   assert.equal((await budget(host, host.today())).used, 1);
+});
+
+test('both generations see one automatic brief, with matching refunds only', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  const key = 'usage/' + day;
+  const earlier = async () => {
+    let granted = false;
+    await withStore(host, 'readwrite', store => {
+      const read = store.get(key);
+      read.onsuccess = () => {
+        const current = read.result ?? { count: 0, reported: 0, tokens: 0 };
+        if (current.brief || current.count >= 20) return;
+        granted = true;
+        store.put({ ...current, brief: true, count: current.count + 1 }, key);
+      };
+    });
+    return granted;
+  };
+  const reserve = () => budget(host, day, { job: 'brief', reservation: 'current', limit: () => 20, active: () => true });
+  assert.ok((await reserve()).granted);
+  assert.equal(await earlier(), false);
+  await releaseUnsent(host, day, 'other', host.vaultId());
+  assert.equal(await earlier(), false);
+  assert.equal((await budget({ ...host }, day)).used, 1);
+  await releaseUnsent(host, day, 'current', host.vaultId());
+  assert.equal((await budget(host, day)).used, 0);
+  assert.ok(await earlier());
+  await releaseUnsent(host, day, 'current', host.vaultId());
+  assert.equal((await reserve()).granted, false);
+  assert.equal((await budget(host, day)).used, 1);
+});
+
+test('an existing current-day charge becomes visible to older windows without charging twice', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  await withStore(host, 'readwrite', store => {
+    store.put({ used: 4, knowledge: 0, brief: true }, ['budget', day]);
+    store.put({ count: 2, tokens: 90, reported: 1 }, 'usage/' + day);
+  });
+  for (const result of await Promise.all([budget(host, day), budget({ ...host }, day)])) assert.equal(result.used, 6);
+  let read!: IDBRequest;
+  await withStore(host, 'readonly', store => { read = store.get('usage/' + day); });
+  assert.deepEqual(read.result, { count: 6, tokens: 90, reported: 1, brief: true, ownerBrief: true, mirrored: 4 });
+  assert.equal((await budget(host, '2026-12-26')).used, 0);
+});
+
+test('a refund from an existing array-only window repairs its mirror even at zero', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  for (const other of [0, 3]) {
+    const key = ['budget', day];
+    await withStore(host, 'readwrite', store => {
+      store.put({ used: 1, knowledge: 0, brief: true, reservation: 'before-upgrade' }, key);
+    });
+    assert.equal((await budget(host, day)).used, 1);
+    await withStore(host, 'readwrite', store => {
+      store.put({ used: other, knowledge: 0, brief: false }, key);
+    });
+    assert.deepEqual(await budget({ ...host }, day), { used: other, knowledge: 0, brief: false, granted: false });
+    let read!: IDBRequest;
+    await withStore(host, 'readonly', store => { read = store.get('usage/' + day); });
+    assert.equal(read.result.count, other);
+    assert.equal(read.result.brief, undefined);
+  }
 });

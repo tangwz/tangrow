@@ -60,7 +60,7 @@ for (const [edit, after] of [
   const result = await runtime.apply(proposal.id, new Set([change.id]));
   assert.deepEqual(result.summary.done, [change.id]);
   assert.ok(state.text.includes(after));
-  assert.equal(runtime.toJSON().changeSets[0]?.source, 'bot');
+  assert.equal(runtime.activeRuns().changeSets[0]?.source, 'bot');
   runtime.load(runtime.toJSON());
   state.text += 'Unrelated';
   await runtime.undo(result.changeSetId);
@@ -163,7 +163,7 @@ test('reloading a forged edit cannot turn the original into freeform text on und
   const { runtime, state } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
-  const saved = runtime.toJSON();
+  const saved = runtime.activeRuns();
   const change = saved.changeSets[0]!.record.changes[0]!;
   assert.ok(change.kind === 'edit-task');
   change.original = '- [ ] Rewrite';
@@ -215,11 +215,151 @@ test('brief planToday resolves original rows, requires approval and only schedul
   assert.equal(state.text, before);
 });
 
+function legacyBotHistory(now: number) {
+  const appliedAt = new Date(now).toISOString();
+  const task = { id: 'line', kind: 'edit-task', target: path, line: 1, action: { kind: 'plan', date: plan.date },
+    before: '- [ ] Old', after: '- [ ] Old ⏳ ' + plan.date, confidence: 'high', sources: [], reason: '' };
+  const memory = { id: 'rule', kind: 'update-bot-memory', authority: 'old', target: 'Support/Bot memory.md',
+    edit: { type: 'rules', lines: ['- Keep this'] }, confidence: 'high', sources: [], reason: '' };
+  const proposal = { id: 'old', source: 'bot', taskId: 'bot-task-edit', taskVersion: 1,
+    changes: [task], createdAt: appliedAt, revisions: {}, dropped: [] };
+  const record = { version: 1, id: 'change', taskId: 'bot-task-edit', taskVersion: 1, state: 'applied', appliedAt,
+    changes: [task], items: { line: { status: 'done', seq: 0 } }, chain: { [path]: 'r:task' }, broken: [], sources: {} };
+  const entry = { device: 'test', source: 'bot', proposalId: proposal.id, record };
+  return {
+    proposals: [{ proposal, sources: [], usage: null }],
+    changeSets: [entry, { ...entry, record: { ...record, id: 'memory', taskId: 'bot-memory', changes: [memory],
+      items: { rule: { status: 'pending' } }, chain: { [memory.target]: null }, state: 'applying' } },
+      { ...entry, record: { ...record, id: 'finished', state: 'undone' } }]
+  };
+}
+
+test('legacy Bot records survive owner saves without entering review, recovery or the working undo list', async () => {
+  const { runtime, state } = fixture();
+  const { proposal } = await runtime.submitBot([request()]);
+  const current = runtime.activeRuns();
+  const old = legacyBotHistory(state.clock);
+  const mixed = { ...current, proposals: [...old.proposals, ...current.proposals], changeSets: old.changeSets };
+  runtime.load(structuredClone(mixed));
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(runtime.legacyCounts(), { pending: 1, changes: 3 });
+    assert.deepEqual(runtime.activeRuns(), current);
+    assert.equal(runtime.proposal('old'), undefined);
+    assert.deepEqual(await runtime.recover(), []);
+    assert.equal(state.text, original);
+    const disk = runtime.toJSON();
+    assert.deepEqual(disk.changeSets, old.changeSets);
+    assert.deepEqual(disk.proposals, [...current.proposals, ...old.proposals]);
+    runtime.load(JSON.parse(JSON.stringify(disk)));
+    disk.changeSets.length = 0;
+  }
+  const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  runtime.load(runtime.toJSON());
+  assert.equal(runtime.changeSets().length, 1);
+  assert.equal((await runtime.undo(result.changeSetId)).undone.length, 1);
+  assert.equal(state.text, original);
+  assert.deepEqual(runtime.toJSON().changeSets.slice(1), old.changeSets);
+  runtime.load(current);
+  assert.equal(runtime.legacyCounts(), undefined);
+  assert.deepEqual(runtime.toJSON(), current);
+});
+
+test('removal rolls back legacy history on failed saves and keeps live undo and unfinished recovery only', async () => {
+  const { runtime, state } = fixture();
+  const old = legacyBotHistory(state.clock);
+  const entry = old.changeSets[0]!;
+  const foreign = { ...entry, device: 'other' };
+  const undoing = { ...foreign, record: { ...entry.record, state: 'undoing', id: 'interrupted' } };
+  const incomplete = { id: 'line', target: path };
+  const memory = old.changeSets[1]!.record;
+  const extra = [
+    { ...entry, record: { ...entry.record, id: 'empty-item', state: 'applying', items: { line: {} } } },
+    { ...entry, record: { ...entry.record, id: 'no-edit', changes: [incomplete] } },
+    { ...entry, record: { ...entry.record, id: 'no-action', state: 'applying', changes: [{ ...incomplete, kind: 'edit-task' }] } },
+    { ...entry, record: { ...entry.record, id: 'mismatch', changes: [{ ...entry.record.changes[0], after: 'Wrong' }] } },
+    { ...entry, record: { ...entry.record, id: 'no-clock', state: 'undoing', appliedAt: 'invalid' } },
+    { ...entry, record: { ...memory, id: 'no-payload', changes: [{ ...memory.changes[0], edit: { type: 'rules', lines: [] } }] } },
+    { ...entry, record: { ...memory, id: 'wrong-kind', taskId: 'bot-task-edit' } },
+    { ...entry, device: undefined },
+    { ...entry, proposalId: '' },
+    { ...entry, record: { ...entry.record, id: undefined } },
+    { ...entry, record: { ...entry.record, id: 'missing-snapshot', chain: {} } },
+    { ...entry, record: { ...entry.record, id: 'paused', items: { line: { status: 'paused' } } } },
+    { ...entry, record: { ...entry.record, id: 'unknown', state: 'invalid' } },
+    { ...foreign, record: { ...entry.record, id: 'done', state: 'undone' } },
+    { ...foreign, record: { ...entry.record, id: 'expired', appliedAt: new Date(state.clock - 8 * 86400000).toISOString() } },
+    undoing
+  ];
+  const saved = { ...runtime.activeRuns(), ...old, changeSets: [...old.changeSets, ...extra] };
+  runtime.load(saved);
+  state.fail = true;
+  await assert.rejects(runtime.discardBotProposals(), /disk/);
+  assert.deepEqual(runtime.toJSON(), saved);
+  state.fail = false;
+  await runtime.discardBotProposals();
+  assert.deepEqual(runtime.toJSON().proposals, []);
+  assert.deepEqual(runtime.toJSON().changeSets, [...old.changeSets.slice(0, 2), undoing]);
+  const afterRemoval = runtime.toJSON();
+  state.clock += 8 * 86400000;
+  runtime.load(afterRemoval);
+  assert.deepEqual(runtime.toJSON().changeSets, [old.changeSets[1], undoing]);
+});
+
+test('removal preserves interrupted edits from every earlier task and memory action', async () => {
+  const { runtime, state } = fixture();
+  const history = legacyBotHistory(state.clock);
+  const task = history.changeSets[0]!;
+  const memory = history.changeSets[1]!;
+  const tasks = [
+    { action: { kind: 'complete' }, after: '- [x] Old' },
+    { action: { kind: 'later', tag: 'later' }, after: '- [ ] Old #later' },
+    { action: { kind: 'due', date: plan.date }, after: '- [ ] Old 📅 ' + plan.date }
+  ].map(change => ({ ...task, record: { ...task.record, id: change.action.kind, state: 'undoing',
+    changes: [{ ...task.record.changes[0], ...change }] } }));
+  const edits = [
+    { type: 'manual', heading: 'Your rules', row: { at: 0, before: '- Keep this', after: null } },
+    { type: 'rename', from: 'Project · Old', to: 'Project · New' },
+    { type: 'learn', heading: 'About you', rows: [{ at: 0, before: null, after: '- Use examples. (You said · 2026-12-27)' }],
+      proof: { path: 'Support/Bot log/2026-12-27.md', line: '- 12:10 User decision · About you: Use examples.' } }
+  ].map(edit => ({ ...memory, record: { ...memory.record, id: edit.type, changes: [{ ...memory.record.changes[0], edit }] } }));
+  const changeSets = [...history.changeSets.slice(0, 2), ...tasks, ...edits];
+  runtime.load({ ...runtime.activeRuns(), changeSets });
+  await runtime.discardBotProposals();
+  runtime.load(runtime.toJSON());
+  assert.deepEqual(runtime.toJSON().changeSets, changeSets);
+  assert.deepEqual(await runtime.recover(), []);
+});
+
+test('a single legacy undo survivor expires without another removal, while untouched archives stay intact', async () => {
+  const { runtime, state } = fixture();
+  const old = legacyBotHistory(state.clock);
+  const raw = { ...runtime.activeRuns(), changeSets: [old.changeSets[0]] };
+  runtime.load(raw);
+  state.fail = true;
+  await assert.rejects(runtime.discardBotProposals(), /disk/);
+  assert.deepEqual(runtime.toJSON(), raw);
+  state.fail = false;
+  await runtime.discardBotProposals();
+  const saved = JSON.parse(JSON.stringify(runtime.toJSON()));
+  assert.deepEqual(saved.changeSets, raw.changeSets);
+  state.clock += 7 * 86400000;
+  assert.deepEqual(runtime.toJSON().changeSets, raw.changeSets);
+  state.clock++;
+  assert.deepEqual(runtime.toJSON(), runtime.activeRuns());
+  const restarted = fixture();
+  restarted.state.clock = state.clock;
+  restarted.runtime.load(saved);
+  assert.equal(restarted.runtime.legacyCounts(), undefined);
+  assert.deepEqual(restarted.runtime.toJSON(), restarted.runtime.activeRuns());
+  restarted.runtime.load(raw);
+  assert.deepEqual(restarted.runtime.toJSON(), raw);
+});
+
 test('release re-save discards owner undo credentials without changing ordinary runs or vault text', async () => {
   const { runtime, host, state } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
-  const owner = runtime.toJSON();
+  const owner = runtime.activeRuns();
   const id = 'legacy';
   const record = { ...owner.changeSets[0]!.record, id, taskId: 'distill-cards',
     changes: [{ id, target: path, kind: 'add-task' as const, text: 'Legacy', reason: '', sources: [], confidence: 'high' as const }],
@@ -442,7 +582,7 @@ test('task apply and undo keep writing receipts until disk confirmation, recover
       await assert.rejects(runtime.undo(applied.changeSetId));
     } else await assert.rejects(apply());
     assert.notEqual(disk, state.text);
-    const receipt = () => runtime.toJSON().changeSets[0]!.record.items[id]!;
+    const receipt = () => runtime.activeRuns().changeSets[0]!.record.items[id]!;
     assert.equal(undo ? receipt().undo : receipt().status, 'writing');
     runtime.load(runtime.toJSON());
     const errors = t.mock.method(console, 'error', () => {});
@@ -542,7 +682,7 @@ test('busy editor retains undo and defers interrupted recovery until metadata is
   host.taskReady = () => 'busy';
   await assert.rejects(runtime.undo(result.changeSetId));
   assert.ok(runtime.undoable(runtime.changeSet(result.changeSetId)!));
-  const data = runtime.toJSON();
+  const data = runtime.activeRuns();
   data.changeSets[0]!.record.state = 'undoing';
   runtime.load(data);
   assert.deepEqual(await runtime.recover(), []);
@@ -558,7 +698,7 @@ for (const phase of ['applying', 'undoing'] as const) test('after seven days onl
   const { runtime, state, host } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
-  const data = runtime.toJSON();
+  const data = runtime.activeRuns();
   const record = data.changeSets[0]!.record;
   record.state = phase;
   const item = record.items[proposal.changes[0]!.id]!;
@@ -591,7 +731,7 @@ test('interrupted task waits for a quiet editor, coalesces metadata events and d
   const { runtime, state, host } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   const result = await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
-  const data = runtime.toJSON();
+  const data = runtime.activeRuns();
   data.changeSets[0]!.record.state = 'undoing';
   runtime.load(data);
   host.taskReady = () => 'busy';
@@ -627,7 +767,7 @@ test('the 201st group removes live Bot undo without evicting an unfinished recov
   const { runtime, state } = fixture();
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
-  const data = runtime.toJSON();
+  const data = runtime.activeRuns();
   const first = data.changeSets[0]!;
   data.changeSets = Array.from({ length: 200 }, (_, i) => ({ ...first, record: { ...first.record, id: 'edit-' + i,
     state: i === 199 ? 'applying' as const : 'applied' as const } }));
@@ -663,7 +803,7 @@ test('deferred task undo delivers its journal event after the engine queue, with
   const { proposal } = await runtime.submitBot([request()]);
   await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
   assert.deepEqual(sent, ['scheduled']);
-  const data = runtime.toJSON();
+  const data = runtime.activeRuns();
   data.changeSets[0]!.record.state = 'undoing';
   runtime.load(data);
   host.taskReady = () => 'busy';
