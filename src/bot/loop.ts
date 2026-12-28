@@ -97,6 +97,7 @@ export interface LoopRequest {
   onLongRules?(): void;
   onDecision?(clause: string): void;
   onAccess?(access: LookupAccess): void;
+  verifyThread?(): Promise<boolean>;
   authorized?(): boolean;
   onProgress?(step: StepRecord, history: DispatchHistory): void;
   onCalls?(step: number, calls: readonly ToolCall[]): void;
@@ -204,6 +205,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const dispatch = async () => {
         if (dispatched) throw new AccessChanged();
         await access.verify();
+        if (input.verifyThread && !await input.verifyThread()) throw new AccessChanged();
         if (dispatched || input.authorized?.() === false) throw new AccessChanged();
         access.verifyNow();
         dispatched = true;

@@ -1,3 +1,4 @@
+import { updateTabBadge, watchStatusBar } from './panel-status';
 import { panelStyles } from './panel-styles';
 import { focusCard } from './focus';
 import { journalNotice, memoryPage } from './memory';
@@ -20,26 +21,7 @@ import { botIcon } from './icon';
 
 type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'start';
 
-export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStatusBar']) {
-  let observer = observe(root);
-  const off = root.onWindowMigrated?.(() => {
-    observer?.disconnect();
-    observer = observe(root);
-  });
-  return () => {
-    off?.();
-    observer?.disconnect();
-  };
-}
-
-function updateTabBadge(badge: HTMLElement | undefined, count: number) {
-  const tab = badge?.parentElement;
-  if (!badge || !tab) return;
-  const text = count ? String(count) : '';
-  if (badge.textContent === text) return;
-  badge.textContent = text;
-  tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
-}
+export { watchStatusBar };
 
 export class BotPanel {
   private readonly root: HTMLElement;
@@ -76,6 +58,13 @@ export class BotPanel {
     this.page = bot.established ? 'main' : 'ordinary';
     this.chat = host.chat(view, {
       sessions: box => this.entryButton(box),
+      hasMain: () => bot.established,
+      reviewMain: () => bot.established ? {
+        title: this.t('Bot main conversation including unsent drafts and earlier versions'),
+        check: bot.questions.reviewClear(),
+        partial: this.t('Ordinary conversations were deleted. The main conversation was not cleared. Check it before trying again.'),
+        failure: this.t('The main conversation was not cleared. Check your access and reopen it before trying again.')
+      } : undefined,
       lookup: (box, open) => {
         if (!bot.established) return;
         button(box, this.t('Look up with Bot'), () => {

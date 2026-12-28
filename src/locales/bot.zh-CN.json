@@ -1,4 +1,8 @@
 {
+  "Draft changed in another pane. Review the latest text and sources before sending.": "另一窗格改了草稿。发送前请核对最新文字和来源。",
+  "Ordinary conversations were deleted. The main conversation was not cleared. Check it before trying again.": "普通会话已删除。糖果主线未清空，请核对后重试。",
+  "Bot main conversation including unsent drafts and earlier versions": "糖果主线（含未发送的草稿和旧版记录）",
+  "The main conversation was not cleared. Check your access and reopen it before trying again.": "糖果主线未清空。请检查授权，重新打开主线后再试。",
   "Automatic memory also checks explicit work decisions in your main thread. The log keeps lookup counts, not your questions. Reconfirm to use this scope.": "开启自动记忆后，糖果还会核对你在主线明确说出的工作决定。日志只记查找篇数和步数，不记录问题原文。旧版授权需要重新确认。",
   "Review memory from {date}": "核对 {date} 的记忆",
   "Review needed": "待核对",
@@ -227,6 +231,8 @@
   "Chats": "会话",
   "Results": "成果",
   "Main thread": "主线",
+  "Show earlier messages": "查看更早的消息",
+  "Could not load earlier messages. Reopen the thread to try again.": "未能读取更早的消息。请重新打开主线再试。",
   "Conversations": "对话",
   "Back": "上一步",
   "Close": "关闭",

@@ -5,7 +5,7 @@ import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
 import { load, lookupFolders, type Authorization } from './store';
-import { restoreDraft, Threads, type PersistedAccess, type Turn } from './threads';
+import { restoreDraft, Threads, type PersistedAccess, type Thread, type Turn } from './threads';
 import { SearchCache } from './tools';
 
 export interface Question {
@@ -28,9 +28,12 @@ export type Decision = { folders: string[]; remember: boolean; background?: bool
 export class Questions {
   private threads: Threads;
   private readonly cache = new SearchCache();
-  private readonly listeners = new Map<() => void, string>();
+  private readonly listeners = new Map<(cleared?: boolean) => void, string>();
+  private readonly composing = new Set<() => boolean>();
+  private clearing = false;
+  private mainGeneration = 0;
   private active?: { key: string; controller: AbortController };
-  private prepared?: { plan: Plan; snapshot: string; authorization: Authorization; content: string[] };
+  private prepared?: { plan: Plan; generation: number; snapshot: string; authorization: Authorization; content: string[] };
 
   constructor(private host: BotHost, private grants: () => Authorization | null,
     private update: (connection: Connection, folders: string[], change?: string, background?: boolean) => Authorization,
@@ -58,8 +61,16 @@ export class Questions {
     if (!this.grants() || !this.threads.owns(key, thread)) throw new AccessChanged();
     return thread;
   }
+  hasEarlier(thread: Thread) { return this.threads.hasEarlier(thread); }
+  async earlier(thread: Thread, matches?: (turn: Turn) => boolean) {
+    if (!this.grants() || !this.threads.owns('main', thread)) throw new AccessChanged();
+    return this.threads.earlier(thread, matches);
+  }
+
   draft(key: string, text: string, selected?: string[]) {
-    if (this.grants()) this.threads.draft(key, text, selected);
+    if (!this.grants()) return;
+    if (key === 'main') this.mainGeneration++;
+    this.threads.draft(key, text, selected);
   }
   searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
   prepareDelete(id: string, protect: () => Promise<void>) {
@@ -94,6 +105,24 @@ export class Questions {
     this.cancelChat(id);
     await this.threads.forget(id);
   }
+  reviewClear() {
+    const review = this.threads.reviewClear(() => this.busy !== 'main' && !!this.grants()
+      && ![...this.composing].some(active => active()));
+    return async (remove: boolean) => {
+      if (!this.grants() || this.clearing) return false;
+      if (!remove) return review(false).catch(() => false);
+      this.clearing = true;
+      try {
+        const deleted = await review(true);
+        if (deleted) {
+          this.mainGeneration++;
+          for (const [notify, key] of this.listeners) if (key === 'main') notify(true);
+          if (this.prepared?.plan.thread === 'main') this.prepared = undefined;
+        }
+        return deleted;
+      } finally { this.clearing = false; }
+    };
+  }
   flush() { return this.threads.flush(); }
   private changes = new Map<string, number>();
   invalidate(path?: string) {
@@ -102,9 +131,16 @@ export class Questions {
     if (path) this.changes.set(path, this.revision(path) + 1);
   }
   revision(path: string) { return this.changes.get(path) ?? 0; }
-  subscribe(fn: () => void, key: string) {
+  subscribe(fn: (cleared?: boolean) => void, key: string, composing?: () => boolean) {
+    if (key === 'main' && composing) this.composing.add(composing);
     this.listeners.set(fn, key);
-    return () => { this.listeners.delete(fn); };
+    return () => {
+      this.listeners.delete(fn);
+      if (composing) this.composing.delete(composing);
+      // The next visit takes a fresh page, including changes made in another
+      // window. Mounted composers, in-flight answers and dirty drafts stay put.
+      if (key === 'main' && this.busy !== key && ![...this.listeners.values()].includes(key)) this.threads.releaseMain();
+    };
   }
   private notify() { for (const fn of this.listeners.keys()) fn(); }
   stop() { this.active?.controller.abort(); }
@@ -150,6 +186,7 @@ export class Questions {
 
   async prepare(question: Question): Promise<Plan> {
     this.prepared = undefined;
+    const generation = this.mainGeneration;
     const grants = this.grants();
     const connection = this.connection(grants);
     if (this.active || !grants || !connection || !question.goal.trim() || !this.current(grants)) throw new AccessChanged();
@@ -167,8 +204,9 @@ export class Questions {
       plan.history = { memory: grants.memory, log: grants.log, supportFolder: index.exclusions.supportFolder };
     }
     const content = selected.length ? await this.selection(plan, grants) : [];
+    if (plan.thread === 'main' && (this.clearing || generation !== this.mainGeneration)) throw new AccessChanged();
     plan.suspicious = selected.filter((path, i) => looksLikeInstructions(path + '\n' + content[i]));
-    this.prepared = { plan, snapshot: JSON.stringify(plan), authorization: grants, content };
+    this.prepared = { plan, generation, snapshot: JSON.stringify(plan), authorization: grants, content };
     return plan;
   }
 
@@ -207,7 +245,10 @@ export class Questions {
       const content = await this.selection(plan, grants);
       if (JSON.stringify(content) !== JSON.stringify(prepared.content)) throw new AccessChanged();
     }
-    if (this.active || !present() || !this.current(grants) || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
+    if (plan.thread === 'main' && (this.clearing || prepared.generation !== this.mainGeneration
+      || [...this.composing].some(active => active()))) throw new AccessChanged();
+    if (this.active || !present() || !this.threads.owns(plan.thread, thread) || !this.current(grants)
+      || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
     if (decision === 'history') {
       if (!plan.history || plan.kind !== 'folders' || plan.thread !== 'main' || lookupFolders(grants).length) throw new AccessChanged();
@@ -234,11 +275,13 @@ export class Questions {
     this.threads.save(plan.thread);
     this.notify();
     await this.threads.flush();
+    if (plan.thread === 'main' && this.threads.mainConflict) active.controller.abort();
     const outcome = await runLoop({
       onLongRules,
       onDecision: grants.autoMemory && plan.thread === 'main' && !plan.selected.length && decision !== 'history' ? onDecision : undefined,
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
+      verifyThread: plan.thread === 'main' ? () => this.threads.sameMain(thread) : undefined,
       authorized: () => present() && this.current(grants) && this.host.index().ready,
       request: (req, dispatch) => {
         if (!this.current(grants)) throw new AccessChanged();

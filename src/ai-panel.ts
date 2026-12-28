@@ -83,7 +83,16 @@ export function activityTime(at: number, now: number, t: (source: string, values
   return then.toLocaleDateString(language, then.getFullYear() === today.getFullYear() ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
+interface ClearMain {
+  title: string;
+  failure: string;
+  partial: string;
+  check(remove: boolean): Promise<boolean>;
+}
+
 export interface ConversationActions {
+  hasMain?(): boolean;
+  reviewMain?(): ClearMain | undefined;
   sessions(parent: HTMLElement): void;
   warning(): string;
   lookup?(parent: HTMLElement, open: () => {
@@ -118,7 +127,7 @@ export class AiPanel {
   private list: { open: boolean; query: string; note: string | null } = { open: false, query: '', note: null };
   private renaming = false;
   private renameInput?: HTMLInputElement;
-  private confirmingClear?: { titles: Map<string, string>; unreadable: ReadonlySet<string>; changed: boolean; busy: boolean };
+  private confirmingClear?: { main?: ClearMain; titles: Map<string, string>; unreadable: ReadonlySet<string>; changed: boolean; busy: boolean };
   private unsubscribe?: () => void;
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
   private readonly openEvidence = new Map<string, Set<string>>();
@@ -303,6 +312,9 @@ export class AiPanel {
     menu.addItem((item) => item.setTitle(this.t('Run records')).setIcon('history').onClick(() => { void this.host.openEngineReview(); }));
     if (session.stored) menu.addItem((item) => item.setTitle(this.t('Delete this conversation')).setIcon('trash-2').onClick(() => { void this.deleteSession(session); }));
     if ((this.sessions.list().length || this.sessions.unreadable.size) && !this.confirmingClear?.busy) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
+    ownerBot: if (this.extras?.hasMain?.() && !this.sessions.list().length && !this.sessions.unreadable.size && !this.confirmingClear?.busy) {
+      menu.addItem(item => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
+    }
     menu.showAtMouseEvent(event);
   }
 
@@ -492,6 +504,10 @@ export class AiPanel {
     const titles = new Map(orderSessions(this.sessions.list(), null).map(session => [session.id, this.sessionTitle(session)]));
     const { unreadable } = this.sessions;
     this.confirmingClear = titles.size || unreadable.size ? { titles, unreadable, changed, busy: false } : undefined;
+    ownerBot: {
+      const main = this.extras?.reviewMain?.();
+      if (main) this.confirmingClear = { main, titles, unreadable, changed, busy: false };
+    }
     this.renderFeed();
     if (this.feed) this.feed.scrollTop = 0;
   }
@@ -504,8 +520,12 @@ export class AiPanel {
     const box = feed.createDiv({ cls: 'tangrow-ai-confirm', attr: { role: 'alertdialog', 'aria-label': this.t('Clear all conversations') } });
     if (confirmation.changed) box.createEl('p', { text: this.t('The conversation list changed. Review the updated list before deleting.') });
     box.createEl('p', { text: this.t('Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.', { count }) });
+    ownerBot: if (confirmation.main && box.lastElementChild) {
+      box.lastElementChild.textContent = this.t('Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.', { count: count + 1 });
+    }
     if (hidden) box.createEl('p', { text: this.t('This includes saved conversations that this version cannot read and does not list: {count}.', { count: hidden }) });
     const list = box.createEl('ul', { cls: 'tangrow-ai-clear-list' });
+    ownerBot: if (confirmation.main) list.createEl('li', { text: confirmation.main.title });
     for (const title of confirmation.titles.values()) list.createEl('li', { text: title });
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
     this.ui.button(actions, 'Delete all', async () => {
@@ -515,8 +535,22 @@ export class AiPanel {
       const removed = new Set([...confirmation.titles.keys(), ...confirmation.unreadable]);
       // Conversations not yet stored stay, with their unsent text.
       try {
+        ownerBot: if (confirmation.main) {
+          const valid = await confirmation.main.check(false);
+          if (this.confirmingClear !== confirmation) return;
+          if (!valid) {
+            new Notice(confirmation.main.failure);
+            this.confirmClear(true);
+            return;
+          }
+        }
         if (await this.sessions.clear(removed) === 'changed') {
           if (this.confirmingClear === confirmation) this.confirmClear(true);
+          return;
+        }
+        // The stores are independent. Only report success once both commit.
+        ownerBot: if (confirmation.main && (this.confirmingClear !== confirmation || !await confirmation.main.check(true))) {
+          new Notice(removed.size ? confirmation.main.partial : confirmation.main.failure);
           return;
         }
       } finally {
