@@ -684,6 +684,75 @@ test('a day review keeps a draft but cannot follow its short date to a different
   }
 });
 
+test('a stale day confirmation cannot apply a short date after a second year appears', async () => {
+  for (const notify of [true, false]) {
+    const { files, inputs, type, get, editing, runtime, bot } = await memoryEditor('2026-12-20');
+    const text = '- New fact (You said · 12-20)';
+    const plan = (await bot.memory.page('2026-12-20'))!.preview(text, { title: 'About you', line: 3 })!;
+    type(inputs()[0]!, text);
+    get('Preview edit')!.click();
+    const confirm = get('Confirm edit')!;
+    files.set(log('2025-12-20'), 'Another year');
+    if (notify) editing.checkAccess();
+    confirm.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(files.get(path), initial);
+    assert.ok(!get('Confirm edit'));
+    assert.equal(inputs()[0]?.value, text);
+    await assert.rejects(plan.confirm());
+    assert.deepEqual(runtime.changeSets(), []);
+  }
+});
+
+for (const action of ['edit', 'delete', 'retry']) {
+  test('day ' + action + ' verifies the original short date before writing and keeps full dates independent', async () => {
+    const date = '2026-12-20';
+    for (const change of ['before preview', 'ambiguous', 'gone', 'replaced', 'null', 'excluded', 'during read', 'full date']) {
+      const f = await memoryEditor(date);
+      const { files, bot, host, engine, runtime } = f;
+      const source = log(date);
+      const full = change === 'full date';
+      const original = full ? initial.replace('12-20', date) : initial;
+      files.set(path, original);
+      const page = (await bot.memory.page(date))!;
+      const row = { title: 'About you', line: 3 };
+      const other = () => files.set(log('2025-12-20'), 'Other year');
+      if (change === 'before preview' && action !== 'retry') other();
+      const plan = page.preview(action === 'delete' ? null : '- Updated (You said · 2026-12-20)', row);
+      if (change === 'before preview' && action !== 'retry') {
+        assert.ok(!plan);
+        continue;
+      }
+      let retry: (() => Promise<boolean>) | undefined;
+      if (action === 'retry') {
+        const replace = engine.replace;
+        engine.replace = async () => { throw Error('temporary'); };
+        await assert.rejects(plan!.confirm());
+        engine.replace = replace;
+        const failed = (await bot.memory.page(date))!;
+        const id = failed.failures()[0]!.id;
+        retry = () => failed.retry(id);
+      }
+      if (['before preview', 'ambiguous', 'replaced', 'full date'].includes(change)) other();
+      if (change === 'gone' || change === 'replaced') files.delete(source);
+      const read = host.read;
+      host.read = async file => {
+        if (file === source) {
+          if (change === 'during read') other();
+          if (change === 'null') return null;
+          if (change === 'excluded') return { fields: { tangrow_ai: false }, body: 'Excluded' };
+        }
+        return read(file);
+      };
+      if (retry) assert.equal(await retry(), full, change);
+      else if (full) assert.ok(await plan!.confirm());
+      else await assert.rejects(plan!.confirm());
+      assert.equal(files.get(path) === original, !full, change);
+      assert.equal(runtime.changeSets().length, full || retry ? 1 : 0, change);
+    }
+  });
+}
+
 test('memory drafts survive exclusion without retaining visible content or stale approvals', async () => {
   const { scope, inputs, view, files, editing, get, type, state } = await memoryEditor();
   const [preference, row] = inputs();
@@ -3221,6 +3290,52 @@ for (const mode of ['same file', 'replacement', 'edited', 'day review']) {
     assert.deepEqual(runtime.changeSets().map(item => item.record.id), [id]);
     get('Undo edit')!.click();
     await waitForView(() => files.get(path) === initial);
+  });
+}
+
+for (const scenario of ['unchanged', 'index gap', 'other edit', 'new draft', 'replacement', 'new grant', 'same text']) {
+  test('a retry in shared review settles only the original failed memory draft: ' + scenario, async () => {
+    const { scope, engine, inputs, type, get, editing, files, runtime, bot, view } = await memoryEditor();
+    const replace = engine.replace;
+    engine.replace = async () => { throw Error('temporary'); };
+    type(inputs()[1]!, '- Corrected');
+    get('Preview edit')!.click();
+    get('Confirm edit')!.click();
+    await waitForView(() => !!get('Retry memory change'));
+    const entry = runtime.changeSets()[0]!;
+    engine.replace = replace;
+    if (scenario === 'other edit') type(inputs()[2]!, '- Keep this separately');
+    if (scenario === 'new draft') type(inputs()[1]!, '- Newer version');
+    if (scenario === 'same text') files.set(path, initial.replace('Existing  ', 'Corrected'));
+    else assert.equal((await runtime.reviewMemoryRetry!(entry)!()).done.length, 1);
+    if (scenario === 'index gap') {
+      scope.cached = false;
+      editing.checkAccess();
+      scope.cached = true;
+    }
+    if (scenario === 'replacement') scope.file = {};
+    if (scenario === 'new grant') {
+      assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: false }));
+      assert.ok(await bot.confirm(await bot.review(choice), choice));
+      assert.equal(editing.checkAccess(), false);
+      assert.equal(inputs().length, 0);
+    } else editing.checkAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    if (scenario === 'other edit') {
+      assert.equal(inputs()[2]?.value, '- Keep this separately');
+      assert.equal(editing(), true);
+      inputs()[2]!.parent!.querySelectorAll('button').find(b => b.text === 'Discard edit')!.click();
+    } else if (scenario === 'new draft') {
+      assert.ok(inputs().some(i => i.value === '- Newer version') || view.text.includes('- Newer version'));
+    }
+    if (['unchanged', 'index gap', 'other edit'].includes(scenario)) {
+      assert.equal(editing(), false);
+      await waitForView(() => !!get('Undo edit'));
+      assert.ok(!get('Retry memory change'));
+      assert.doesNotMatch(view.text, /original line changed/);
+    } else assert.equal(editing(), true);
+    assert.equal(files.get(path), initial.replace('Existing  ', 'Corrected'));
+    assert.equal(runtime.changeSets().length, 1);
   });
 }
 

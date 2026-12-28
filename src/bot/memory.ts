@@ -95,11 +95,32 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     const receipts = history.map(item => item.id);
     const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
     const failures = (service.failures?.(path, grant, current) ?? []).filter(({ edit }) =>
-      !day || edit?.original && recordedOn(edit.section, edit.original));
+      !day || edit?.original && recordedOn(edit.section, edit.original)).map(item => ({
+        ...item, saved: () => authorized() && service.receipts(grant).some(receipt => receipt.id === item.id && !!receipt.edit)
+      }));
+    function editAccess(edit?: MemoryReceipt['edit']) {
+      const source = edit?.original && sourceDate(edit.section, edit.original);
+      function valid() {
+        if (!authorized()) return false;
+        if (!day) return true;
+        if (!canOpen()) return false;
+        if (source === day) return true;
+        const log = dayLogVersion(day);
+        return source === short && !!shortLog && !!log?.unique && log.path === shortLog;
+      }
+      async function verify() {
+        if (!valid()) return false;
+        if (!day || source === day) return true;
+        return await resolveLog(day.slice(5), day).catch(() => null) === shortLog && valid();
+      }
+      return { valid, verify };
+    }
     async function retry(id: string) {
-      if (!service.retry || !failures.some(item => item.id === id) || !authorized()
-        || await service.read(path, grant) !== current || !authorized()) return false;
-      return service.retry(id, path, grant, current, authorized);
+      const failed = failures.find(item => item.id === id);
+      if (!service.retry || !failed) return false;
+      const check = editAccess(failed.edit);
+      if (!check.valid() || await service.read(path, grant) !== current || !await check.verify()) return false;
+      return service.retry(id, path, grant, current, check.valid);
     }
     function plan(content: string, text: string | null, row?: { title: string; line: number }) {
       if (!authorized() || text && isSetting(text)) return;
@@ -123,11 +144,14 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (!proposed) return;
       const { edit } = proposed;
       const { section, original, replacement } = edit;
+      const check = editAccess(edit);
+      if (!check.valid()) return;
       let consumed = false;
-      return { path, section, original, replacement, confirm: async () => {
-        if (consumed || !authorized()) throw new Error('Access changed');
+      return { path, section, original, replacement, valid: check.valid, confirm: async () => {
+        if (consumed) throw new Error('Access changed');
         consumed = true;
-        return service.submit(path, grant, edit, current, authorized);
+        if (day ? !await check.verify() : !check.valid()) throw new Error('Access changed');
+        return service.submit(path, grant, edit, current, check.valid);
       } };
     }
     // Validate the whole list against successive exact snapshots before the
@@ -217,7 +241,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!index || !path) return;
     const note = host.note(path);
     if (note && !exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined })) {
-      return [path, note.revision, index.paths.get(day.slice(5)) === path];
+      return { path, revision: note.revision, unique: index.paths.get(day.slice(5)) === path };
     }
   }
   // Only a failed read of a unique candidate is retryable. An ambiguous or excluded date stays unresolved.

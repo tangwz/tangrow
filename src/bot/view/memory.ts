@@ -4,6 +4,7 @@ import type { ViewHost } from '../host';
 import { sourceDate, type MemoryPage, type MemoryReceipt } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
 import { button, check, note } from './controls';
+import { memoryReceipt } from './memory-receipt';
 import type { Translate } from './labels';
 
 export { journalNotice } from './journal-notice';
@@ -18,7 +19,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   const warn = () => { if (checkAccess()) status.textContent = t('Check access and the current note. Nothing else was changed.'); };
   async function openLog(day?: string, page?: MemoryPage) {
     if (!body.isConnected || page && !current(page)) return;
-    const sameSource = () => !page || !dayFilter || scope?.inspect()?.revision === loadedRevision;
+    const sameSource = () => !page || !dayFilter || day === dayFilter || scope?.inspect()?.revision === loadedRevision;
     try {
       const path = sameSource() && await bot.memory.logPath(day, page && dayFilter);
       if (!body.isConnected || page && !current(page)) return;
@@ -45,8 +46,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
   let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
-  let failedDraft: { id: string; key?: string; value: string; file: typeof loadedFile } | undefined;
-  let loadedRevision: string | undefined;
+  let failedDraft: { id: string; key?: string; value: string; file: typeof loadedFile; saved(): boolean } | undefined;
+  const retryCards = new Map<string, HTMLElement>();
+  let loadedRevision: string | null | undefined;
   let retryDate = false;
   let reading = false;
   let generation = 0;
@@ -65,6 +67,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     approval = undefined;
     reading = false;
     content.empty();
+    retryCards.clear();
     status.empty();
     cleanOnly.length = 0;
     recent.clear();
@@ -80,7 +83,6 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (busy || ticket !== generation || !body.isConnected) return;
       edits.clear();
       pending = '';
-      failedDraft = undefined;
       partial = undefined;
       hide();
       changed();
@@ -102,6 +104,15 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function checkAccess() {
     const state = access();
     if (!state) return false;
+    const draft = failedDraft;
+    if (!busy && !reading && draft && state.file === draft.file && draft.saved()) {
+      retryCards.get(draft.id)?.remove();
+      retryCards.delete(draft.id);
+      failedDraft = undefined;
+      if ((draft.key ? edits.get(draft.key) : pending) === draft.value) complete(draft.id, draft.key);
+      syncActions();
+      loadedRevision = null;
+    }
     const revised = state.revision !== loadedRevision;
     const moved = !busy && approval?.project?.sameProject?.() === false;
     if (!busy && approval?.project && (revised || moved)) {
@@ -150,6 +161,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       loadedRevision = after.revision;
       approval = undefined;
       content.empty();
+      retryCards.clear();
       cleanOnly.length = 0;
       render(page, focus);
       changed();
@@ -167,17 +179,15 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function render(page: MemoryPage, focus?: string) {
     const history = page.history();
     const inline = history.filter(item => recent.has(item.id) && item.edit);
-    function receipt(parent: HTMLElement, { id, edit, time, laterRule }: MemoryReceipt, index?: number, failed = false) {
-      const date = time && new Date(time).toLocaleString(host.language?.());
-      const title = [edit?.section, date].filter(Boolean).join(' · ');
-      const card = parent.createDiv({ cls: 'tangrow-bot-memory-change', attr: { role: 'group', 'aria-label': title, tabindex: '-1' } });
-      card.createEl('strong', { text: title });
-      if (edit?.original) card.createEl('del', { text: '− ' + edit.original });
-      if (edit?.replacement) card.createEl('ins', { text: '+ ' + edit.replacement });
+    function receipt(parent: HTMLElement, item: MemoryReceipt, index?: number, failed = false) {
+      const action = memoryReceipt(parent, item, host.language?.(), t, index, failed);
+      if (!action) return;
+      const { id } = item;
+      const { card, label } = action;
       if (failed) {
-        note(card, t('This memory change was not saved. Check the original line before retrying.'));
-        button(card, t('Retry memory change'), async () => {
-          if (busy || !current(page)) return;
+        retryCards.set(id, card);
+        button(card, label, async () => {
+          if (busy || !current(page) || retryCards.get(id) !== card) return;
           const draft = failedDraft?.id === id && failedDraft.file === loadedFile ? failedDraft : undefined;
           const same = draft && (draft.key ? !pending && edits.size === 1 && edits.get(draft.key) === draft.value
             : !edits.size && pending === draft.value);
@@ -198,12 +208,6 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         });
         return;
       }
-      if (laterRule) {
-        note(card, t('Undo newer rules first to keep the original line numbers.'));
-        return;
-      }
-      const label = index === undefined ? edit?.replacement ? t('Undo edit') : t('Put back')
-        : index === 0 ? t('Undo latest memory change') : t('Undo earlier memory change · {number}', { number: index + 1 });
       cleanOnly.push(button(card, label, async () => {
         if (busy || dirty() || !current(page)) return;
         lock(true);
@@ -312,6 +316,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: [plan.original && '− ' + plan.original,
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
       confirmAction(card, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
+        if (!plan.valid()) { cancel(); warn(); return; }
         const id = await plan.confirm().catch(() => undefined);
         if (!id) {
           if (!current(page)) return;
@@ -322,7 +327,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
             const failed = mounted.failures().find(({ id, edit }) => edit?.section === plan.section
               && edit.original === plan.original && edit.replacement === plan.replacement
               && (!row || edit.line === row.line) && !page.failures().some(item => item.id === id));
-            if (failed && page.authorized()) failedDraft = { id: failed.id, key: row?.key, value: row ? text : pending, file: loadedFile };
+            if (failed && page.authorized()) failedDraft = { id: failed.id, key: row?.key, value: row ? text : pending,
+              file: loadedFile, saved: failed.saved };
           }
           return;
         }
