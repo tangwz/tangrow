@@ -2,7 +2,7 @@ import type { ConflictReader, PlanConflict, TaskCard } from '../../engine/task-r
 import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
-import { identicalResults, taskDiff, taskPosition } from './task-diff';
+import { identicalResults, taskDiff, taskPosition, taskSummary } from './task-diff';
 export { taskActions } from './task-picker';
 
 export class TaskCardState {
@@ -87,7 +87,7 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
   }
   async function load(current: TaskCard, reader?: ConflictReader, requireAll = false) {
     const turn = ++generation;
-    const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
+    const requested = new Set(current.state === 'applied' && !current.followUp ? current.edits.filter(planConflict).map(e => e.change.id) : []);
     card.empty();
     if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry);
     note(card, t('Checking the task line…')).setAttribute('role', 'status');
@@ -117,6 +117,28 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   const { id, edits, undoable, reviewing, project } = entry;
   const pending = entry.state === 'pending';
   let selected = new Set(entry.selected ?? (project ? [project.changeId] : []));
+  const result = entry.followUp && edits.length === 1 && edits[0];
+  if (result && (result.paused || result.skipped)) {
+    note(card, t('Skipped. Check the current task in its note.')).setAttribute('role', 'alert');
+    return;
+  }
+  if (result && (entry.state === 'applied' || entry.state === 'undone')) {
+    const row = card.createDiv({ cls: 'tangrow-bot-actions' });
+    const { change } = result;
+    const text = entry.state === 'undone' ? taskPosition(change) + ' · ' + t('Restored the original task line.')
+      : change.edit.kind === 'status' ? taskPosition(change) + ' · ' + t('Task completed') : taskSummary(change, t);
+    note(row, text).setAttribute('role', 'status');
+    if (undoable) {
+      const undo = button(row, t('Undo'), async () => {
+        if (undo.disabled || card.isConnected === false) return;
+        undo.disabled = true;
+        try { await tasks.undo(id); }
+        catch { note(row, t('Skipped. Check the current task in its note.')).setAttribute('role', 'alert'); }
+        finally { undo.disabled = false; }
+      });
+    }
+    return;
+  }
   if (project) {
     card.createEl('strong', { text: t(pending ? 'Review project completion' : entry.state === 'expired' ? 'Expired'
       : entry.state === 'undone' ? 'Undo result' : 'Project status result') });

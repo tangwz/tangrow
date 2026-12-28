@@ -939,6 +939,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
           };
         },
+        canReadTask,
+        fileAt: path => this.engineHost.taskFile?.(path) ?? null,
         note: path => botIndexReady() ? inspectNote(path)?.note ?? null : null,
         currentFields: async path => {
           const text = await this.engineHost.read(path);
@@ -988,7 +990,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       ownerBot: {
         if (info?.file) this.memoryEdited?.(info.file.path);
         this.bot?.questions.invalidate(info?.file?.path);
-        if (info?.file && this.engine.taskScope?.changed(info.file.path)) this.notify();
+        if (info?.file && this.bot?.established && this.taskLabels.has(info.file.path)
+          && !botHost?.canReadTask?.(info.file.path)) {
+          this.bot.followUps.invalidate();
+          this.notify();
+        } else if (info?.file && this.engine.taskScope?.changed(info.file.path)) this.notify();
       }
       this.lastEditorChange = Date.now(); this.recordEditingActivity(info);
     }));

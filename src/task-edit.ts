@@ -70,6 +70,23 @@ export function normalizeTag(value: string): string {
   return name;
 }
 
+/** Only an explicit date or checking an open, unambiguous task can skip review.
+ * Tags (including Later), links, recurring tasks and ambiguous date syntax stay in review. */
+export function quickTaskEdit(original: string, edit: TaskEdit) {
+  const match = TASK_LINE.exec(original);
+  if (!match || ![' ', '/'].includes(match[2]!) || !match[4]?.trim() || /[\r\n🔁✅❌<>\\`\[\]{}]|%%|::/u.test(match[4])) return false;
+  const fields = tokens(match[4]);
+  for (const marker of ['⏳', '📅']) {
+    const count = fields.filter(token => token.marker === marker).length;
+    if (count > 1 || match[4].split(marker).length !== count + 1) return false;
+    const field = fields.find(token => token.marker === marker);
+    if (field && (field.start && !/\s/u.test(match[4][field.start - 1]!)
+      || field.end < match[4].length && !/\s/u.test(match[4][field.end]!))) return false;
+  }
+  return edit.kind === 'status' ? edit.done === true
+    : edit.kind === 'date' && (edit.marker === '⏳' || edit.marker === '📅') && !!edit.date && !!parseTaskDate(edit.date);
+}
+
 /** Trailing whitespace (such as a two-space Markdown hard break) belongs to the line, not to any field, and is kept as written. */
 export function editTaskLabel(label: string, edit: Exclude<TaskEdit, { kind: 'status' }>): string {
   const body = label.replace(/\s+$/, '');

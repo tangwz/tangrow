@@ -228,6 +228,7 @@ export interface EngineHost {
   memoryReview?(changeId: string): { check(): boolean; created?(file: object): void } | undefined;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
+  taskFile?(path: string): { stat: { ctime: number } } | null;
   taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
   taskNow?(): number;
   laterTag?(): string;
@@ -240,7 +241,7 @@ export interface EngineHost {
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: (() => boolean) & { created?(file: object): void }): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
-  replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
+  replace(path: string, expected: string, next: string, taskGuard?: (() => boolean) & { diskOnly?: boolean }): Promise<boolean>;
   /**
    * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
    * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,

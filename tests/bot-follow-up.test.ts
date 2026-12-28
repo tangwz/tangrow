@@ -398,3 +398,66 @@ test('today and idle shortcuts only open a first-step preview or submit a single
   assert.equal(proposals.length, 2);
   bot.stop();
 });
+
+test('one live follow-up click binds the note object, revision, row, consent, date and local session', async () => {
+  for (const mode of ['apply', 'file', 'revision', 'task', 'day', 'pause', 'excluded', 'retry']) {
+    const { host, bot, f, state, tasks } = await fixture(1);
+    let file = {}, revision = 'shown';
+    host.fileAt = () => file;
+    host.note = () => ({ revision, exclusions: host.index().exclusions });
+    let attempts = 0;
+    let writes = 0;
+    const calls: unknown[] = [];
+    host.ui = { tasks: {
+      submit: () => assert.fail('no second proposal'),
+      async followUp(request: unknown, valid: () => boolean) {
+        attempts++;
+        calls.push(request);
+        await Promise.resolve();
+        if (!valid() || mode === 'retry') return 'unchanged';
+        writes++;
+        return 'applied';
+      }
+    } } as unknown as BotHost['ui'];
+    const row = f.highlights[0]!;
+    const action = f.action(row);
+    const other = f.action(row);
+    const edit = { kind: 'status', done: true } as const;
+    assert.ok(action.direct(edit));
+    const first = action.run(edit);
+    if (mode === 'file') file = {};
+    if (mode === 'revision') revision = 'new';
+    if (mode === 'task') tasks[0]!.text = 'Unrelated now';
+    if (mode === 'day') state.time.setDate(state.time.getDate() + 1);
+    if (mode === 'pause') bot.briefs.configure({ active: false });
+    if (mode === 'excluded') state.excluded = true;
+    await Promise.all([first, action.run(edit), other.run(edit)]);
+    assert.equal(attempts, 1);
+    assert.equal(writes, mode === 'apply' ? 1 : 0, mode);
+    assert.deepEqual(calls[0], { path: row.path, line: row.line, original: row.raw, label: row.raw.slice(6), status: ' ', edit });
+    if (mode === 'retry') {
+      assert.equal(f.needsPreview, 'unchanged');
+      await f.preview();
+      assert.equal(f.needsPreview, undefined);
+      assert.equal(attempts, 1);
+    }
+    bot.stop();
+  }
+});
+
+test('an unsaved exclusion removes follow-ups even while the unfiltered task view still has the row', async () => {
+  const { host, bot, f, tick, row } = await fixture(1);
+  const shown = row()!;
+  assert.ok(f.question && f.highlights.length && f.current(shown));
+  const index = host.index;
+  host.index = () => ({ ...index(), tasks: [] });
+  assert.equal(host.taskItems!().length, 1);
+  assert.equal(f.current(shown), false);
+  f.invalidate();
+  assert.equal(f.question, undefined);
+  await tick(0);
+  assert.equal(row(), undefined);
+  assert.deepEqual(f.highlights, []);
+  assert.equal(f.lookup(shown), undefined);
+  bot.stop();
+});

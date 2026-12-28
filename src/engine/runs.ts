@@ -38,6 +38,8 @@ export interface StoredProposal {
 }
 
 export interface StoredChangeSet {
+  /** A live, one-row follow-up action may only verify its outcome after interruption. */
+  followUp?: { created: number };
   logging?: string;
   source?: 'bot';
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
@@ -258,9 +260,16 @@ function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   ownerBot: if (record?.taskId === 'complete-project' && value.source !== 'bot') return null;
   if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
-  return record ? { device: value.device, proposalId: value.proposalId, record,
+  const result: StoredChangeSet | null = record ? { device: value.device, proposalId: value.proposalId, record,
     ...(value.source === 'bot' && typeof value.logging === 'string' ? { logging: value.logging } : {}),
     ...(value.source === 'bot' ? { source: value.source } : {}), ...(edited.length ? { edited } : {}) } : null;
+  ownerBot: if (result && value.followUp !== undefined) {
+    if (result.source !== 'bot' || !isRecord(value.followUp) || typeof value.followUp.created !== 'number'
+      || !Number.isFinite(value.followUp.created) || result.record.taskId !== 'edit-task' || result.record.changes.length !== 1) return null;
+    result.followUp = { created: value.followUp.created };
+    delete result.logging;
+  }
+  return result;
 }
 
 /** Reads stored runs; a record that cannot be read whole is dropped, never half-used for writes. */

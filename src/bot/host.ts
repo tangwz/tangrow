@@ -41,6 +41,7 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
+  followUp?(request: TaskEditRequest, live: () => boolean): Promise<import('../engine/follow-recovery').FollowResult>;
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
   /** Every task line in readable notes, finished ones included, to spot identical lines before submitting. */
   taskLines?(): Array<{ path: string; line: number; original: string }>;
@@ -137,6 +138,8 @@ export interface BotHost {
   currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
   indexRevision?(): string;
   index(): BotIndex;
+  canReadTask?(path: string): boolean;
+  fileAt?(path: string): object | null;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];
   read(path: string): Promise<{ fields: Record<string, unknown> | null; body: string; lineOffset?: number } | null>;

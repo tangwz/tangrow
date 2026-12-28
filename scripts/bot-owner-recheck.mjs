@@ -221,11 +221,11 @@ async function run(peer = false, reopen = false, release = false) {
     const result = await evaluate(`
       const panel = document.querySelector('.tangrow-bot-view');
       const label = ${JSON.stringify(label)};
-      const control = [...panel.querySelectorAll('button,input[type=checkbox]')].find(e =>
-        e.tagName === 'BUTTON' ? [e.innerText, e.getAttribute('aria-label')].some(text => text?.trim().startsWith(label))
+      const control = [...panel.querySelectorAll('button,summary,input[type=checkbox]')].find(e =>
+        e.tagName !== 'INPUT' ? [e.innerText, e.getAttribute('aria-label')].some(text => text?.trim().startsWith(label))
           : e.parentElement.innerText.trim().startsWith(label));
       if (!control || control.disabled) return panel.innerText;
-      if (control.tagName === 'BUTTON' || control.checked !== ${checked}) control.click();
+      if (control.tagName !== 'INPUT' || control.checked !== ${checked}) control.click();
       return true;`);
     assert.equal(result, true, label + ' ' + result);
     await wait(400);
@@ -355,12 +355,14 @@ async function run(peer = false, reopen = false, release = false) {
       return;
     }
     await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
-    const allow = name => ['week','logs'].includes(mode) ? ['brief','follow'].includes(name) : !isolated || name === mode || mode === 'prepare' && name === 'brief';
+    const allow = name => followUpChanges.includes(mode) ? name === 'follow' : ['week','logs'].includes(mode) ? ['brief','follow'].includes(name) : !isolated || name === mode || mode === 'prepare' && name === 'brief';
     const extraFolder = {project:'20-Project', link:'20-Project', fileTask:'10-Life(Meta)', fileNote:'40-Resources'}[mode];
     assert.equal(await evaluate('return p.bot.established'),reopen);
     if (!reopen) {
       await click('建立糖果');
       await click('帮我准备今天的工作');
+      await click('0 个文件夹，不读普通笔记正文。');
+      await click('逐项调整');
       if(mode==='week' && peer){
         const preview=await evaluate(`const details=[...document.querySelectorAll('.tangrow-bot-view details')].filter(d=>/^预览(记忆|日志事实)/.test(d.querySelector('summary').innerText));
           for(const d of details)d.querySelector('summary').click();
@@ -896,34 +898,38 @@ async function run(peer = false, reopen = false, release = false) {
       await evaluate(`day9 = new Date('2026-12-26T11:00:00Z');h.automatic.quiet = () => false;
         await p.bot.followUps.poll();`);
       const start=await markdown();
-      const preview=async()=>{
-        await evaluate(`document.querySelectorAll('.tangrow-bot-view details').forEach(d=>d.open=true)`);
-        await click({complete:'勾完成',plan:'2026-12-27 做',due:'截止改到 2026-12-27',snooze:'2026-12-27 再提醒'}[mode]);
-      };
-      await preview();
+      await evaluate(`document.querySelectorAll('.tangrow-bot-view details').forEach(d=>d.open=true)`);
       if(mode==='snooze'){
+        await click('2026-12-27 再提醒');
         assert.deepEqual(await markdown(),start);
         await click('撤销提醒');
         assert.deepEqual(await markdown(),start);
       }else{
-        await click('取消');
-        assert.deepEqual(await markdown(),start);
-        await preview();
-        await click(mode==='complete'?'确认勾完成':'允许这一次');
+        assert.match((await snapshot()).text,/Work\/Launch.md 第 6 行/);
+        const finishWrite=()=>evaluate('await p.engine.whenIdle(); await p.bot.memory.logs.flush()');
+        await click({complete:'勾完成',plan:'2026-12-27 做',due:'截止改到 2026-12-27'}[mode]);
+        await finishWrite();
+        assert.deepEqual(await evaluate(`return [p.engine.proposals().length,
+          p.engine.changeSets().filter(e => e.followUp && e.record.state === 'applied').length, sent.length]`),[0,1,0]);
         const path='Work/Launch.md';
         assert.equal(start[path], files[path]);
-        assertTaskChange(start[path], (await markdown())[path], mode);
+        const written=await markdown();
+        assertTaskChange(start[path], written[path], mode);
+        assert.deepEqual(written,{...start,[path]:written[path]},'A follow-up must not write a log or another note');
         await boundary();
         if(modifier==='conflict'){
           await evaluate(`await app.vault.process(app.vault.getAbstractFileByPath('${path}'),text=>text.replace('提交票据','USER_EDIT'))`);
-          const edited=(await markdown())[path];
-          assert.match(edited,/USER_EDIT/);
+          const edited={...written,[path]:written[path].replace('提交票据','USER_EDIT')};
+          assert.match(edited[path],/USER_EDIT/);
+          assert.deepEqual(await markdown(),edited);
           await click('撤销');
-          assert.equal((await markdown())[path],edited);
+          await finishWrite();
+          assert.deepEqual(await markdown(),edited);
           console.log('protected',mode);
         } else {
           await click('撤销');
-          assert.equal((await markdown())[path],start[path]);
+          await finishWrite();
+          assert.deepEqual(await markdown(),start);
         }
       }
     } else if (mode === 'reopen') {

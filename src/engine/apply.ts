@@ -180,10 +180,11 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
         if (linked === null || !host.allowTaskEdit?.(change.edit.path, linked)) throw new WriteConflict();
       }
       ownerBot: if (host.taskNow) {
-        const valid = () => allowed() && taskWindowOpen(record, host.taskNow!())
+        const valid = () => (!guard || guard()) && allowed() && taskWindowOpen(record, host.taskNow!())
           && (!host.taskReady || host.taskReady(change) === 'ready')
           && (change.edit.kind !== 'tag' || !change.edit.present || !host.laterTag || change.edit.tag === host.laterTag().replace(/^#/u, ''));
-        if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+        const check = guard ? Object.assign(valid, { diskOnly: true }) : valid;
+        if (!check() || !await host.replace(change.target, current, next, check)) throw new WriteConflict();
         return;
       }
       if (!allowed() || !await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
@@ -354,6 +355,8 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     // Otherwise keep the pre-write revision to distinguish an already applied row from a conflict.
     let expected = record.chain[change.target];
     if (change.kind === 'edit-task') {
+      // A live shortcut also binds the surrounding note as seen at click time.
+      ownerBot: if (typeof guard === 'function' && expected !== revision) { await pause('conflict'); continue; }
       const originalIntact = item.status !== 'writing' || (current !== null && patchedContent(host, current, change) !== null);
       expected = originalIntact ? revision : item.before;
     }
@@ -434,7 +437,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     ownerBot: if (change.kind === 'edit-task' && current !== null) {
       const expectedTask = patchedContent(host, current, change);
       if (expectedTask === null) throw new WriteConflict();
-      await confirmTask(host, change.target, expectedTask, false);
+      await confirmTask(host, change.target, expectedTask, !!guard);
     }
     const actual = await host.read(change.target);
     const after = revisionOf(host, actual);
@@ -490,11 +493,16 @@ export function canUndo(record: ChangeSetRecord, now: number): boolean {
 export interface UndoSummary { undone: string[]; skipped: string[] }
 
 /** Reverts what this change set wrote, newest first, only where nothing changed since (step 5). */
-export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number): Promise<UndoSummary> {
+export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, now: number, follow?: () => boolean): Promise<UndoSummary> {
   if (!canUndo(record, now)) throw new Error('This change set can no longer be undone.');
   ownerBot: if (record.taskId === 'edit-task' &&
     record.changes.some(c => c.kind === 'edit-task' && record.items[c.id]?.status === 'done' &&
       !['done', 'skipped'].includes(record.items[c.id]?.undo ?? '') && host.taskReady?.(c) === 'busy')) throw new WriteConflict();
+  ownerBot: if (follow) {
+    const change = record.changes[0]!;
+    const current = await host.readForWrite?.(change.target);
+    if (!follow() || current?.fromEditor) throw new WriteConflict();
+  }
   record.state = 'undoing';
   await host.saveRecord(record);
   // Reverse of the order writes actually finished (a retried item may finish after later ones); records from before
@@ -618,6 +626,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       }
     } else if (change.kind === 'edit-task') {
       const next = patchedContent(host, current, change, true);
+      ownerBot: if (follow && (!follow() || revisionOf(host, current) !== item.after)) { await skip(); continue; }
       if (next === null) {
         if (resuming && patchedContent(host, current, change) !== null) await finish();
         else await skip();
@@ -627,9 +636,10 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
         ownerBot: if (host.taskNow) {
           // The deadline admits a NEW undo in canUndo. An undo already begun
           // must remain finishable after a crash, even when its week has elapsed.
-          const valid = () => !!host.allowTaskEdit?.(change.target, current)
-            && (!host.taskReady || host.taskReady(change) === 'ready');
-          if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+          const valid = () => (!follow || follow() && taskWindowOpen(record, host.taskNow!()))
+            && !!host.allowTaskEdit?.(change.target, current) && (!host.taskReady || host.taskReady(change) === 'ready');
+          const check = follow ? Object.assign(valid, { diskOnly: true }) : valid;
+          if (!check() || !await host.replace(change.target, current, next, check)) throw new WriteConflict();
           return next;
         }
         if (!await host.replace(change.target, current, next, () => true)) throw new WriteConflict();
@@ -734,7 +744,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       ownerBot: if (change.kind === 'edit-task' && host.taskReady?.(change) === 'busy') throw new WriteConflict();
       await skip(); continue;
     }
-    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, false);
+    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, !!follow);
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));

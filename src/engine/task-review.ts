@@ -1,5 +1,6 @@
 import { parseTaskDisplay, TASK_TOKENS } from '../task-display';
 import { parseTaskDate, TASK_LINE } from '../task-tools';
+import { InterruptedFollowUp, type FollowResult } from './follow-recovery';
 import { taskWindowOpen, UNDO_WINDOW_MS } from './apply';
 import { taskLines } from './context-rules';
 import { initialSelection, reviewItems } from './review-model';
@@ -9,6 +10,7 @@ import { patchedContent, taskPatch } from './task-patch';
 import type { Change, ChangeSetRecord, EditTaskChange, EngineHost, PauseReason } from './types';
 
 export interface TaskCard {
+  followUp?: true;
   id: string;
   deadline?: number;
   appliedAt?: number;
@@ -211,6 +213,12 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
   return {
     visible: (changes: readonly Change[], proposal = false) => visible(changes, proposal),
     history: (record: ChangeSetRecord) => history(record), changed, revision: version,
+    async followUp(request: Parameters<EngineRuntime['applyFollowUp']>[0], live: () => boolean): Promise<FollowResult> {
+      try {
+        const { summary } = await engine.applyFollowUp(request, live);
+        return summary.done.length === 1 ? 'applied' : 'unchanged';
+      } catch (error) { return error instanceof InterruptedFollowUp ? error.result : 'unchanged'; }
+    },
     list(): TaskCard[] {
       const cards: TaskCard[] = [];
       const allowed = accessCheck();
@@ -229,7 +237,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
         const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
           paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
         const appliedAt = Date.parse(record.appliedAt);
-        cards.push({ id: record.id, deadline: record.state === 'undoing' ? undefined : appliedAt + UNDO_WINDOW_MS + 1,
+        cards.push({ id: record.id, followUp: entry.followUp && true, deadline: record.state === 'undoing' ? undefined : appliedAt + UNDO_WINDOW_MS + 1,
           appliedAt, state: record.state, edits, project, undoable: engine.undoable(entry),
           retryable: record.taskId === 'edit-task' && engine.retryable(entry) });
       }

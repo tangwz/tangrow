@@ -1,6 +1,6 @@
 import { dateInputValue, taskList, type TaskItem, type TaskListId } from '../task-lists';
 import { TASK_LINE } from '../task-tools';
-import type { TaskEdit } from '../task-edit';
+import { followAction } from './follow-action';
 import type { Briefs } from './briefs';
 import type { BotHost } from './host';
 import { ordinaryNotes, taskKey } from './setup';
@@ -57,8 +57,10 @@ function scan(host: BotHost, now: Date) {
   const links = new VaultLinks(index.notes);
   const rows: Row[] = [];
   const unreadable = new Set<string>();
+  // The task view may still have a row an open editor has just excluded.
+  const allowed = new Set(index.tasks.filter(task => !task.done).map(taskKey));
   for (const task of host.taskItems()) {
-    if (!notes.has(task.path)) continue;
+    if (!notes.has(task.path) || !allowed.has(taskKey(task))) continue;
     const raw = index.original({ ...task, text: task.label, done: false });
     if (task.pending || !raw) { unreadable.add(task.path); continue; }
     const match = TASK_LINE.exec(raw);
@@ -181,6 +183,7 @@ export class FollowUps extends EventTarget {
   private observedDay?: string;
   private version = 0;
   private session?: string;
+  private laterTag = '';
   private moves: [string, string][] = [];
 
   constructor(private host: BotHost, private briefs: Briefs, readonly splits: import('./split').Splits,
@@ -223,6 +226,7 @@ export class FollowUps extends EventTarget {
       this.driver?.stop();
       this.driver = undefined;
       this.session = token;
+      this.recheck = undefined;
       this.invalidate();
       this.records.clear();
       if (!this.choice) this.moves = [];
@@ -347,9 +351,7 @@ export class FollowUps extends EventTarget {
     await tasks.completeProject(project.target, this.session);
     return true;
   }
-  get highlights() {
-    return this.visible ? [...this.records.values()].filter(row => signal(row, this.today)) : [];
-  }
+  get highlights() { return this.visible ? [...this.records.values()].filter(row => signal(row, this.today)) : []; }
   find(item: Pick<TaskItem, 'path' | 'line' | 'label'>) {
     const row = this.visible && this.records.get(taskKey(item));
     return row && TASK_LINE.exec(row.raw)?.[4] === item.label ? row : undefined;
@@ -363,20 +365,35 @@ export class FollowUps extends EventTarget {
     const current = this.visible && this.records.get(taskKey(row));
     return current && current.id === row.id ? current : undefined;
   }
-  private laterTag = '';
   get later() { return this.laterTag; }
   current(row: Follow) {
     const clock = this.host.automatic;
     return !!clock && this.lookup(row)?.raw === row.raw
       && !!scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw && r.list === row.list);
   }
-  async review(row: Follow, edit: TaskEdit) {
-    const tasks = this.host.ui?.tasks;
-    if (!tasks || !this.current(row)) return false;
-    const { path, line, raw: original } = row;
-    const match = TASK_LINE.exec(original)!;
-    const request = { path, line, original, status: match[2]!, label: match[4]!, edit };
-    await tasks.submit(request);
-    return true;
+  private acting = new Set<string>();
+  private recheck?: { result: 'unchanged' | 'written' | 'unverified'; key: string };
+  get needsPreview() { return this.session ? this.recheck?.result : undefined; }
+  async preview() {
+    const key = this.recheck?.key;
+    this.recheck = undefined;
+    this.invalidate();
+    await this.poll();
+    const current = key && this.visible ? this.records.get(key) : undefined;
+    if (!current || current.ignored || !this.current(current)) return;
+    this.latest = current.id;
+    this.dispatchEvent(new Event('change'));
+  }
+  action(row: Follow) {
+    const permit = this.driver?.localCheck();
+    const session = this.session;
+    const version = this.version;
+    return followAction(this.host, this.host.ui?.tasks, row, this.acting,
+      () => !!permit?.valid() && version === this.version && !this.lookup(row)?.ignored && this.current(row),
+      result => {
+        if (!session || session !== this.session) return;
+        this.recheck = { result, key: taskKey(row) };
+        this.dispatchEvent(new Event('change'));
+      });
   }
 }

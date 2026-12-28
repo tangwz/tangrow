@@ -16,7 +16,8 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
     assert.equal(bundle.includes('projectNoteWithId'), target === 'ownerBuildOptions');
     // Inline editing is shared. Task dialogs and memory writes are owner-only.
     assert.ok(bundle.includes('aria-keyshortcuts'));
-    for (const marker of ['editTaskDialog', 'src/engine/task-review.ts', 'src/engine/memory-writes.ts']) {
+    for (const marker of ['editTaskDialog', 'src/engine/task-review.ts', 'src/engine/memory-writes.ts',
+      'applyFollowUp', 'src/engine/follow-recovery.ts', 'src/engine/task-request.ts']) {
       assert.equal(bundle.includes(marker), target === 'ownerBuildOptions', marker);
     }
     if (target === 'ownerBuildOptions') {

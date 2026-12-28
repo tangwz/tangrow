@@ -10,12 +10,15 @@ export function taskPosition(row: Pick<Patch, 'target' | 'line'>) {
   return row.target + ' · ' + (row.line + 1);
 }
 
-export function taskDiff(parent: HTMLElement, t: Translate, row: Patch, state: 'planned' | 'restored' | 'paused' = 'planned') {
-  const info = state === 'planned' ? taskDescription(row, t) : taskPosition(row);
-  const dates = row.edit.kind === 'date' && state === 'planned' ? parseTaskDisplay(row.replacement) : undefined;
+export function taskSummary(row: Patch, t: Translate) {
+  const dates = row.edit.kind === 'date' ? parseTaskDisplay(row.replacement) : undefined;
   const overdue = dates?.due && (!dates.scheduled || dates.scheduled <= dates.due)
     && dates.due.toISOString().slice(0, 10) < dayKey(Date.now());
-  note(parent, info + (overdue ? ' · ' + t('Still overdue') : ''));
+  return taskDescription(row, t) + (overdue ? ' · ' + t('Still overdue') : '');
+}
+
+export function taskDiff(parent: HTMLElement, t: Translate, row: Patch, state: 'planned' | 'restored' | 'paused' = 'planned') {
+  note(parent, state === 'planned' ? taskSummary(row, t) : taskPosition(row));
   const [before, after] = state === 'restored' ? [row.replacement, row.original] : [row.original, row.replacement];
   parent.createEl('pre', { cls: 'tangrow-engine-diff', text: '− ' + before + '\n+ ' + after });
 }

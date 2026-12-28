@@ -8,7 +8,7 @@ import { mainBrief, type BriefNavigation } from './brief';
 import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
-import { followCard, projectCard } from './follow-up';
+import { followQuestions } from './follow-up';
 import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards } from './tasks';
 import type { ViewHost } from '../host';
@@ -193,11 +193,8 @@ export class QuestionView {
     if (!this.followSlot || !this.follow || this.disposed) return;
     this.followSlot.empty();
     this.extra?.(this.followSlot);
-    const row = this.follow.question;
-    if (row) followCard(this.followSlot, this.follow, row, this.t, false,
+    followQuestions(this.followSlot, this.follow, this.t,
       this.delegate ? (target, goal) => this.delegate!(goal, undefined, target) : undefined);
-    const project = this.follow.projectQuestion;
-    if (project) projectCard(this.followSlot, this.follow, project, this.t);
     this.refreshSplits();
   }
 

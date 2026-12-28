@@ -62,6 +62,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   declare projectRenameWritten?: EngineHost['projectRenameWritten'];
   allowMemory?: EngineHost['allowMemory'];
   declare saveTaskEdit?: EngineHost['saveTaskEdit'];
+  declare taskFile?: EngineHost['taskFile'];
   declare taskReady?: EngineHost['taskReady'];
   declare laterTag?: EngineHost['laterTag'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
@@ -116,6 +117,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
         || this.factVersion(path) !== version) return;
       return version;
     };
+    ownerBot: this.taskFile = path => this.file(path);
     ownerBot: this.taskReady = change => {
       const file = this.file(change.target);
       if (!file || file.path !== change.target) return 'blocked';
@@ -202,7 +204,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     }
   }
 
-  async replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean> {
+  async replace(path: string, expected: string, next: string, taskGuard?: Parameters<EngineHost['replace']>[3]): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     const state = await this.unsaved(file);
@@ -211,6 +213,8 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       const editor = view.editor as Editor & { cm?: { composing?: boolean } };
       return !editor.cm?.composing && view.getViewData() === expected;
     }));
+    // A one-click task edit never grants permission to save an unrelated draft.
+    ownerBot: if (taskGuard?.diskOnly && (state.view || state.disk !== expected || !permitted())) return false;
     if (state.view) {
       // Unsaved edits: write through the editor so the buffer is never overwritten by stale disk text.
       if (!permitted() || state.content !== expected || state.view.getViewData() !== expected) return false;
@@ -220,7 +224,10 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     let matched = false;
     await this.app.vault.process(file, (content) => {
       // Re-checked inside the atomic update: an editor that started diverging since is left alone.
-      if (!permitted() || content !== expected || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      if (!permitted() || content !== expected || this.views(file).some((view) => view.getViewData() !== content)) {
+        ownerBot: if (taskGuard?.diskOnly) throw new WriteConflict();
+        return content;
+      }
       matched = true;
       return next;
     });

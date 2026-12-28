@@ -23,7 +23,9 @@ import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summariz
 import { reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, projectMove, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
-import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
+import type { TaskEdit } from '../task-edit';
+import { bindFollowFile, InterruptedFollowUp, interruptedResult, verifyFollowUp } from './follow-recovery';
+import { prepareTasks, type TaskRequest } from './task-request';
 import { validateChanges, type ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
@@ -126,7 +128,9 @@ export class EngineRuntime {
             const record = clone(entry.record);
             if ((record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c =>
               c.kind === 'edit-task' && this.deps.host.taskReady?.(c) === 'busy')) continue;
-            if (record.state === 'undoing') await undoChangeSet(record, this.deps.host, this.deps.now());
+            if (entry.followUp) {
+              if (this.taskScope && !this.taskScope.visible(record.changes) || !await verifyFollowUp(entry, this.deps.host)) continue;
+            } else if (record.state === 'undoing') await undoChangeSet(record, this.deps.host, this.deps.now());
             else {
               await applyChangeSet(record, this.deps.host, this.verifyOnly?.(id) ? 'verify' : undefined);
               await this.settle(entry.proposalId, record);
@@ -141,6 +145,34 @@ export class EngineRuntime {
         }).catch(error => console.error('Tangrow could not resume task edits', error));
       };
     }
+    ownerBot: this.applyFollowUp = (request, live) => {
+      const input = clone(request);
+      return this.gated(async () => {
+        const file = this.deps.host.taskFile?.(input.path);
+        if (!file || !Number.isFinite(file.stat.ctime)) throw new Error(ACCESS_REQUIRED);
+        const valid = () => this.deps.canUse() && file === this.deps.host.taskFile?.(input.path) && live();
+        const { proposal } = await prepareTasks(this.deps, [input], undefined, valid);
+        const change = proposal.changes[0];
+        if (!valid() || proposal.changes.length !== 1 || change?.kind !== 'edit-task') throw new Error(ACCESS_REQUIRED);
+        const record = prepareChangeSet(proposal, new Set([change.id]), { id: this.deps.id(),
+          now: new Date(this.deps.now()).toISOString(), locale: this.deps.locale() });
+        // Persist the local undo credential first. The click never authorizes a second journal write.
+        const entry: StoredChangeSet = { source: 'bot', device: this.deps.device(), proposalId: proposal.id,
+          followUp: { created: file.stat.ctime }, record: clone(record) };
+        bindFollowFile(entry, this.deps.host);
+        this.runs.changeSets.push(entry);
+        try { await this.deps.persist('bot'); }
+        catch (error) { this.runs.changeSets.splice(this.runs.changeSets.indexOf(entry), 1); throw error; }
+        try {
+          const summary = await applyChangeSet(record, this.deps.host, valid);
+          return { changeSetId: record.id, summary };
+        } catch (cause) {
+          const result = this.taskScope && !this.taskScope.visible(record.changes) ? 'unverified'
+            : await interruptedResult(entry, this.deps.host).catch(() => 'unverified' as const);
+          throw new InterruptedFollowUp(result, cause);
+        }
+      });
+    };
     ownerBot: this.beginTaskEdit = (id, changeId) => {
       const entry = this.runs.proposals.find(p => p.proposal.id === id);
       const change = entry?.proposal.changes.find(c => c.id === changeId);
@@ -225,6 +257,10 @@ export class EngineRuntime {
       }
     }
     this.runs = readEngineRuns(value, this.deps.now());
+    // Bind host objects before a reloaded undo button can outlive its note.
+    ownerBot: for (const entry of this.runs.changeSets) {
+      if (entry.followUp && this.ownDevice(entry)) bindFollowFile(entry, this.deps.host);
+    }
     // A release build has no owner task host. Never present or resume these records there.
     if (!this.deps.host.allowTaskEdit) {
       this.runs.proposals = this.runs.proposals.filter(entry => entry.proposal.source !== 'bot');
@@ -320,6 +356,7 @@ export class EngineRuntime {
     ownerBot: if (entry.source === 'bot') {
       const current = this.runs.changeSets.find(e => e.record.id === entry.record.id && e.source === 'bot');
       if (!current || !this.ownDevice(current)) return false;
+      if (current.followUp && (!bindFollowFile(current, this.deps.host)() || !taskWindowOpen(current.record, this.deps.now()))) return false;
       const now = this.deps.now();
       return canUndo(current.record, now) && (current.record.state === 'undoing' && !this.verifyOnly?.(current.record.id)
         || taskWindowOpen(current.record, now));
@@ -676,44 +713,17 @@ export class EngineRuntime {
   declare taskScope?: Pick<ReturnType<typeof import('./task-review').taskReview>, 'visible' | 'history' | 'changed' | 'revision'>;
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
+  /** Only a live follow-up button can authorize one row. No pending proposal can be replayed. */
+  declare applyFollowUp: (request: TaskRequest & { original: string }, live: () => boolean) => Promise<ApplyResult>;
+
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
-  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
+  submitBot(requests: readonly TaskRequest[], briefConsent?: string): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
       if (input.length > 50) return Promise.reject(new Error('Select up to 50 tasks.'));
       return this.gated(async () => {
-        const { host } = this.deps;
-        const targets = new Map<string, string>();
-        const rows = new Set<string>();
-        const raw = [];
-        const changed = 'This task changed in its note. Open the note to review it.';
-        for (const { path, line, status, label, edit, relaySchedule, original: shown } of input) {
-          if (!path.endsWith('.md') || /[\\\r\n]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(changed);
-          const current = await host.read(path);
-          const key = JSON.stringify([path, line]);
-          if (current === null || !host.allowTaskEdit?.(path, current) || rows.has(key)) throw new Error(changed);
-          rows.add(key);
-          const original = current.split('\n')[line]?.replace(/\r$/u, '');
-          const patch = taskPatch(line, original, { ...edit, precise: true });
-          if (!patch || !original || (shown !== undefined && original !== shown) || editTaskLine(original, { line: 0, status, label }, patch.edit).content !== patch.replacement)
-            throw new Error(changed);
-          targets.set(path, revisionOf(host, current)!);
-          if (patch.edit.kind === 'link') {
-            const linked = await host.read(patch.edit.path);
-            if (linked === null || !host.allowTaskEdit(patch.edit.path, linked)) throw new Error('This note no longer exists.');
-            targets.set(patch.edit.path, revisionOf(host, linked)!);
-          }
-          if (briefConsent !== undefined && !host.allowBriefPlan?.(briefConsent, patch.edit)) throw new Error(changed);
-          if (relaySchedule && !host.allowRelaySchedule?.(original)) throw new Error(changed);
-          raw.push({ ...patch, briefConsent, relaySchedule, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
-        }
-        const plan: ContextPlan = { taskId: 'edit-task', taskVersion: 1, sources: [], createFolders: [], allowedChanges: ['edit-task'],
-          targets: [...targets].map(([path, revision]) => ({ path, revision })) };
-        const result = validateChanges(raw, plan, host);
-        if (!result.changes.length || result.dropped.length) throw new Error(changed);
+        const stored = await prepareTasks(this.deps, input, briefConsent);
         this.requireAccess();
-        const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
-          createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: Object.fromEntries(targets) } };
         this.runs.proposals.push(stored);
         try { await this.deps.persist('bot'); }
         catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }
@@ -991,9 +1001,10 @@ export class EngineRuntime {
         if (newerRule(entry, this.runs.changeSets.slice().reverse())) throw new Error('Undo newer rules first.');
         change.grant = grant;
       }
-      ownerBot: if (entry.source === 'bot') entry.logging = this.deps.host.journal?.()?.token;
+      ownerBot: if (entry.source === 'bot' && !entry.followUp) entry.logging = this.deps.host.journal?.()?.token;
       // An apply that reached the vault before its result save failed still needs its decision recorded.
       if (this.runs.external?.submissions.some(({ proposalId }) => proposalId === entry.proposalId)) await this.settle(entry.proposalId, entry.record);
+      ownerBot: if (entry.followUp) return undoChangeSet(undo, this.deps.host, this.deps.now(), bindFollowFile(entry, this.deps.host));
       return undoChangeSet(undo, this.deps.host, this.deps.now());
     });
     return this.withReceipt(operation, changeSetId);
@@ -1004,7 +1015,7 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
-    ownerBot: if (entry.record.taskId === 'edit-task' && (!taskWindowOpen(entry.record, this.deps.now())
+    ownerBot: if (entry.record.taskId === 'edit-task' && (entry.followUp || !taskWindowOpen(entry.record, this.deps.now())
       || this.taskScope && !this.taskScope.visible(entry.record.changes)
       || entry.record.changes.some(c => c.kind === 'edit-task' && entry.record.items[c.id]?.pause === 'error'
         && c.briefConsent && !this.deps.host.allowBriefPlan?.(c.briefConsent, c.edit)))) return false;
@@ -1048,11 +1059,20 @@ export class EngineRuntime {
         if (!this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
-          ownerBot: if (entry.source === 'bot' && record.state === 'undoing' && this.verifyOnly?.(record.id)) continue;
+          ownerBot: if (!entry.followUp && entry.source === 'bot' && record.state === 'undoing' && this.verifyOnly?.(record.id)) continue;
           ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applying' || record.state === 'undoing')
             && (record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c => c.kind === 'edit-task'
               && this.deps.host.taskReady?.(c) === 'busy')) {
             this.deferTask?.(record.id);
+            continue;
+          }
+          ownerBot: if (entry.followUp && ['applying', 'undoing'].includes(record.state)) {
+            // Access may only become available after the workspace finishes opening.
+            if (this.taskScope && !this.taskScope.visible(record.changes) || !await verifyFollowUp(entry, this.deps.host)) {
+              this.deferTask?.(record.id);
+              continue;
+            }
+            resumed.push(record.id);
             continue;
           }
           if (record.state === 'applying') {

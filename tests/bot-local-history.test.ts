@@ -289,3 +289,23 @@ for (const exit of ['replaced', 'unloaded', 'moved', 'disk']) test('the startup 
   assert.deepEqual(await read(), initial);
   assert.deepEqual(await reload(open()), mixed);
 });
+
+test('an ordinary flush never releases an interrupted one-click task to a pre-shortcut owner build', async () => {
+  for (const stage of ['applying', 'undoing'] as const) {
+    const direct = entry('follow');
+    direct.followUp = { created: 123 };
+    direct.record.state = stage;
+    const { reload, state, write, open } = fixture({ ...emptyRuns(), changeSets: [manual] });
+    const owner = open();
+    const loaded = await reload(owner);
+    const data = { ...state.data, engine: { ...loaded, changeSets: [manual, direct] } };
+    await owner.save(data, 'bot', noWrite);
+    await owner.save(data, undefined, write);
+    assert.equal(state.data.isolatedHistory, undefined);
+    assert.deepEqual(state.data.engine.changeSets, [manual]);
+    const previous = open();
+    const back = await reload(previous);
+    assert.deepEqual(back.changeSets, [manual, direct]);
+    assert.ok(previous.held('follow'));
+  }
+});

@@ -25,7 +25,9 @@ const request = (edit: TaskEdit = plan) => ({ path, line: 1, status: '/', label,
 function fixture() {
   const state = { clock: Date.UTC(2026, 11, 26), text: original, allow: true, fail: false, race: false };
   let serial = 0;
+  const file = { stat: { ctime: 10 } };
   const host: EngineHost & ValidationHost = {
+    taskFile: () => file,
     allowTaskEdit: () => state.allow,
     read: async file => file === path ? state.text : 'Result',
     replace: async (_, before, next) => {
@@ -1428,4 +1430,298 @@ for (const failed of ['bot', 'ordinary']) test('editing another store cannot cle
   assert.equal(runtime.editUnsaved(failed, 'x'), true);
   await runtime.edit(failed, 'x', { text: 'After' });
   assert.equal(runtime.editUnsaved(failed, 'x'), false);
+});
+
+const shortcut = (edit: TaskEdit = plan) => ({ ...request(edit), original: original.split('\r')[1]!.slice(1) });
+const live = () => true;
+
+for (const [edit, replacement] of [
+  [plan, 'Demo ⏳ 2026-12-23 📅 2026-12-21 ^x  '],
+  [{ ...plan, marker: '📅' }, 'Demo 📅 2026-12-23 ^x  '],
+  [done, label]
+] as const) test('follow-up directly edits one field and keeps a single undo across reload: ' + JSON.stringify(edit), async () => {
+  const { host, runtime, state } = fixture();
+  host.journal = () => assert.fail('a shortcut cannot change the journal');
+  const review = taskReview(runtime, host, () => state.allow);
+  const pending = await runtime.submitBot([{ ...request(), line: 2, label: 'Other', status: ' ' }]);
+  const row = shortcut(edit);
+  const clicks = await Promise.allSettled([runtime.applyFollowUp(row, live), runtime.applyFollowUp(row, live)]);
+  assert.deepEqual(clicks.map(c => c.status), ['fulfilled', 'rejected']);
+  const expected = original.replace(label, replacement).replace('[/]', edit.kind === 'status' ? '[x]' : '[/]');
+  assert.equal(state.text, expected);
+  assert.deepEqual(runtime.proposals(), [pending]);
+  assert.equal(review.list().find(card => card.state === 'pending')!.selected?.size, 0);
+  runtime.load(runtime.toJSON());
+  const [entry] = runtime.changeSets();
+  assert.equal(runtime.changeSets().length, 1);
+  assert.ok(entry?.followUp && !entry.logging && entry.source === 'bot' && runtime.undoable(entry));
+  assert.equal(entry.record.changes.length, 1);
+  assert.ok(review.list()[0]?.followUp);
+  state.allow = false;
+  assert.deepEqual(review.list(), []);
+  state.allow = true;
+  const root = new ViewElement();
+  renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), { ...review,
+    undo: async (id: string) => runtime.undo(id) } as unknown as TaskCards, [review.list()[0]!]);
+  const undo = root.all().find(el => el.tag === 'button' && el.text === 'Undo');
+  assert.ok(root.text.includes('Work/Tasks.md · 2') && undo && !root.text.includes('Allow once'));
+  undo.click();
+  undo.click();
+  await runtime.whenIdle();
+  assert.equal(state.text, original);
+  assert.equal(runtime.changeSets()[0]?.record.state, 'undone');
+});
+
+test('direct follow-up never accepts arbitrary edits, stale rows, ambiguous matches or unavailable storage', async () => {
+  for (const edit of [{ ...plan, date: null }, { ...plan, date: '2026-02-30' }, { kind: 'status', done: false },
+    { kind: 'tag', tag: 'later', present: true }, { kind: 'link', path: 'Other.md' }] as const) {
+    const { runtime, state } = fixture();
+    await assert.rejects(runtime.applyFollowUp(shortcut(edit), live));
+    assert.equal(state.text, original);
+    assert.deepEqual(runtime.changeSets(), []);
+  }
+  for (const mode of ['input', 'relay', 'other', 'fence', 'original', 'result', 'denied', 'permit', 'storage', 'busy', 'blocked', 'recurring', 'ambiguous']) {
+    const { runtime, state, host } = fixture();
+    const row = shortcut();
+    if (mode === 'input') row.original = '';
+    if (mode === 'other') state.text = original.replace('Demo', 'Later');
+    if (mode === 'fence') state.text = original.replace('# Title', '```');
+    if (mode === 'original') state.text += row.original;
+    if (mode === 'result') state.text += row.original.replace('Demo', 'Demo ⏳ 2026-12-23');
+    if (mode === 'denied') state.allow = false;
+    if (mode === 'storage') state.fail = true;
+    if (mode === 'busy' || mode === 'blocked') host.taskReady = () => mode;
+    if (mode === 'recurring' || mode === 'ambiguous') {
+      const suffix = mode === 'recurring' ? ' 🔁 every week' : ' 📅 unknown';
+      state.text = state.text.replace(label, label + suffix);
+      row.original += suffix;
+      row.label += suffix;
+    }
+    const before = state.text;
+    await assert.rejects(runtime.applyFollowUp(mode === 'relay' ? { ...row, relaySchedule: true } : row,
+      () => mode !== 'permit'), mode);
+    assert.equal(state.text, before);
+    assert.deepEqual(runtime.proposals(), []);
+    assert.deepEqual(runtime.changeSets(), []);
+  }
+});
+
+test('follow-up rechecks context and permission after queuing, after checkpoint and inside the atomic replacement', async () => {
+  for (const stage of ['read', 'context', 'save', 'atomic', 'error']) {
+    const { host, state, runtime } = fixture();
+    let valid = true;
+    const read = host.read;
+    let reads = 0;
+    host.read = async target => {
+      if (stage === 'read') valid = false;
+      if (stage === 'context' && ++reads === 2) state.text = original.replace('# Title', '# Other project');
+      return read(target);
+    };
+    const save = host.saveRecord;
+    host.saveRecord = async record => {
+      await save(record);
+      if (stage === 'save') valid = false;
+    };
+    host.replace = async (_path, _before, _after, guard) => {
+      if (stage === 'error') throw new Error('failed');
+      assert.equal(stage, 'atomic');
+      valid = false;
+      assert.ok(guard && !guard());
+      return false;
+    };
+    const action = runtime.applyFollowUp(shortcut(), () => valid);
+    if (stage === 'read') await assert.rejects(action);
+    else {
+      const result = await action;
+      assert.equal(result.summary.paused[0]?.reason, stage === 'error' ? 'error' : 'conflict');
+      const [entry] = runtime.changeSets();
+      assert.ok(entry && !runtime.retryable(entry));
+      await assert.rejects(runtime.retry(result.changeSetId));
+    }
+    assert.equal(state.text, stage === 'context' ? original.replace('# Title', '# Other project') : original);
+  }
+});
+
+test('interrupted shortcut verifies the disk only, including deferred recovery, and never replays an unwritten action', async () => {
+  for (const stage of ['pending', 'writing', 'deferred', 'written']) {
+    const { runtime, host, state } = fixture();
+    const save = host.saveRecord;
+    host.saveRecord = async record => {
+      if (stage === 'pending' || Object.values(record.items).some(i => i.status === 'done')) throw Error('cut');
+      await save(record);
+      if (stage !== 'written') throw Error('cut');
+    };
+    await assert.rejects(runtime.applyFollowUp(shortcut(), live), /cut/);
+    host.saveRecord = save;
+    const replace = host.replace;
+    let writes = 0;
+    host.replace = async () => { writes++; return false; };
+    const disk = state.text;
+    assert.equal(disk === original, stage !== 'written');
+    runtime.load(runtime.toJSON());
+    assert.equal(runtime.proposals().length, 0);
+    assert.ok(runtime.changeSets()[0]?.followUp);
+    if (stage === 'deferred') host.taskReady = () => 'busy';
+    await runtime.recover();
+    host.taskReady = () => 'ready';
+    runtime.wakeTasks?.();
+    await runtime.whenIdle();
+    await runtime.recover();
+    assert.equal(writes, 0);
+    assert.equal(state.text, disk);
+    const [entry] = runtime.changeSets();
+    assert.equal(entry!.record.state, 'applied');
+    assert.equal(runtime.undoable(entry!), stage === 'written');
+    if (stage === 'written') {
+      host.replace = replace;
+      await runtime.undo(entry!.record.id);
+      assert.equal(state.text, original);
+    }
+  }
+});
+
+test('implicit properties, markup and ambiguous calendar fields always require explicit review', async () => {
+  for (const value of ['<span title="📅 2026-12-21">text</span>', '(memo:: 📅 2026-12-21)',
+    '\\📅 2026-12-21', '[[📅 2026-12-21]]', 'url?d=📅 2026-12-21', '`📅 2026-12-21`', '🔁 every week']) {
+    const { runtime, state } = fixture();
+    const row = shortcut({ ...plan, marker: '📅' });
+    row.label = 'Demo ' + value;
+    row.original = row.original.replace(label, row.label);
+    const text = state.text = original.replace(label, row.label);
+    await assert.rejects(runtime.applyFollowUp(row, live), value);
+    assert.equal(state.text, text);
+    assert.equal(runtime.changeSets().length, 0);
+  }
+});
+
+test('one-click apply and undo never save other edits in a divergent buffer', async () => {
+  const { state, runtime, host } = fixture();
+  let dirty = true;
+  host.readForWrite = async () => ({ content: dirty ? state.text + 'Draft' : state.text, fromEditor: dirty });
+  host.saveTask = async (_, expected, valid, options) => {
+    assert.equal(options?.verifyOnly, true);
+    return expected === state.text && !dirty && valid();
+  };
+  const replace = host.replace;
+  let writes = 0;
+  host.replace = async (target, before, after, guard) => {
+    assert.ok(guard?.diskOnly && guard());
+    writes++;
+    return replace(target, before, after, guard);
+  };
+  await assert.rejects(runtime.applyFollowUp(shortcut(), live));
+  assert.equal(state.text, original);
+  dirty = false;
+  const { changeSetId } = await runtime.applyFollowUp(shortcut(), live);
+  dirty = true;
+  await assert.rejects(runtime.undo(changeSetId));
+  assert.equal(writes, 1);
+  assert.equal(runtime.changeSet(changeSetId)?.record.state, 'applied');
+  dirty = false;
+  await runtime.undo(changeSetId);
+  assert.equal(writes, 2);
+  assert.equal(state.text, original);
+});
+
+test('a matching replacement row in different context is never claimed or undone', async () => {
+  for (const mode of ['interrupted', 'later', 'file', 'restart', 'restored-file']) {
+    const { host, state, runtime } = fixture();
+    if (mode === 'interrupted') {
+      const save = host.saveRecord;
+      host.saveRecord = async record => { await save(record); throw Error('cut'); };
+      await assert.rejects(runtime.applyFollowUp(shortcut(done), live));
+      host.saveRecord = save;
+      state.text = original.replace('[/]', '[x]').replace('# Title', '# Other');
+      runtime.load(runtime.toJSON());
+      await runtime.recover();
+      assert.equal(runtime.undoable(runtime.changeSets()[0]!), false);
+    } else {
+      const { changeSetId } = await runtime.applyFollowUp(shortcut(done), live);
+      if (mode === 'file' || mode === 'restart' || mode === 'restored-file') {
+        if (mode === 'restored-file') { runtime.load(runtime.toJSON()); await runtime.recover(); }
+        const file = { stat: { ctime: mode === 'restart' ? 11 : 10 } };
+        host.taskFile = () => file;
+        if (mode === 'restart') runtime.load(runtime.toJSON());
+        await assert.rejects(runtime.undo(changeSetId));
+      } else {
+        state.text = state.text.replace('# Title', '# Other');
+        assert.equal((await runtime.undo(changeSetId)).skipped.length, 1);
+      }
+    }
+    assert.ok(state.text.includes('[x]'));
+  }
+});
+
+test('a rejected checkpoint reports whether the one-click change reached disk', async () => {
+  for (const mode of ['before', 'after', 'different', 'buffer']) {
+    const { host, state, runtime } = fixture();
+    const review = taskReview(runtime, host, () => state.allow);
+    let buffer = false;
+    const save = host.saveRecord;
+    host.readForWrite = async () => ({ content: state.text, fromEditor: buffer });
+    host.saveRecord = async record => {
+      if (mode === 'before') throw Error('quota');
+      if (Object.values(record.items).some(i => i.status === 'done')) {
+        if (mode === 'different') state.text += 'New editor';
+        if (mode === 'buffer') buffer = true;
+        throw Error('quota');
+      }
+      return save(record);
+    };
+    assert.equal(await review.followUp(shortcut(done), live),
+      mode === 'before' ? 'unchanged' : mode === 'after' ? 'written' : 'unverified');
+    assert.equal(state.text.includes('[x]'), mode !== 'before');
+    assert.equal(runtime.proposals().length, 0);
+  }
+});
+
+test('interrupted shortcut undo recognizes a restored line but never automatically undoes a pending intent', async () => {
+  for (const written of [false, true]) {
+    const { host, runtime, state } = fixture();
+    const { changeSetId } = await runtime.applyFollowUp(shortcut(done), live);
+    const save = host.saveRecord;
+    host.saveRecord = async record => {
+      if (Object.values(record.items).some(i => i.undo === 'done')) throw Error('cut');
+      await save(record);
+      if (!written && Object.values(record.items).some(i => i.undo === 'writing')) throw Error('cut');
+    };
+    await assert.rejects(runtime.undo(changeSetId), /cut/);
+    host.saveRecord = save;
+    runtime.load(runtime.toJSON());
+    const before = state.text;
+    await runtime.recover();
+    assert.equal(state.text, before);
+    assert.equal(state.text === original, written);
+    assert.equal(runtime.changeSet(changeSetId)?.record.state, written ? 'undone' : 'applied');
+    if (!written) await runtime.undo(changeSetId);
+    assert.equal(state.text, original);
+  }
+});
+
+test('a divergent editor at startup defers disk verification without losing the apply or undo checkpoint', async () => {
+  for (const undo of [false, true]) {
+    const { runtime, host, state } = fixture();
+    const save = host.saveRecord;
+    const applied = undo && await runtime.applyFollowUp(shortcut(done), live);
+    host.saveRecord = async record => {
+      if (Object.values(record.items).some(i => (undo ? i.undo : i.status) === 'done')) throw Error('cut');
+      await save(record);
+    };
+    await assert.rejects(applied ? runtime.undo(applied.changeSetId) : runtime.applyFollowUp(shortcut(done), live), /cut/);
+    host.saveRecord = save;
+    const disk = state.text;
+    runtime.load(runtime.toJSON());
+    let dirty = true;
+    host.readForWrite = async () => ({ content: dirty ? disk + 'Draft' : disk, fromEditor: dirty });
+    host.read = async () => dirty ? disk + 'Draft' : disk;
+    await runtime.recover();
+    assert.equal(runtime.changeSets()[0]!.record.state, undo ? 'undoing' : 'applying');
+    dirty = false;
+    runtime.wakeTasks?.();
+    await runtime.whenIdle();
+    const [entry] = runtime.changeSets();
+    assert.equal(entry!.record.state, undo ? 'undone' : 'applied');
+    assert.equal(runtime.undoable(entry!), !undo);
+    assert.equal(state.text, disk);
+  }
 });
