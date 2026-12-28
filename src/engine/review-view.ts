@@ -185,6 +185,8 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     ownerBot: if (record.taskId === 'update-bot-memory' && host.engine.memoryUndoTarget?.() !== record.changes[0]?.target) return;
     ui.button(row, record.state === 'undoing' ? 'Finish undo' : 'Undo these changes', async () => {
       ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
+      ownerBot: if (record.taskId === 'update-bot-memory' && (row.isConnected === false
+        || host.engine.memoryUndoTarget?.() !== record.changes[0]?.target)) return;
       const summary = await host.engine.undo(record.id);
       new Notice(ui.t('Undone · {count}', { count: ui.number(summary.undone.length) }));
       onResult?.({ kind: 'undone', changeSetId: record.id, summary });
@@ -216,6 +218,7 @@ export class TangrowEngineReview extends ItemView {
   private readonly pendingSaves = new Set<Promise<void>>();
   private editNotice?: Notice;
   declare private memoryUndoTarget?: string;
+  declare private history?: HTMLElement;
   declare private taskRevision?: number;
   declare private taskApproval?: StoredProposal;
   /**
@@ -275,6 +278,7 @@ export class TangrowEngineReview extends ItemView {
     this.flushEdit = undefined;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
+    ownerBot: this.history = undefined;
     this.root = undefined;
     this.loaded = null;
     this.loadGeneration++;
@@ -346,7 +350,17 @@ export class TangrowEngineReview extends ItemView {
    * click that caused it would remove the clicked Done or Apply button. Done, Esc and Apply render explicitly.
    */
   private refresh(): void {
-    ownerBot: if (this.memoryUndoTarget !== this.host.engine.memoryUndoTarget?.()) this.deferred = true;
+    ownerBot: {
+      const target = this.host.engine.memoryUndoTarget?.();
+      if (this.memoryUndoTarget !== target) {
+        this.deferred = true;
+        if (this.editing && this.history) {
+          this.memoryUndoTarget = target;
+          this.history.empty();
+          this.renderHistory(this.history);
+        }
+      }
+    }
     ownerBot: if (this.taskRevision !== this.host.engine.taskScope?.revision()) this.deferred = true;
     if (this.editing) { this.deferred = true; return; }
     if (this.deferred || this.signature() !== this.rendered) this.render();
@@ -369,6 +383,7 @@ export class TangrowEngineReview extends ItemView {
     this.deferred = false;
     ownerBot: {
       this.memoryUndoTarget = this.host.engine.memoryUndoTarget?.();
+      this.history = undefined;
       this.taskRevision = this.host.engine.taskScope?.revision();
       this.taskApproval = undefined;
     }
@@ -414,9 +429,14 @@ export class TangrowEngineReview extends ItemView {
     } else this.renderProposal(root, stored);
     if (this.host.engine.changeSets().length) {
       const history = root.createDiv({ cls: 'tangrow-engine-section' });
-      this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
-      renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
+      ownerBot: this.history = history;
+      this.renderHistory(history);
     }
+  }
+
+  private renderHistory(history: HTMLElement): void {
+    this.ui.sectionHeading(history, 'Recent changes', 'Undo is available for 7 days on the device that applied them, for changes nobody edited since.');
+    renderChangeSets(history, this.host, this.ui, 5, (outcome) => { this.setOutcome(outcome); this.render(); });
   }
 
   private renderPicker(header: HTMLElement): void {

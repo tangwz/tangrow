@@ -8,6 +8,7 @@ import { watchStatusBar } from '../src/bot/view/panel';
 import type { ViewHost } from '../src/bot/host';
 import { createBot, type Bot } from '../src/bot/entry';
 import { memoryPage } from '../src/bot/view/memory';
+import { sourceDate } from '../src/bot/memory';
 import { sections } from '../src/engine/memory-patch';
 import { ViewElement } from './fixtures/bot-view';
 import { distinctFolders } from '../src/bot/setup';
@@ -184,11 +185,12 @@ async function projectMemoryView(options: {
   const active = () => state.allowed;
   bot.memory.scope = () => ({ path, grant: access.memoryGrant, active,
     inspect: () => active() ? { file, revision: state.revision } : undefined });
-  bot.memory.page = async () => {
+  bot.memory.page = async day => {
     state.reads++;
     const { title, project } = state;
     return {
       path, exists: true, groups: sections('## ' + title + '\n- Outline (You said · 2026-12-26)\n'),
+      recordedOn: (section, raw) => !!day && sourceDate(section, raw) === day,
       receipts: [], history: () => [], preview: () => undefined, undo: async () => assert.fail(), authorized: active,
       batchLimit: 1, failures: () => [], retry: async () => assert.fail(), previewMany: () => undefined,
       unconfirmed: new Map(state.linked ? [] : [[title, { path: 'Work/Atlas.md', synced: true,

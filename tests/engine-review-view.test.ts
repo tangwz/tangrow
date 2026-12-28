@@ -34,6 +34,7 @@ class FakeElement extends EventTarget {
     this.textContent = options.text ?? '';
   }
   get tagName(): string { return this.tag.toUpperCase(); }
+  get isConnected(): boolean { return !this.parent || this.parent.isConnected && this.parent.children.includes(this); }
   get type(): string { return this.attributes.get('type') ?? ''; }
   createEl(tag: string, options?: Options): FakeElement {
     const child = new FakeElement(tag, this.ownerDocument, options);
@@ -1037,8 +1038,8 @@ test('opening another proposal while a field has focus keeps what was typed', as
   assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
 });
 
-test('shared review hides memory undo when permission ends and keeps the underlying receipt', async () => {
-  const { engine, root, view, notify } = setup();
+test('shared review updates memory access during another edit and retires stale undo buttons', async () => {
+  const { engine, root, view, notify, arrive } = setup();
   await engine.apply('p', new Set(['journal']));
   const entry = engine.changeSet()!;
   entry.source = 'bot';
@@ -1066,5 +1067,30 @@ test('shared review hides memory undo when permission ends and keeps the underly
   excluded = false;
   notify();
   assert.ok(undo());
+  arrive(proposal());
+  await settle();
+  key(root.querySelector('input.tangrow-engine-check')!, 'e');
+  const editor = root.querySelector('textarea')!;
+  editor.value = '# Still typing';
+  editor.focus();
+  const stale = undo()!;
+  grant = undefined;
+  notify();
+  assert.ok(!undo());
+  assert.equal(root.querySelector('textarea'), editor);
+  assert.equal(editor.ownerDocument.activeElement, editor);
+  assert.equal(editor.value, '# Still typing');
+  assert.doesNotMatch(row().text, /Support|Private|Edited/);
+  grant = 'again';
+  notify();
+  assert.ok(undo());
+  assert.notEqual(undo(), stale);
+  stale.click();
+  await settle();
+  assert.equal(entry.record.state, 'applied');
+  assert.equal(root.querySelector('textarea'), editor);
+  undo()!.click();
+  await settle();
+  assert.equal(entry.record.state, 'undone');
   await view.onClose();
 });

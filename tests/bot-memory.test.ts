@@ -1,6 +1,6 @@
 import { memoryWrites } from '../src/engine/memory-writes';
 import { results } from '../src/bot/view/brief';
-import { translator } from '../src/bot/view/labels';
+import { registerLabels, translator } from '../src/bot/view/labels';
 import { QuestionView, preference } from '../src/bot/view/question';
 import { journalNotice, memoryPage } from '../src/bot/view/memory';
 import { BotPanel } from '../src/bot/view/panel';
@@ -969,7 +969,7 @@ test('memory refresh cannot overwrite new input, reattach a stale read or remoun
   assert.doesNotMatch(files.get(path)!, /Keep typing/);
 });
 
-test('panel notifications conceal active memory edits and guard navigation through an interrupted connection', async () => {
+async function mountedMemoryPanel(language: ViewHost['language'] = () => 'en') {
   const f = await fixture();
   const root = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null }, contains: () => false,
     querySelector: () => null, removeClass() {} });
@@ -980,7 +980,7 @@ test('panel notifications conceal active memory edits and guard navigation throu
   };
   let notify: (() => void) | undefined;
   const host: Partial<ViewHost> = {
-    language: () => 'en', observeStatusBar: () => undefined, setIcon() {},
+    language, observeStatusBar: () => undefined, setIcon() {},
     subscribe(listener) { notify = listener; return () => { notify = undefined; }; },
     chat: (_, actions) => ({ mount: actions.sessions, destroy() {}, refresh() {}, showConversations() {}, startConversation() {} })
   };
@@ -991,6 +991,29 @@ test('panel notifications conceal active memory edits and guard navigation throu
   f.state.grant = grant;
   panel.mount();
   const get = (label: string) => root.all().find(el => el.tag === 'button' && el.text === label);
+  return { f, root, panel, get, get notify() { return notify; } };
+}
+
+test('changing language in a daily review keeps its date and leaves other memory out', async () => {
+  registerLabels();
+  let locale: 'zh-CN' | 'en' = 'en';
+  const { f, root, panel, get, notify } = await mountedMemoryPanel(() => locale);
+  f.files.set(log('2026-12-20'), 'Earlier log');
+  panel['show']('memory', undefined, '', undefined, undefined, undefined, '2026-12-20');
+  await waitForView(() => !!get('Looks good'));
+  assert.match(root.text, /Fact/);
+  locale = 'zh-CN';
+  notify!();
+  await waitForView(() => !!get('\u90fd\u5bf9'));
+  assert.match(root.text, /\u6838\u5bf9 2026-12-20 \u7684\u8bb0\u5fc6/);
+  assert.doesNotMatch(root.text, /Existing|Project · A/);
+  assert.equal(f.files.get(path), initial);
+  panel.destroy();
+});
+
+test('panel notifications conceal active memory edits and guard navigation through an interrupted connection', async () => {
+  const mounted = await mountedMemoryPanel();
+  const { f, root, panel, get, notify } = mounted;
   get('Memory')!.click();
   await waitForView(() => !!get('Preview preference'));
   const field = root.querySelectorAll('input')[1]!;
@@ -1011,7 +1034,7 @@ test('panel notifications conceal active memory edits and guard navigation throu
   panel.openDecisions();
   assert.ok(!get('Preview preference'));
   panel.destroy();
-  assert.equal(notify, undefined);
+  assert.equal(mounted.notify, undefined);
   assert.equal(f.files.get(path), initial);
 });
 
@@ -3098,6 +3121,92 @@ test('multiline remember lets me edit and drop individual lines before a single 
   assert.equal(f.files.get(path), initial);
 });
 
+test('retry accepts only the failed line on the same memory page and preserves other edits', async () => {
+  const f = await memoryEditor();
+  const { view, editing, get, inputs, type } = f;
+  const replace = f.engine.replace;
+  f.engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Corrected');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  const id = f.runtime.changeSets()[0]!.record.id;
+  assert.equal(inputs()[1]!.value, '- Corrected');
+  f.engine.replace = replace;
+  type(inputs()[1]!, '- Changed later');
+  get('Retry memory change')!.click();
+  assert.match(view.text, /Finish or discard/);
+  assert.equal(inputs()[1]!.value, '- Changed later');
+  type(inputs()[1]!, '- Corrected');
+  type(inputs()[0]!, 'Separate draft');
+  get('Retry memory change')!.click();
+  assert.equal(inputs()[0]!.value, 'Separate draft');
+  assert.equal(f.files.get(path), initial);
+  get('Discard draft')!.click();
+  get('Retry memory change')!.click();
+  await waitForView(() => !!get('Undo edit'));
+  assert.equal(editing(), false);
+  assert.equal(f.files.get(path), initial.replace('Existing  ', 'Corrected'));
+  assert.deepEqual(f.runtime.changeSets().map(item => item.record.id), [id]);
+  get('Undo edit')!.click();
+  await waitForView(() => f.files.get(path) === initial);
+});
+
+test('a saved retry clears the matching draft even when the host is still indexing the write', async () => {
+  const { host, scope, engine, inputs, type, get, editing, view, files } = await memoryEditor();
+  const replace = engine.replace;
+  engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Retried');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  engine.replace = replace;
+  const retry = host.memory!.retry!;
+  host.memory!.retry = async (...args) => {
+    const result = await retry(...args);
+    scope.cached = false;
+    editing.checkAccess();
+    return result;
+  };
+  get('Retry memory change')!.click();
+  await waitForView(() => !scope.cached && !inputs().length);
+  scope.cached = true;
+  editing.checkAccess();
+  await waitForView(() => inputs().length === 4);
+  assert.equal(editing(), false);
+  assert.doesNotMatch(view.text, /original line changed/);
+  assert.equal(files.get(path), initial.replace('Existing  ', 'Retried'));
+  get('Undo edit')!.click();
+  await waitForView(() => files.get(path) === initial);
+});
+
+test('retrying a remembered preference keeps its draft through repeated failures and completes it once', async () => {
+  const f = await fixture();
+  const view = Object.assign(new ViewElement(), { isConnected: true });
+  let completed = 0;
+  const editing = memoryPage(view as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {},
+    'Prefer mornings', () => { completed++; });
+  const get = (label: string) => view.all().find(e => e.tag === 'button' && e.text === label);
+  const replace = f.engine.replace;
+  f.engine.replace = async () => { throw Error('temporary'); };
+  await waitForView(() => !!get('Remember'));
+  get('Remember')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  const first = get('Retry memory change')!;
+  first.click();
+  await waitForView(() => !!get('Retry memory change') && first !== get('Retry memory change'));
+  assert.equal(view.querySelectorAll('input')[0]!.value, 'Prefer mornings');
+  assert.equal(f.files.get(path), initial);
+  assert.equal(completed, 0);
+  f.engine.replace = replace;
+  get('Retry memory change')!.click();
+  await waitForView(() => !!get('Undo latest memory change'));
+  assert.equal(completed, 1);
+  assert.equal(editing(), false);
+  assert.equal(view.querySelectorAll('input')[0]!.value, '');
+  assert.equal(f.files.get(path), initial.replace('## About', '- Prefer mornings\r\n## About'));
+});
+
 test('memory write errors offer a local diff and a retry after reopening', async () => {
   const f = await fixture();
   const replace = f.engine.replace;
@@ -3331,6 +3440,107 @@ test('brief day link counts the visible decision once after a correction and fol
   assert.doesNotMatch(root.text, /Memory changes/);
   assert.match(root.text, /Yesterday’s log/);
   view.destroy();
+});
+
+test('the brief and daily review resolve short source dates only through one visible log without a batch', async () => {
+  registerLabels();
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const f = await automatic();
+    const { host, bot, files } = f;
+    const date = '2026-12-25';
+    const older = log('2025-12-25');
+    const duplicate = 'Support/Bot \u65e5\u5fd7/' + date + '.md';
+    const short = '## Your rules\n- Rule (You said · 12-25)\n## \u5173\u4e8e\u4f60\n- \u65e7\u7248\u77ed\u65e5\u671f\uff08\u4f60\u8bf4\u7684 · 12-25\uff09\n'
+      + '- Earlier (You said · 12-24)\n- Wrong year (You said · 2025-12-25)\n## Other\n- Private (You said · 12-25)\n';
+    const mixed = short + '## Project · A\n- Habit (I noticed · 3 times · 12-25)\n- Full (You said · 2026-12-25)\n';
+    files.set(log(date), '## What happened today\n- Ordinary fact\n');
+    files.set(path, short);
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+    };
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    assert.equal(bot.briefs.factBatch, undefined);
+    let version = 1;
+    host.indexRevision = () => String(version);
+    host.note = file => files.has(file) ? { revision: file === path ? files.get(path) : 'same', exclusions: { supportFolder: 'Support' } } : null;
+    const index = host.index;
+    let scans = 0;
+    host.index = () => { scans++; return index(); };
+    const t = translator(() => locale);
+    const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+    }) });
+    const days: string[] = [];
+    const view = results(root as unknown as HTMLElement, bot, t, assert.fail, false, d => days.push(d));
+    const list = Object.assign(new ViewElement(), { isConnected: true });
+    const daily = memoryPage(list as unknown as HTMLElement, bot, {} as ViewHost, t, () => {}, '', undefined, date);
+    const link = (count: number) => root.querySelectorAll('button').find(e => e.text === t('Recorded yesterday · {count} · View memory', { count }));
+    const rows = () => list.querySelectorAll('summary').map(item => item.text.trim());
+    async function check(expected: string[]) {
+      version++;
+      view.render();
+      daily.checkAccess();
+      await waitForView(() => !!link(expected.length) && rows().length === expected.length);
+      assert.deepEqual(rows(), expected);
+    }
+    await waitForView(() => !!link(1) && rows().length === 1);
+    assert.deepEqual(rows(), ['\u65e7\u7248\u77ed\u65e5\u671f']);
+    link(1)!.click();
+    assert.deepEqual(days, [date]);
+    files.set(path, mixed);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    const stale = link(3)!;
+    const before = scans;
+    for (let i = 0; i < 4; i++) { bot.memory.previousLog(); daily.checkAccess(); }
+    assert.equal(scans, before);
+    files.set(older, 'Another year');
+    await check(['Full']);
+    stale.click();
+    assert.deepEqual(days, [date]);
+    assert.equal(await bot.memory.logPath('12-25'), undefined);
+    assert.equal(await bot.memory.logPath(date), log(date));
+    files.delete(older);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    files.set(duplicate, 'Same day');
+    version++;
+    view.render();
+    daily.checkAccess();
+    await waitForView(() => rows().length === 1);
+    assert.deepEqual(rows(), ['Full']);
+    assert.ok(!link(3) && !link(1));
+    files.delete(duplicate);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    assert.ok(await bot.confirm(await bot.review(), { ...choice, log: false, journal: false }));
+    view.render();
+    assert.equal(daily.checkAccess(), false);
+    assert.ok(!link(3));
+    assert.deepEqual(rows(), []);
+    assert.equal(files.get(path), mixed);
+    view.destroy();
+    bot.stop();
+  }
+});
+
+test('an unreadable or newly ambiguous log cannot supply the year of a short date', async () => {
+  const { bot, files, host } = await fixture();
+  files.set(log(day), 'Log');
+  files.set(path, '## About you\n- Short (I noticed · 12-26)\n- Full (You said · 2026-12-26)\n');
+  const read = host.read;
+  for (const issue of ['missing', 'excluded', 'another year']) {
+    const view = Object.assign(new ViewElement(), { isConnected: true });
+    host.read = async file => {
+      if (file !== log(day)) return read(file);
+      if (issue === 'missing') return null;
+      if (issue === 'excluded') return { fields: { tangrow_ai: false }, body: 'Hidden' };
+      files.set(log('2024-12-26'), 'Older');
+      return read(file);
+    };
+    memoryPage(view as unknown as HTMLElement, bot, {} as ViewHost, key => key, () => {}, '', undefined, day);
+    await waitForView(() => view.text.includes('Full'));
+    assert.doesNotMatch(view.text, /Short/);
+    assert.equal(await bot.memory.logPath('12-26'), undefined);
+  }
 });
 
 test('the dated brief link uses the previous permitted log without an event batch and drops a stale read', async () => {

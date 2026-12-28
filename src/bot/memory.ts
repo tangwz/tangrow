@@ -1,5 +1,4 @@
 import { isSetting } from './intent';
-import { dateInputValue } from '../task-lists';
 import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
 import { specialSource } from './access';
@@ -39,28 +38,33 @@ export interface MemoryPort {
   folder(path: string): Promise<void>;
 }
 
+export function sourceDate(title: string, raw: string) {
+  if (!rules(title)) return /(?:\u4f60\u8bf4\u7684|\u6211\u770b\u5230\u7684|You said|I noticed)(?:.*[^\d-])?((?:\d{4}-)?\d\d-\d\d)[\uff09)]\s*$/u.exec(raw)?.[1];
+}
+
 export function memory(host: BotHost, access: (log: boolean) => string | undefined, canOpen: () => boolean,
   renames: ReturnType<typeof projectRenames>) {
   const logs = journal(host, () => access(true));
   const port = host.memory;
-  function scope() {
+  function scope(day?: string) {
     const grant = access(false);
     if (!port || !grant) return;
     const service = port;
     const path = port.path();
     const active = () => access(false) === grant && path === service.path();
     const inspect = () => {
-      if (!active()) return;
+      if (!active() || day && !canOpen()) return;
       const state = service.inspect ? service.inspect(path) : { file: undefined, note: host.note(path) };
       if (!state || state.file && !state.note) return;
       const { note } = state;
       if (note && (specialSource(path, note.exclusions)?.kind !== 'memory' ||
         exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined }))) return;
-      return { file: note ? state.file : null, revision: note?.revision };
+      const revision = day ? JSON.stringify([note?.revision, shortLogVersion(day)]) : note?.revision;
+      return { file: note ? state.file : null, revision };
     };
     return { path, grant, active, inspect };
   }
-  async function page() {
+  async function page(day?: string) {
     const selection = scope();
     const before = selection?.inspect();
     if (!port || !selection || !before) return;
@@ -75,6 +79,15 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!authorized() || service.inspect && (before.file === null) !== (current === null)) return;
     const content = current ?? template(path);
     const groups = sections(content);
+    const short = day?.slice(5);
+    const useShort = short && groups.some(({ title, rows, start, end }) =>
+      rows.slice(start, end).some(raw => sourceDate(title, raw) === short))
+      && await logPath(short, day).catch(() => undefined);
+    if (!authorized() || day && !canOpen()) return;
+    function recordedOn(title: string, raw: string) {
+      const date = sourceDate(title, raw);
+      return !!date && (date === day || !!useShort && date === short);
+    }
     const history = (current === null ? [] : port.receipts(grant)).map(({ id, time, edit, laterRule }) => {
       const visible = edit && groups.some(group => group.title === edit.section);
       return { id, time, laterRule, edit: visible ? edit : undefined };
@@ -164,42 +177,53 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (!authorized() || !service.receipts(grant).some(item => item.id === id && !item.laterRule)) return false;
       return service.undo(id);
     }
-    return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo,
+    return { path, exists: current !== null, groups, recordedOn, receipts, history: () => authorized() ? history : [], preview, undo,
       unconfirmed, disconnects, authorized, previewMany, batchLimit, failures: () => authorized() ? failures : [], retry };
   }
-  function previousLog() {
+  type LogIndex = { revision?: string; today: string; folder: string; paths: Map<string, string>; previous: string };
+  let cached: LogIndex | undefined;
+  function logIndex() {
     if (!port || !canOpen()) return;
+    const revision = host.indexRevision?.();
+    const today = host.today();
+    if (revision !== undefined && cached?.revision === revision && cached.today === today) return cached;
     const index = host.index();
     if (!index.ready || !index.exclusions.supportFolder) return;
-    const today = host.today();
-    const { supportFolder: _, ...rules } = index.exclusions;
-    let date = '';
-    let path = '';
+    const { supportFolder: folder, ...rules } = index.exclusions;
+    const paths = new Map<string, string>();
+    let previous = '';
     for (const note of index.notes) {
       const source = specialSource(note.path, index.exclusions);
-      if (source?.kind !== 'log' || source.date >= today || source.date < date
-        || !dateInputValue(source.date) || exclusionReason(note.path, note.fields, rules)) continue;
-      path = date === source.date ? '' : note.path;
-      date = source.date;
+      if (source?.kind !== 'log' || exclusionReason(note.path, note.fields, rules)) continue;
+      for (const key of [source.date, source.date.slice(5)]) paths.set(key, paths.has(key) ? '' : note.path);
+      if (source.date < today && source.date > previous) previous = source.date;
     }
+    cached = { revision, today, folder, paths, previous };
+    return cached;
+  }
+  function previousLog() {
+    const index = logIndex();
+    if (!index) return;
+    const { previous: date, today } = index;
+    const path = index.paths.get(date);
     if (!path) return;
     return { path, date, yesterday: date === previousDayKey(today) };
   }
-  async function logPath(date = host.today()) {
-    if (!port || !canOpen()) return;
-    const index = host.index();
-    if (!index.ready) return;
-    const { supportFolder, ...rules } = index.exclusions;
-    const candidates = index.notes.filter(note => {
-      const source = specialSource(note.path, index.exclusions);
-      return source?.kind === 'log' && (source.date === date || (date.length === 5 && source.date.endsWith('-' + date)))
-        && !exclusionReason(note.path, note.fields, rules);
-    });
-    if (candidates.length !== 1 || !supportFolder) return;
-    const path = candidates[0]!.path;
+  function shortLogVersion(day: string) {
+    const index = logIndex();
+    const path = index?.paths.get(day.slice(5));
+    if (!path || index?.paths.get(day) !== path) return;
+    const note = host.note(path);
+    if (note && !exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined })) return [path, note.revision];
+  }
+  async function logPath(date = host.today(), expectedDay?: string) {
+    const index = logIndex();
+    const path = index?.paths.get(date);
+    if (!index || !path || expectedDay && index.paths.get(expectedDay) !== path) return;
     const current = await host.read(path);
     const latest = host.note(path);
-    if (!current || !latest || !canOpen() || latest.exclusions.supportFolder !== supportFolder
+    if (!current || !latest || logIndex()?.paths.get(date) !== path || latest.exclusions.supportFolder !== index.folder
+      || exclusionReason(path, latest.fields, { ...latest.exclusions, supportFolder: undefined })
       || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
     return path;
   }

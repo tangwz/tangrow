@@ -5,7 +5,6 @@ import { openTaskLabel } from '../../task-tools';
 import { currentSuggestion, type BriefPage, type BriefStart, type LocalProject } from '../brief';
 import type { ViewHost } from '../host';
 import { taskKey } from '../setup';
-import { recordedOn } from './memory';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
@@ -177,7 +176,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   type Prior = NonNullable<ReturnType<Bot['memory']['previousLog']>>;
   let summary: { key: string; file: unknown; count: number } | undefined;
   function daySummary(prior: Prior | undefined, changes: number) {
-    const scope = prior && openMemory && bot.memory.scope();
+    const scope = prior && openMemory && bot.memory.scope(prior.date);
     const state = scope && scope.inspect();
     if (!prior || !scope || !state || state.file === null) {
       summary = undefined;
@@ -187,14 +186,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (summary?.key === key && summary.file === state.file) return summary;
     const current = { key, file: state.file, count: 0 };
     summary = current;
-    void bot.memory.page().then(page => {
+    void bot.memory.page(prior.date).then(page => {
       if (disposed || summary !== current) return;
       if (!page?.authorized() || page.path !== scope.path) {
         summary = undefined;
         return;
       }
       current.count = page.groups.reduce((count, { title, rows, start, end }) =>
-        count + rows.slice(start, end).filter(raw => recordedOn(title, raw, prior.date)).length, 0);
+        count + rows.slice(start, end).filter(raw => page.recordedOn(title, raw)).length, 0);
       render();
     }).catch(() => {
       // Leave the log visible and let the next independent render retry.
