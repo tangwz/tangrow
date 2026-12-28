@@ -49,6 +49,7 @@ import { projectIdUndo, projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
 import { taskReview } from './engine/task-review';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
+import { memoryWrites } from './engine/memory-writes';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
 import { REPORT_SECTION_LABELS } from './engine/run-report';
 import { changeSetSummary, editedLines, runResult } from './chat-runs';
@@ -766,25 +767,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               || entry.record.items[change.id]?.status !== 'done') return [];
             return [{ section: change.section, line: change.line, raw: change.replacement, day: change.fact.day, id: change.fact.id }];
           }),
-          submit: async (path, grant, edit, snapshot) => {
-            const { proposal } = await this.engine.submitMemory(path, grant, edit, snapshot);
-            const result = await this.engine.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
-            if (!result.summary.done.length) throw new Error('Memory changed');
-            return result.changeSetId;
-          },
-          receipts: grant => {
-            if (this.bot?.access(false) !== grant) return [];
-            const target = this.bot.memory.path();
-            return this.engine.changeSets().flatMap(entry => {
-              const { record } = entry;
-              const change = record.changes[0];
-              if (entry.source !== 'bot' || !this.engine.ownDevice(entry) || record.changes.length !== 1 || change?.kind !== 'update-bot-memory'
-                || change.target !== target || !this.engine.undoable(entry) || record.items[change.id]?.status !== 'done') return [];
-              const { section, line, original, replacement } = change;
-              const edit = record.state === 'applied' && change.grant === grant ? { section, line, original, replacement } : undefined;
-              return [{ id: record.id, time: record.appliedAt, edit }];
-            });
-          },
+          ...memoryWrites(this.engine, this.engineHost, () => this.bot?.memory.scope()),
           undo: async id => !!(await this.engine.undo(id)).undone.length,
           folder: async path => {
             const folder = this.app.vault.getAbstractFileByPath(path);

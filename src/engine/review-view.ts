@@ -163,6 +163,17 @@ function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: Engine
     row.createDiv({ cls: 'tangrow-muted', text: ui.t('Applied on another device; undo it there.') });
     return;
   }
+  ownerBot: if (record.taskId === 'update-bot-memory' && host.engine.retryable(entry)) {
+    const retry = host.engine.reviewMemoryRetry?.(entry);
+    if (retry) ui.button(row, 'Retry failed writes', async () => {
+      if (row.isConnected === false) return;
+      const summary = await retry();
+      new Notice(ui.t(summary.done.length ? 'Applied {done}.' : 'Applied {done}, paused {paused}.', {
+        done: ui.number(summary.done.length), paused: ui.number(summary.paused.length)
+      }));
+    }, { icon: 'rotate-ccw', level: 'text', cls: 'tangrow-engine-undo' });
+    return;
+  }
   if (host.engine.retryable(entry)) {
     ui.button(row, 'Retry failed writes', async () => {
       ownerBot: if (record.taskId === 'edit-task' && row.isConnected === false) return;
@@ -184,6 +195,7 @@ export class TangrowEngineReview extends ItemView {
   private readonly ui: SidebarUI;
   private proposalId: string | null = null;
   private editing: string | null = null;
+  private readonly editActions = new WeakMap<HTMLInputElement, () => void>();
   private outcome: Outcome | null = null;
   /**
    * The proposal on screen (or null for none) when the outcome was first drawn. The outcome box and its unnamed
@@ -488,7 +500,16 @@ export class TangrowEngineReview extends ItemView {
     // Linked items are counted here, so the number matches what applying writes.
     footer.createSpan({ cls: 'tangrow-muted tangrow-engine-count', text: this.ui.t('Writes {count} items', { count: this.ui.number(selected.size) }) });
     this.ui.button(footer, 'Dismiss proposal', () => this.dismiss(stored), { icon: 'x', level: 'text' });
-    this.ui.paragraph(root, 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal', 'tangrow-muted tangrow-engine-keys');
+    const withEdit = 'J/K to move · Space to check · E to edit · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal';
+    const withoutEdit = 'J/K to move · Space to check · ⌘/Ctrl+Enter to apply · Esc to close and keep the proposal';
+    const boxes = this.checkboxes();
+    const allEditable = boxes.length > 0 && boxes.every(box => this.editActions.has(box));
+    const keys = this.ui.paragraph(root, allEditable ? withEdit : withoutEdit, 'tangrow-muted tangrow-engine-keys');
+    if (!allEditable) for (const box of boxes) {
+      if (!this.editActions.has(box)) continue;
+      box.addEventListener('focus', () => { keys.textContent = t(withEdit); });
+      box.addEventListener('blur', () => { keys.textContent = t(withoutEdit); });
+    }
   }
 
   private async dismiss(stored: StoredProposal): Promise<void> {
@@ -582,13 +603,22 @@ export class TangrowEngineReview extends ItemView {
       sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
       for (const source of change.sources) this.ui.userButton(sources, noteName(source), () => this.host.openNote(source), { level: 'text', title: source });
     }
-    ownerBot: if (!expired && change.kind === 'edit-task' && !change.briefConsent && !change.relaySchedule && change.edit.kind !== 'link') {
-      this.ui.button(row, 'Edit', () => this.host.editTaskDialog?.(stored.proposal.id, change), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
+    const addEdit = (open: () => void) => {
+      box.setAttribute('aria-keyshortcuts', 'E');
+      return this.ui.button(row, 'Edit', open, { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
+    };
+    ownerBot: if (!expired && stored.proposal.source === 'bot' && change.kind === 'edit-task' && this.host.editTaskDialog
+      && !this.host.engine.taskDraft && !change.briefConsent && !change.relaySchedule && change.edit.kind !== 'link') {
+      // The dialog button guards against repeated keypresses while it opens.
+      const edit = addEdit(() => this.host.editTaskDialog?.(stored.proposal.id, change));
+      this.editActions.set(box, () => edit.click());
     }
     if (this.editing === change.id && editable(change)) this.renderEditor(row, stored, change);
     else this.renderPreview(row, change);
     if (editable(change) && !expired && this.editing !== change.id) {
-      this.ui.button(row, 'Edit', () => this.startEdit(change.id), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
+      const open = () => this.startEdit(change.id);
+      addEdit(open);
+      this.editActions.set(box, open);
     }
   }
 
@@ -786,6 +816,7 @@ export class TangrowEngineReview extends ItemView {
 
   private renderOutcome(root: HTMLElement, outcome: Outcome): void {
     const entry = this.host.engine.changeSet(outcome.changeSetId);
+    ownerBot: if (entry?.record.taskId === 'update-bot-memory') return;
     ownerBot: if (entry && this.host.engine.taskScope
       && this.host.engine.taskScope.history(entry.record).length !== entry.record.changes.length) return;
     const box = root.createDiv({ cls: 'tangrow-engine-outcome', attr: { role: 'status' } });
@@ -835,7 +866,7 @@ export class TangrowEngineReview extends ItemView {
   }
 
   private onKey(event: KeyboardEvent): void {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     ownerBot: if (this.current()?.proposal.taskId === 'edit-task' &&
       ['BUTTON', 'SELECT', 'OPTION'].includes((event.target as HTMLElement | null)?.tagName ?? '')) return;
     if (isTextField(event.target)) {
@@ -867,11 +898,13 @@ export class TangrowEngineReview extends ItemView {
       event.preventDefault();
       box.click();
     } else if (key === 'e') {
-      const id = focused >= 0 ? boxes[focused]?.dataset.changeId : undefined;
-      const change = id ? this.current()?.proposal.changes.find((item) => item.id === id) : undefined;
-      if (!change || !editable(change) || this.host.engine.expired(this.current()!)) return;
+      const box = boxes[focused];
+      const edit = box && this.editActions.get(box);
+      const stored = this.current();
+      if (!edit || !stored || this.host.engine.expired(stored)
+        || !stored.proposal.changes.some(change => change.id === box.dataset.changeId)) return;
       event.preventDefault();
-      this.startEdit(change.id);
+      edit();
     } else if (event.key === 'Escape') {
       event.preventDefault();
       // The proposal stays in the run records; only the view closes.

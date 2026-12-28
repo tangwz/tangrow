@@ -14,7 +14,7 @@ import { taskReview } from '../src/engine/task-review';
 import { taskDescription, type TaskEdit } from '../src/task-edit';
 import { defaultSelected } from '../src/engine/risk';
 import type { EngineHost } from '../src/engine/types';
-import { insertionPreview } from '../src/engine/review-model';
+import { initialSelection, insertionPreview, reviewItems } from '../src/engine/review-model';
 import type { ValidationHost } from '../src/engine/validate';
 
 const path = 'Work/Tasks.md';
@@ -1244,7 +1244,13 @@ test('inline selection shares the review checks and rejects a stale toggle, draf
   const all = new Set(proposal.changes.map(c => c.id));
   const first = proposal.changes[0]!.id;
   const subset = new Set([first]);
-  assert.equal(cards.check(proposal.id, all, subset), true);
+  const initial = initialSelection(reviewItems(runtime.proposal(proposal.id)!));
+  assert.equal(initial.size, 0);
+  assert.deepEqual(cards.list()[0]?.selected, initial);
+  assert.equal(runtime.checkedItems(proposal.id), undefined, 'rendering a card is not a user choice');
+  assert.equal(cards.check(proposal.id, all, subset), false, 'an old all-checked card is stale');
+  assert.equal(cards.check(proposal.id, initial, subset), true);
+  assert.deepEqual(cards.list()[0]?.selected, subset);
   assert.deepEqual(runtime.checkedItems(proposal.id), subset);
   runtime.check(proposal.id, new Set());
   assert.equal(cards.check(proposal.id, subset, all), false);

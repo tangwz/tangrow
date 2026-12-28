@@ -116,7 +116,7 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   state: TaskCardState, retry: () => void, group?: Awaited<ReturnType<ConflictReader>>) {
   const { id, edits, undoable, reviewing, project } = entry;
   const pending = entry.state === 'pending';
-  let selected = new Set(entry.selected ?? (project ? [project.changeId] : edits.map(e => e.change.id)));
+  let selected = new Set(entry.selected ?? (project ? [project.changeId] : []));
   if (project) {
     card.createEl('strong', { text: t(pending ? 'Review project completion' : entry.state === 'expired' ? 'Expired'
       : entry.state === 'undone' ? 'Undo result' : 'Project status result') });

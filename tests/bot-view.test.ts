@@ -190,6 +190,7 @@ async function projectMemoryView(options: {
     return {
       path, exists: true, groups: sections('## ' + title + '\n- Outline (You said · 2026-12-26)\n'),
       receipts: [], history: () => [], preview: () => undefined, undo: async () => assert.fail(), authorized: active,
+      batchLimit: 1, failures: () => [], retry: async () => assert.fail(), previewMany: () => undefined,
       unconfirmed: new Map(state.linked ? [] : [[title, { path: 'Work/Atlas.md', synced: true,
         confirm: async () => { state.confirmations++; return true; } }]]),
       disconnects: new Map([[title, {

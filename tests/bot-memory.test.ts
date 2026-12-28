@@ -1,3 +1,6 @@
+import { memoryWrites } from '../src/engine/memory-writes';
+import { results } from '../src/bot/view/brief';
+import { translator } from '../src/bot/view/labels';
 import { QuestionView, preference } from '../src/bot/view/question';
 import { journalNotice, memoryPage } from '../src/bot/view/memory';
 import { BotPanel } from '../src/bot/view/panel';
@@ -64,7 +67,12 @@ async function fixture() {
     serialize: (_, body) => body,
     saveRecord: record => runtime.saveRecord(record),
     read: async file => files.get(file) ?? null,
-    create: async (file, next, guard) => { assert.ok(guard?.() && !files.has(file)); files.set(file, next); },
+    create: async (file, next, guard) => {
+      assert.ok(guard?.() && !files.has(file));
+      files.set(file, next);
+      const object = host.memory?.inspect?.(file)?.file;
+      if (object) guard?.created?.(object);
+    },
     replace: async (file, before, next, guard) => {
       if (state.race) files.set(file, before + 'manual');
       if (!guard?.() || files.get(file) !== before) return false;
@@ -89,18 +97,7 @@ async function fixture() {
     request: async () => assert.fail('no model request'),
     memory: {
       path: date => date ? log(date) : path, read: file => engine.read(file), folder: async () => {},
-      submit: async (file, grant, edit, snapshot) => {
-        const { proposal } = await runtime.submitMemory(file, grant, edit, snapshot);
-        const result = await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
-        if (!result.summary.done.length) throw Error('conflict');
-        return result.changeSetId;
-      },
-      receipts: grant => runtime.changeSets().flatMap(entry => {
-        const { record } = entry;
-        const change = record.changes[0];
-        if (change?.kind !== 'update-bot-memory' || bot.access(false) !== grant || !runtime.undoable(entry)) return [];
-        return [{ id: record.id, time: record.appliedAt, edit: grant === change.grant ? change : undefined }];
-      }),
+      ...memoryWrites(runtime, engine, () => bot.memory.scope(), () => Date.parse(day)),
       undo: async id => !!(await runtime.undo(id)).undone.length,
       log: event => runtime.appendJournal(event)
     }
@@ -134,6 +131,13 @@ test('legacy settings are inert through folder changes until review, with time, 
   assert.equal(first.briefs.approved, false);
   assert.equal(first.access(false), undefined);
   assert.equal(first.access(true), undefined);
+  let opened = 0;
+  const waiting = Object.assign(new ViewElement(), { isConnected: true });
+  memoryPage(waiting as unknown as HTMLElement, first, {} as ViewHost, key => key, () => { opened++; });
+  assert.match(waiting.text, /Pending reconfirmation/);
+  assert.doesNotMatch(waiting.text, /Existing|Fact|Approved memory/);
+  waiting.all().find(e => e.text === 'Review access again')!.click();
+  assert.equal(opened, 1);
   assert.deepEqual(host.loadLocal(key), old);
   first.stop();
   const saved = saveAccess(host, host.connections()[0]!, { ...choice, folders: ['Work'] }, false);
@@ -3050,4 +3054,435 @@ test('lookup facts accept only numeric counts and never copy arbitrary question 
 test('settings and empty preferences never become memory changes', async () => {
   const page = (await (await fixture()).bot.memory.page())!;
   for (const input of ['周末不做简报', '每天最多问 20 次', 'disable the weekend brief', '']) assert.equal(page.preview(input), undefined);
+});
+
+test('memory totals reflect visible rows only and vanish when access expires', async () => {
+  const { bot, files } = await fixture();
+  files.set(path, initial + '\n\n## My own section\n- Private');
+  const view = Object.assign(new ViewElement(), { isConnected: true });
+  const editing = memoryPage(view as unknown as HTMLElement, bot, {} as ViewHost,
+    (key, values) => key.replace(/\{(\w+)\}/g, (_, k) => String(values?.[k])), () => {});
+  await waitForView(() => view.text.includes('Existing'));
+  assert.match(view.text, /Your rules · 1.*Recorded · 2/);
+  assert.doesNotMatch(view.text, /Private/);
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: false }));
+  editing.checkAccess();
+  assert.doesNotMatch(view.text, /Existing|Recorded/);
+});
+
+test('multiline remember lets me edit and drop individual lines before a single confirmation', async () => {
+  const f = await fixture();
+  const view = Object.assign(new ViewElement(), { isConnected: true });
+  let completed = 0;
+  memoryPage(view as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {},
+    'First\r\n  \nSecond\nLast', () => { completed++; });
+  await waitForView(() => view.text.includes('Existing'));
+  const fields = () => view.all().filter(e => e.attributes['aria-label'] === 'New preference');
+  const click = (label: string) => view.all().find(e => e.tag === 'button' && e.text === label)!.click();
+  assert.deepEqual(fields().map(f => f.value), ['First', 'Second', 'Last']);
+  assert.match(view.text, /\+ - First.*\+ - Second.*\+ - Last/s);
+  fields()[1]!.value = 'Edited';
+  fields()[1]!.dispatchEvent(new Event('input'));
+  assert.ok(!view.all().some(e => e.text === 'Remember'));
+  click('Remove this draft line');
+  assert.deepEqual(fields().map(f => f.value), ['Edited', 'Last']);
+  click('Preview preference');
+  assert.equal(f.files.get(path), initial);
+  click('Remember');
+  await waitForView(() => completed === 1);
+  assert.equal(f.files.get(path), initial.replace('## About', '- Edited\r\n- Last\r\n## About'));
+  const page = (await f.bot.memory.page())!;
+  assert.equal(page.receipts.length, 2);
+  for (const id of page.receipts) assert.ok(await page.undo(id));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('memory write errors offer a local diff and a retry after reopening', async () => {
+  const f = await fixture();
+  const replace = f.engine.replace;
+  f.engine.replace = async () => { throw Error('temporary'); };
+  await assert.rejects((await f.bot.memory.page())!.preview('- Corrected', { title: 'Your rules', line: 1 })!.confirm());
+  f.engine.replace = replace;
+  assert.equal(f.files.get(path), initial);
+  assert.ok(f.runtime.retryable(f.runtime.changeSets()[0]!));
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  memoryPage(root as unknown as HTMLElement, f.restart(), {} as ViewHost, key => key, () => {});
+  await waitForView(() => root.text.includes('Existing'));
+  assert.match(root.text, /− - Existing.*\+ - Corrected/s);
+  root.all().find(el => el.text === 'Retry memory change')!.click();
+  await waitForView(() => root.text.includes('Undo latest memory change'));
+  assert.equal(f.files.get(path), initial.replace('Existing  ', 'Corrected'));
+  root.all().find(el => el.text === 'Undo latest memory change')!.click();
+  await waitForView(() => f.files.get(path) === initial);
+});
+
+test('a batch preflights duplicates, settings, unsafe content, cumulative size and the undo budget before writing', async () => {
+  const f = await fixture();
+  const page = (await f.bot.memory.page())!;
+  for (const lines of [['One', 'One'], ['One', 'Existing'], ['One', '## Heading'], ['One', '周末关闭简报'],
+    ['One', 'Two\nThree'], ['a'.repeat(1000), 'b'.repeat(1000)], Array.from({ length: 201 }, (_, i) => String(i))]) {
+    assert.equal(page.previewMany(lines), undefined);
+  }
+  assert.equal(f.files.get(path), initial);
+  assert.equal(f.runtime.changeSets().length, 0);
+});
+
+test('earlier additions keep their receipts until newer lines are undone, including EOF without a newline', async () => {
+  for (const body of [initial, '## About you\n\n## Your rules\n- Existing', null]) {
+    const f = await fixture();
+    if (body === null) {
+      f.files.delete(path);
+      const file = {};
+      f.host.memory!.inspect = key => ({ file: f.files.has(key) ? file : null, note: f.host.note(key) });
+    } else f.files.set(path, body);
+    const batch = (await f.bot.memory.page())!.previewMany(['One', 'Two'])!;
+    const saved = await batch.confirm();
+    assert.equal(saved.length, 2);
+    await assert.rejects(batch.confirm());
+    const bot = f.restart();
+    const after = (await bot.memory.page())!;
+    assert.equal(after.history()[1]?.laterRule, true);
+    assert.equal(await after.undo(saved[0]!), false);
+    assert.deepEqual((await bot.memory.page())!.receipts, [...saved].reverse());
+    assert.equal(await after.undo(saved[1]!), true);
+    assert.equal(await after.undo(saved[0]!), true);
+    assert.equal(f.files.get(path), body ?? template(path));
+  }
+});
+
+test('a batch stops on an intervening edit, permission loss, exclusion or replacement before a subsequent write', async () => {
+  for (const mode of ['edit', 'grant', 'exclusion', 'file']) {
+    const f = await memoryEditor();
+    const submit = f.host.memory!.submit;
+    f.host.memory!.submit = async (...args) => {
+      const id = await submit(...args);
+      if (mode === 'edit') f.files.set(path, f.files.get(path) + 'manual');
+      if (mode === 'grant') f.state.grant = null;
+      if (mode === 'exclusion') f.scope.excluded = true;
+      if (mode === 'file') f.scope.file = {};
+      return id;
+    };
+    const batch = (await f.bot.memory.page())!.previewMany(['One', 'Two', 'Three'])!;
+    assert.equal((await batch.confirm()).length, 1, mode);
+    assert.equal(f.files.get(path), initial.replace('## About', '- One\r\n## About') + (mode === 'edit' ? 'manual' : ''));
+  }
+});
+
+test('failed memory receipts require current authorization, exact text, same device and live window', async () => {
+  for (const mode of ['text', 'excluded', 'revoked', 'renewed', 'expired', 'other-device']) {
+    const f = await memoryEditor();
+    const replace = f.engine.replace;
+    f.engine.replace = async () => { throw Error('disk'); };
+    await assert.rejects((await f.bot.memory.page())!.preview('Failed draft')!.confirm());
+    f.engine.replace = replace;
+    const page = (await f.bot.memory.page())!;
+    const { id } = page.failures()[0]!;
+    if (mode === 'text') f.files.set(path, initial + 'manual');
+    if (mode === 'excluded') f.scope.excluded = true;
+    if (mode === 'revoked') f.state.grant = null;
+    if (mode === 'renewed') {
+      await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+      await f.bot.confirm(await f.bot.review(choice), choice);
+    }
+    if (mode === 'expired') Object.assign(f.host.memory!, memoryWrites(f.runtime, f.engine, () => f.bot.memory.scope(), () => Date.parse(day) + 7 * 86400000));
+    if (mode === 'other-device') f.runtime.ownDevice = () => false;
+    assert.deepEqual((await f.bot.memory.page())?.failures() ?? [], [], mode);
+    assert.equal(await page.retry(id), false, mode);
+    assert.equal(f.files.get(path), initial + (mode === 'text' ? 'manual' : ''));
+  }
+});
+
+test('manual approval, batch and retry check the file object even after the writing receipt is persisted', async () => {
+  for (const mode of ['manual', 'batch', 'retry']) {
+    const f = await memoryEditor();
+    if (mode === 'retry') {
+      const replace = f.engine.replace;
+      f.engine.replace = async () => { throw Error('disk'); };
+      await assert.rejects((await f.bot.memory.page())!.preview('Failed draft')!.confirm());
+      f.engine.replace = replace;
+    }
+    let replaced = false;
+    const save = f.engine.saveRecord;
+    f.engine.saveRecord = async record => {
+      await save(record);
+      if (Object.values(record.items).some(item => item.status === 'writing')) {
+        replaced = true;
+        f.scope.file = {};
+      }
+    };
+    const page = (await f.bot.memory.page())!;
+    if (mode === 'manual') await assert.rejects(page.preview('One')!.confirm());
+    if (mode === 'batch') assert.deepEqual(await page.previewMany(['One', 'Two'])!.confirm(), []);
+    if (mode === 'retry') assert.equal(await page.retry(page.failures()[0]!.id), false);
+    assert.ok(replaced);
+    assert.equal(f.files.get(path), initial);
+    assert.deepEqual(page.failures(), []);
+    assert.deepEqual((await f.bot.memory.page())!.failures(), []);
+  }
+});
+
+test('lost completion receipt during a batch asks to verify the next line and never resumes later lines by itself', async () => {
+  const f = await fixture();
+  const save = f.engine.saveRecord;
+  f.engine.saveRecord = async record => {
+    if (Object.values(record.items).some(item => item.status === 'done')) throw Error('closing');
+    await save(record);
+  };
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {}, 'One\nTwo');
+  await waitForView(() => !!root.all().find(e => e.text === 'Remember'));
+  root.all().find(e => e.text === 'Remember')!.click();
+  await waitForView(() => root.text.includes('Check the next line'));
+  f.engine.saveRecord = save;
+  const bot = f.restart();
+  await f.runtime.recover();
+  assert.equal(f.files.get(path), initial.replace('## About', '- One\r\n## About'));
+  assert.equal((await bot.memory.page())!.receipts.length, 1);
+});
+
+test('renewed access hides old diffs without losing the required order for undoing additions', async () => {
+  const f = await fixture();
+  const ids = await (await f.bot.memory.page())!.previewMany(['First', 'Last'])!.confirm();
+  await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+  await f.bot.confirm(await f.bot.review(choice), choice);
+  const page = (await f.bot.memory.page())!;
+  assert.ok(page.history().every(item => !item.edit));
+  assert.equal(await page.undo(ids[0]!), false);
+  await assert.rejects(f.runtime.undo(ids[0]!));
+  assert.ok(await page.undo(ids[1]!));
+  assert.ok(await page.undo(ids[0]!));
+  assert.equal(f.files.get(path), initial);
+});
+
+test('a batch cannot adopt a replacement made while the first create receipt is saving', async () => {
+  const f = await memoryEditor();
+  f.files.delete(path);
+  const save = f.engine.saveRecord;
+  let swapped = false;
+  f.engine.saveRecord = async record => {
+    await save(record);
+    if (!swapped && Object.values(record.items).some(item => item.status === 'done')) {
+      swapped = true;
+      f.scope.file = {};
+    }
+  };
+  const page = (await f.bot.memory.page())!;
+  const ids = await page.previewMany(['One', 'Two'])!.confirm();
+  assert.ok(swapped);
+  assert.equal(ids.length, 1);
+  assert.equal(f.files.get(path), template(path).replace('## About', '- One\n## About'));
+});
+
+test('a brief metadata gap during a partial batch hides the draft, then restores only pending rows and their warning', async () => {
+  const f = await memoryEditor();
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  const editing = memoryPage(root as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {}, 'One\nTwo');
+  const submit = f.host.memory!.submit;
+  f.host.memory!.submit = async (...args) => {
+    const id = await submit(...args);
+    f.scope.cached = false;
+    editing.checkAccess();
+    return id;
+  };
+  await waitForView(() => !!root.all().find(e => e.text === 'Remember'));
+  root.all().find(e => e.text === 'Remember')!.click();
+  await waitForView(() => !f.scope.cached && !root.querySelectorAll('input').length);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(root.text, /One|Two|Existing/);
+  f.scope.cached = true;
+  editing.checkAccess();
+  await waitForView(() => !!root.querySelectorAll('input').length);
+  assert.equal(root.querySelectorAll('input')[0]!.value, 'Two');
+  assert.match(root.text, /Check the next line/);
+  assert.equal(f.files.get(path), initial.replace('## About', '- One\r\n## About'));
+});
+
+test('brief day link counts the visible decision once after a correction and follows the current memory note', async () => {
+  const f = await automatic();
+  const record = f.bot.facts.capture()!;
+  assert.ok(await record('例子用 12 月那次', f.row));
+  assert.ok(await record('例子换成 11 月那次', f.row));
+  f.state.day = '2026-12-27';
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [], firstTask: 0, firstStep: '' } };
+  };
+  const bot = f.restart();
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.facts.count(bot.briefs.factBatch), 2);
+  const initialNote = f.files.get(path)!;
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  }) });
+  const days: string[] = [];
+  const view = results(root as unknown as HTMLElement, bot, translator(() => 'en'), assert.fail, false, date => days.push(date));
+  await waitForView(() => root.text.includes('Yesterday’s log'));
+  await waitForView(() => root.text.includes('Recorded yesterday · 1'));
+  const button = () => root.querySelectorAll('button').find(el => el.text.includes('View memory'));
+  assert.match(root.text, /Memory changes in this batch · 2/);
+  button()!.click();
+  assert.deepEqual(days, [day]);
+  const before = f.host.note;
+  f.host.note = file => ({ ...before(file)!, revision: 'v2' });
+  f.files.set(path, initialNote.replace('You said · ' + day, 'You said · 2026-12-24'));
+  view.render();
+  assert.equal(button(), undefined);
+  assert.doesNotMatch(root.text, /Memory changes/);
+  assert.match(root.text, /Yesterday’s log/);
+  view.destroy();
+});
+
+test('the dated brief link uses the previous permitted log without an event batch and drops a stale read', async () => {
+  const f = await automatic();
+  const previous = '2026-12-23';
+  f.files.set(log(previous), '## What happened today\n- Ordinary fact\n');
+  f.files.set(path, '## Your rules\n- Rule (You said · 2026-12-23)\n## About you\n- One (You said · 2026-12-23)\n'
+    + '- Earlier (You said · 2026-12-22)\n- Two（我看到的 · 2026-12-23）\n## Other\n- Not visible (You said · 2026-12-23)\n');
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+  };
+  const bot = f.bot;
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.briefs.factBatch, undefined);
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  }) });
+  const days: string[] = [];
+  const view = results(root as unknown as HTMLElement, bot, translator(() => 'en'), assert.fail, false, date => days.push(date));
+  await waitForView(() => root.text.includes('Recorded on 2026-12-23 · 2'));
+  assert.doesNotMatch(root.text, /yesterday|Memory changes/);
+  const link = root.querySelectorAll('button').find(el => el.text.includes('View memory'))!;
+  link.click();
+  assert.deepEqual(days, [previous]);
+  const original = f.host.note;
+  const pending = Promise.withResolvers<string>();
+  let reads = 0;
+  f.host.memory!.read = async () => { reads++; return pending.promise; };
+  f.host.note = file => ({ ...original(file)!, revision: 'v2' });
+  view.render();
+  view.render();
+  assert.equal(reads, 1);
+  f.host.note = file => file === path ? { ...original(file)!, fields: { tangrow_ai: false } } : original(file);
+  view.render();
+  link.click();
+  pending.resolve(f.files.get(path)!);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.deepEqual(days, [previous]);
+  assert.doesNotMatch(root.text, /View memory|Recorded on|Memory changes/);
+  assert.match(root.text, /Previous log · 12-23/);
+  f.files.delete(log(previous));
+  view.render();
+  assert.doesNotMatch(root.text, /Previous log/);
+  view.destroy();
+});
+
+test('a revoked internal memory preview can never surface as a pending change in shared review', async () => {
+  const f = await fixture();
+  const submit = f.runtime.submitMemory.bind(f.runtime);
+  let queued = '';
+  f.runtime.submitMemory = async (...args) => {
+    const stored = await submit(...args);
+    queued = stored.proposal.id;
+    await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
+    return stored;
+  };
+  await assert.rejects((await f.bot.memory.page())!.preview('- Sensitive change', { title: 'Your rules', line: 1 })!.confirm());
+  assert.ok(queued);
+  for (const reload of [false, true]) {
+    if (reload) f.restart();
+    assert.equal(f.files.get(path), initial);
+    assert.equal(f.runtime.proposals().length, 0);
+    assert.equal(f.runtime.proposal(queued), undefined);
+    assert.equal(f.runtime.pendingCount(), 0);
+  }
+});
+
+test('shared retry preserves the memory review identity and never writes the previous language fallback', async () => {
+  for (const mode of ['path', 'file', 'grant', 'snapshot', 'unchanged']) {
+    const f = await memoryEditor();
+    const replace = f.engine.replace;
+    f.engine.replace = async () => { throw Error('temporary'); };
+    await assert.rejects((await f.bot.memory.page())!.preview('New rule')!.confirm());
+    f.engine.replace = replace;
+    const entry = f.runtime.changeSets()[0]!;
+    await assert.rejects(f.runtime.retry(entry.record.id));
+    const retry = f.runtime.reviewMemoryRetry?.(entry);
+    assert.ok(retry);
+    if (mode === 'path') f.scope.path = 'Support/Bot 记忆.md';
+    if (mode === 'file') f.scope.file = {};
+    if (mode === 'grant') f.state.grant = null;
+    if (mode === 'snapshot') f.files.set(path, initial + 'Manual');
+    if (mode === 'unchanged') {
+      assert.equal((await retry()).done.length, 1);
+      assert.match(f.files.get(path)!, /New rule/);
+      assert.equal((await f.runtime.undo(entry.record.id)).undone.length, 1);
+    } else {
+      await assert.rejects(retry());
+      if (mode === 'path' || mode === 'grant') assert.equal(f.runtime.reviewMemoryRetry?.(entry), undefined);
+    }
+    assert.equal(f.files.get(path), initial + (mode === 'snapshot' ? 'Manual' : ''), mode);
+  }
+});
+
+test('a temporary read error on the dated brief link can recover on the next render without a changed file', async () => {
+  const f = await automatic();
+  const previous = '2026-12-23';
+  f.files.set(log(previous), '## What happened today\n- A fact\n');
+  f.files.set(path, '## About you\n- One (You said · 2026-12-23)\n');
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+  };
+  assert.equal(await f.bot.briefs.refresh(true), 'prepared');
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  }) });
+  const read = f.host.memory!.read;
+  let reads = 0;
+  f.host.memory!.read = async (...args) => {
+    if (args[0] === path && !reads++) throw Error('temporarily unavailable');
+    return read(...args);
+  };
+  const view = results(root as unknown as HTMLElement, f.bot, translator(() => 'en'), assert.fail, false, () => {});
+  try {
+    await waitForView(() => reads === 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(root.text, /View memory/);
+    view.render();
+    await waitForView(() => root.text.includes('Recorded on 2026-12-23 · 1'));
+    assert.equal(reads, 2);
+  } finally { view.destroy(); }
+});
+
+test('recovery does not replay an interrupted manual retry without the reviewed file identity', async () => {
+  for (const mode of ['previous-language', 'same-path-copy', 'already-written']) {
+    const f = await memoryEditor();
+    const replace = f.engine.replace;
+    f.engine.replace = async () => { throw Error('temporary'); };
+    await assert.rejects((await f.bot.memory.page())!.preview('Only reviewed')!.confirm());
+    f.engine.replace = replace;
+    const entry = f.runtime.changeSets()[0]!;
+    const retry = f.runtime.reviewMemoryRetry!(entry)!;
+    const save = f.engine.saveRecord;
+    f.engine.saveRecord = async record => {
+      const status = Object.values(record.items)[0]!.status;
+      if (mode === 'already-written' && status === 'done') throw Error('after write');
+      await save(record);
+      if (mode !== 'already-written' && status === 'writing') throw Error('before write');
+    };
+    await assert.rejects(retry(), /before write|after write/);
+    f.engine.saveRecord = save;
+    if (mode === 'previous-language') f.scope.path = 'Support/Bot 记忆.md';
+    if (mode === 'same-path-copy') f.scope.file = {};
+    const bot = f.restart();
+    await f.runtime.recover();
+    await f.runtime.recover();
+    if (mode === 'already-written') {
+      assert.equal(f.files.get(path)!.split('Only reviewed').length, 2);
+      assert.ok(await (await bot.memory.page())!.undo(entry.record.id));
+    }
+    assert.equal(f.files.get(path), initial, mode);
+  }
 });

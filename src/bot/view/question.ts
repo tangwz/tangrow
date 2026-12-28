@@ -552,7 +552,7 @@ export class QuestionView {
       : this.t(value ? 'Include weekend briefs' : 'Skip weekend briefs');
   }
 
-  private async submit() {
+  private async submit(continueAsQuestion = false) {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
     const revision = this.revision;
@@ -615,6 +615,30 @@ export class QuestionView {
       this.brief();
       return;
     }
+    // A second mention is still a draft. Offer a local preview before preparing
+    // a request, and let the user explicitly take the ordinary question path.
+    if (!continueAsQuestion && this.remember && !this.conversation && this.key === 'main' && !selected.length) {
+      const quote = draft.trim();
+      const rule = suggestedRule(quote);
+      const now = Date.now();
+      if (rule && this.thread.turns.some(turn => turn.at <= now && turn.at > now - 7 * 86400000
+        && !turn.selected.length && turn.outcome?.state === 'done' && turn.outcome.requests
+        && !turn.outcome.steps.some(step => step.suspicious) && suggestedRule(turn.question.trim()) === rule)) {
+        this.preview?.remove();
+        const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+        const valid = () => !this.disposed && !this.composition && this.preview === card && revision === this.revision
+          && this.thread?.draft === draft && !this.thread.selected.length;
+        note(card, this.t('You mentioned this twice. Preview it for Your rules?'));
+        if (this.bot && !this.bot.access(false)) {
+          button(card, this.t('Review access again'), () => { if (valid()) this.manage(); });
+        } else button(card, this.t('Preview preference'), () => { if (valid()) this.remember?.(quote, draft); });
+        button(card, this.t('Continue asking'), () => { if (valid()) void this.submit(true); });
+        this.cancel(card);
+        this.scroll(card);
+        card.focus({ preventScroll: true });
+        return;
+      }
+    }
     this.preview?.remove();
     this.waiting = true;
     this.sync();
@@ -655,15 +679,6 @@ export class QuestionView {
         }
         const result = await capture?.(turn.question, undefined, hint).catch(() => undefined);
         if (result && !this.disposed && this.bot) factNotice(this.feed, this.bot, this.t, result);
-        const quote = turn.question.trim();
-        if (!this.disposed && this.remember && (suggestRule(quote) || ruleIntent(quote)) && this.thread?.turns.filter(t =>
-          t.at <= turn.at && t.at > turn.at - 7 * 86400000 && !t.selected.length && t.question.trim() === quote
-          && t.outcome?.state === 'done' && t.outcome.requests && !t.outcome.steps.some(step => step.suspicious)).length === 2) {
-          const offer = this.feed.createDiv({ cls: 'tangrow-bot-card' });
-          note(offer, this.t('You mentioned this twice. Preview it for Your rules?'));
-          button(offer, this.t('Preview preference'), () => this.remember?.(quote, ''));
-          button(offer, this.t('No thanks'), () => offer.remove());
-        }
         this.scroll(this.latestAnswer);
       }
       if (turn.outcome?.blocks.length && this.conversation) {
@@ -734,6 +749,11 @@ export class QuestionView {
     }
     refresh();
   }
+}
+
+function suggestedRule(text: string) {
+  if (/[?？]|哪些|什么|怎么|为什么|是否|哪天|几[个条件]|吗|呢/u.test(text)) return;
+  return ruleIntent(text)?.rule ?? (suggestRule(text) ? text : undefined);
 }
 
 export function preference(text: string) {

@@ -11,6 +11,7 @@ import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import { pruneLegacyBotRuns, separateLegacyBotRuns, type LegacyBotRuns } from './legacy-bot-runs';
+import { newerRule } from './memory-writes';
 import {
   compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal, type StoredRuns
@@ -20,7 +21,7 @@ import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import { reviewedChanges, type PileApproval } from './pile-approval';
-import { checkedMemory, type MemoryEdit } from './memory-patch';
+import { checkedMemory, projectMove, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { validateChanges, type ValidationHost } from './validate';
@@ -251,7 +252,13 @@ export class EngineRuntime {
   private changes = 0;
   private changed(): void { this.changes++; this.deps.notify(); }
 
-  proposals(): StoredProposal[] { return this.runs.proposals.map(clone); }
+  proposals(): StoredProposal[] {
+    ownerBot: {
+      // Only the private memory preview can approve this proposal, even after restart.
+      return this.runs.proposals.filter(e => e.proposal.taskId !== 'update-bot-memory').map(clone);
+    }
+    return this.runs.proposals.map(clone);
+  }
 
   /**
    * Items checked in each proposal, shared by every place that shows it: the review and the conversation it was run
@@ -274,13 +281,17 @@ export class EngineRuntime {
   }
   proposal(id: string): StoredProposal | undefined {
     const stored = this.runs.proposals.find((entry) => entry.proposal.id === id);
+    ownerBot: if (stored?.proposal.taskId === 'update-bot-memory') return;
     return stored ? clone(stored) : undefined;
   }
   /**
    * Proposals that can still be applied or started; expired ones are listed by `proposals()` only. A read-only result
    * has nothing to confirm, so it is not counted (docs/AI-ENGINE.md 8.6).
    */
-  pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
+  pendingCount(): number {
+    ownerBot: return this.runs.proposals.filter(e => e.proposal.taskId !== 'update-bot-memory' && !this.expired(e) && proposalActionable(e)).length;
+    return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length;
+  }
   expired(entry: StoredProposal): boolean {
     ownerBot: if (entry.proposal.taskId === 'edit-task' && this.taskScope && !this.taskScope.visible(entry.proposal.changes, true)) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.relaySchedule
@@ -955,6 +966,7 @@ export class EngineRuntime {
       ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
         throw new Error(ACCESS_REQUIRED);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
+        if (newerRule(entry, this.runs.changeSets.slice().reverse())) throw new Error('Undo newer rules first.');
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
         if (entry.source !== 'bot' || change?.kind !== 'update-bot-memory' || !grant
@@ -968,6 +980,8 @@ export class EngineRuntime {
     });
     return this.withReceipt(operation, changeSetId);
   }
+
+  declare reviewMemoryRetry?: (entry: StoredChangeSet) => (() => Promise<ApplySummary>) | undefined;
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
@@ -991,6 +1005,10 @@ export class EngineRuntime {
       const record = clone(entry.record);
       ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(record.taskId)) throw new Error(ACCESS_REQUIRED);
       ownerBot: if (record.taskId === 'edit-task' && !this.retryable(entry)) throw new Error('Nothing here can be retried.');
+      ownerBot: if (record.taskId === 'update-bot-memory') {
+        const change = record.changes[0];
+        if (change?.kind !== 'update-bot-memory' || !this.deps.host.memoryReview?.(change.id)?.check()) throw new Error(ACCESS_REQUIRED);
+      }
       if (!retryFailedItems(record)) throw new Error('Nothing here can be retried.');
       await this.saveRecord(record);
       const summary = await applyChangeSet(record, this.deps.host);
@@ -1021,7 +1039,13 @@ export class EngineRuntime {
             // A restarted pile may have lost consent. Recognize completed writes
             // for undo, but never replay an interrupted write without fresh approval.
             let guard: (() => boolean) | undefined;
-            ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(record.taskId)) guard = () => false;
+            ownerBot: if (entry.source === 'bot') {
+              // A manual memory preview is tied to a live file object. A
+              // restart can recognize its persisted result, not reapply it.
+              const edit = record.changes[0];
+              if (['para-file', 'distill-cards'].includes(record.taskId)
+                || edit?.kind === 'update-bot-memory' && !edit.fact && !projectMove(edit)) guard = () => false;
+            }
             await applyChangeSet(record, this.deps.host, guard);
             resumed.push(record.id);
           }

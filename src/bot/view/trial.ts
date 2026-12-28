@@ -49,6 +49,9 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   if (!settings.active) note(daily, t('Paused'));
   else if (!settings.brief) note(daily, t('Manual briefs are still available.'));
 
+  const resume = settings.active && settings.brief && automatic && briefs.skippedToday
+    ? note(daily, t('Automatic briefs resume at the next scheduled time.')) : undefined;
+
   const follow = row();
   check(follow, t('Proactive questions · up to 5 a day'), followAllowed && settings.questions !== false, questions => {
     if (questions && !followAllowed) actions.consent();
@@ -57,7 +60,10 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
 
   const memory = row();
   memory.createEl('h4', { text: t('Memory') });
-  note(memory, grants?.memory ? t('Approved memory') : t('Reading is off.'));
+  const pending = grants?.memory && !bot.access(false);
+  note(memory, pending ? t('Pending reconfirmation. Review access before editing memory.') :
+    grants?.memory ? t('Approved memory') : t('Reading is off.'));
+  if (pending) button(memory, t('Review access again'), actions.consent);
   note(memory, grants?.autoMemory ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is off. Edits need your confirmation.'));
   button(memory, t('Change automatic memory'), actions.consent);
   button(memory, t('Open memory'), actions.memory);
@@ -86,7 +92,20 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   for (const limit of [20, 40, 60] as const) select.createEl('option', { text: String(limit), value: String(limit) });
   select.value = String(settings.limit);
   select.addEventListener('change', () => change({ limit: Number(select.value) as 20 | 40 | 60 }));
-  void briefs.usage().then(result => {
+  // A late read must never replace a newer count or reset the user's other fields.
+  let revision = 0;
+  let day = briefs.usageDay;
+  async function refreshUsage() {
+    day = briefs.usageDay;
+    const ticket = ++revision;
+    if (resume) resume.hidden = !briefs.skippedToday;
+    const result = await briefs.usage().catch(() => undefined);
+    if (ticket !== revision) return;
+    details.empty();
+    if (!result) {
+      amount.textContent = t('Usage unavailable');
+      return;
+    }
     amount.textContent = t('Daily usage · {used} of {limit} background requests', { used: result.used, limit: settings.limit });
     if (!result.used) return;
     if (result.tokens === undefined) {
@@ -96,6 +115,34 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     note(details, t('Background tokens reported today · {tokens}', { tokens: result.tokens }));
     if (result.reported < result.used) note(details, t('Only reported tokens are included. Full counts are available for {reported} of {used} requests.',
       { reported: result.reported, used: result.used }));
-  }).catch(() => { amount.textContent = t('Usage unavailable'); });
+  }
+  // A paused scheduler has no clock watcher. Keep just this visible day's
+  // local counter up to date, including after sleep or a time-zone change.
+  const doc = body.ownerDocument;
+  const win = doc?.defaultView;
+  let midnight: number | undefined;
+  function checkDay() {
+    if (!win) return;
+    if (day !== briefs.usageDay) void refreshUsage();
+    const now = new Date();
+    const next = new Date(now).setHours(24, 0, 0, 0);
+    win.clearTimeout(midnight);
+    midnight = win.setTimeout(checkDay, next - now.getTime());
+  }
+  win?.addEventListener('focus', checkDay);
+  doc?.addEventListener('visibilitychange', checkDay);
+  checkDay();
+  const services = [briefs, bot.piles, bot.delegate];
+  for (const service of services) service?.addEventListener('change', refreshUsage);
+  briefs.addEventListener('usage', refreshUsage);
+  void refreshUsage();
   note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
+  return () => {
+    revision++;
+    win?.clearTimeout(midnight);
+    win?.removeEventListener('focus', checkDay);
+    doc?.removeEventListener('visibilitychange', checkDay);
+    for (const service of services) service?.removeEventListener('change', refreshUsage);
+    briefs.removeEventListener('usage', refreshUsage);
+  };
 }
