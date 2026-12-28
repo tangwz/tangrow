@@ -72,7 +72,8 @@ async function click(label) {
   const result = await evaluate(`
     const panel = document.querySelector('.tangrow-bot-view');
     const label = ${JSON.stringify(label)};
-    const control = [...panel.querySelectorAll('button,input[type=checkbox]')].find(e =>
+    const tab = [...panel.querySelectorAll('.tangrow-bot-tabs button')].find(e => e.getAttribute('aria-label')?.startsWith(label));
+    const control = tab ?? [...panel.querySelectorAll('button,input[type=checkbox]')].find(e =>
       (e.tagName === 'BUTTON' ? e.innerText.trim() : e.parentElement.innerText.trim()).startsWith(label));
     if (!control || control.disabled) return panel.innerText;
     if (!control.checked) control.click();
@@ -125,6 +126,15 @@ try {
   assert.deepEqual(consent.find(i => i[0].includes('自动记下')).slice(1),[false,true]);
   for (const label of ['在本机为已确认','自动记下','同意并建立']) await click(label);
   await wait(1300);
+  const tabs = await evaluate(`return [...${panel}.querySelectorAll('.tangrow-bot-tabs button')].map(tab => ({
+    name: tab.title,
+    labeled: !!tab.title && tab.getAttribute('aria-label')?.startsWith(tab.title),
+    iconOnly: !!tab.querySelector('svg') && /^[0-9]*$/u.test(tab.innerText.trim()),
+    active: tab.getAttribute('aria-pressed') === 'true'
+  }))`);
+  assert.equal(new Set(tabs.map(tab => tab.name)).size, 3);
+  assert.ok(tabs.every(tab => tab.labeled && tab.iconOnly));
+  assert.deepEqual(tabs.map(tab => tab.active), [true, false, false]);
   const send = async (text, requests = 1) => {
     const n = await evaluate('return sent.length');
     await evaluate(`

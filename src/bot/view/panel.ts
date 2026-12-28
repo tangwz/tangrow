@@ -28,6 +28,16 @@ export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStat
   };
 }
 
+function tabBadge(tab: HTMLButtonElement) {
+  const badge = tab.createSpan();
+  return (count: number) => {
+    const text = count ? String(count) : '';
+    if (badge.textContent === text) return;
+    badge.textContent = text;
+    tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
+  };
+}
+
 export class BotPanel {
   private readonly root: HTMLElement;
   private readonly chat: ReturnType<ViewHost['chat']>;
@@ -40,11 +50,11 @@ export class BotPanel {
   private mounted = false;
   private connected = false;
   private summary?: HTMLElement;
-  private badge?: HTMLElement;
+  private setUnreadCount?: (count: number) => void;
   private settingsKey = '';
   private releasePiles?: () => void;
   private releaseAssignments?: ReturnType<typeof assignments>;
-  private decisions?: HTMLElement;
+  private setDecisionCount?: (count: number) => void;
   delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
@@ -154,15 +164,14 @@ export class BotPanel {
       return;
     }
     if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
-    if (this.decisions) this.decisions.textContent = this.bot.delegate?.count ? String(this.bot.delegate.count) : '';
+    this.setDecisionCount?.(this.bot.delegate?.count ?? 0);
     const page = this.summary && briefs.page(false);
     if (this.summary) {
       const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
       if (this.summary.textContent !== title) this.summary.textContent = title;
       this.summary.hidden = !title;
     }
-    const count = Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0);
-    if (this.badge) this.badge.textContent = count ? String(count) : '';
+    this.setUnreadCount?.(Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
   showTasks() { if (this.bot.established) this.show('main'); }
 
@@ -257,13 +266,10 @@ export class BotPanel {
       ['main', 'Chats', 'messages-square'], ['assigned', 'Tasks', 'list-checks'], ['results', 'Results', 'files']
     ] as const) {
       const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
-      const item = button(nav, '', () => this.show(page));
-      const symbol = item.createSpan({ attr: { 'aria-hidden': 'true' } });
-      this.host.setIcon(symbol, icon);
-      item.createSpan({ text: this.t(label) });
+      const item = this.icon(nav, icon, this.t(label), () => this.show(page));
       item.setAttribute('aria-pressed', String(active));
-      if (page === 'assigned') this.decisions = item.createSpan();
-      if (page === 'results') this.badge = item.createSpan();
+      if (page === 'assigned') this.setDecisionCount = tabBadge(item);
+      if (page === 'results') this.setUnreadCount = tabBadge(item);
     }
   }
 
@@ -282,7 +288,7 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
-    this.summary = this.badge = undefined;
+    this.summary = this.setDecisionCount = this.setUnreadCount = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
