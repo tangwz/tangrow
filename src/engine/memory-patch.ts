@@ -26,9 +26,11 @@ export function knownMemorySection(section: string) {
 const fold = (name: string) => name.normalize().toLowerCase();
 const unsafeMarkdown = /^---|\r(?!\n)|\x00|<!--|%%|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu;
 
+export const unlinkedProject = 'unlinked';
+
 function validReference(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  const stamp = /^[a-f0-9]{64}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3})$/u.exec(value)?.[1];
+  const stamp = /^[a-f0-9]{64}:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3})(?::[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})?$/u.exec(value)?.[1];
   if (!stamp) return false;
   const date = new Date(stamp + 'Z');
   return Number.isFinite(date.getTime()) && date.toISOString() === stamp + 'Z';
@@ -46,7 +48,7 @@ function projectHeading(value: unknown) {
   if (typeof value !== 'string') return;
   const match = /^## ((?:\u9879\u76ee|Project) · )([^<>]*[^\s<>])(?: <!-- tangrow_bot_project:v1:([^\s<>]+) -->)?([ \t]*)$/u.exec(value);
   if (match && plainEntry(match[2]) && match[2].trim() === match[2] && !/[/\\#*|]|tangrow_bot_project:/iu.test(match[2])
-    && (match[3] === undefined || validReference(match[3]))) {
+    && (match[3] === undefined || match[3] === unlinkedProject || validReference(match[3]))) {
     return { prefix: match[1]!, name: match[2], reference: match[3], suffix: match[4]! };
   }
 }
@@ -87,9 +89,12 @@ export function projectMove(edit: MemoryEdit) {
   if (edit.fact || edit.prefix || edit.original === edit.replacement) return;
   const before = projectHeading(edit.original);
   const after = projectHeading(edit.replacement);
-  if (before && after && before.prefix === after.prefix && before.suffix === after.suffix
-    && (!before.reference || sameProject(before.reference, after.reference))
-    && edit.section === after.prefix + after.name) return { from: before.name, to: after.name };
+  if (!before || !after || before.prefix !== after.prefix || before.suffix !== after.suffix
+    || edit.section !== after.prefix + after.name) return;
+  if (before.reference === unlinkedProject || after.reference === unlinkedProject) {
+    if (!before.reference || !after.reference || before.name !== after.name) return;
+  } else if (before.reference && !sameProject(before.reference, after.reference)) return;
+  return { from: before.name, to: after.name };
 }
 
 export function factInSection(edit: MemoryEdit, section: string, content?: string): MemoryEdit | undefined {
@@ -167,7 +172,7 @@ function sectionGroups(content: string, projects: ReturnType<typeof projectIndex
 const ruleLimit = 2000;
 
 export function projectHeadingEdit(content: string, from: string, to: string, reference?: string): MemoryEdit | null {
-  if (reference !== undefined && !validReference(reference)) return null;
+  if (reference !== undefined && reference !== unlinkedProject && !validReference(reference)) return null;
   const projects = projectIndex(content);
   if (fold(from) !== fold(to) && projects.names.has(fold(to))) return null;
   for (const { rows, start } of sectionGroups(content, projects)) {

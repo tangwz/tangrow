@@ -1,6 +1,7 @@
 import { canonicalEntityNames, normalizeReportStatus } from '../report-metrics';
 import { digest } from '../engine/chat';
 import { journalTag } from '../engine/journal';
+import { unlinkedProject } from '../engine/memory-patch';
 import { normalizePath } from '../engine/validate';
 import type { BotHost, BotIndex } from './host';
 import { localMemoryGrant } from './store';
@@ -58,7 +59,7 @@ function stamp(host: BotHost) {
 }
 
 export function projectReference(host: BotHost, fingerprint: string) {
-  return fingerprint + ':' + stamp(host);
+  return fingerprint + ':' + stamp(host) + ':' + crypto.randomUUID();
 }
 
 function binding(host: Storage, index: BotIndex, project: Project, livePath = project.path) {
@@ -90,6 +91,7 @@ function readMarker(host: Storage, name: string) {
 }
 
 export function historyBoundary(host: Storage, index: BotIndex, name: string, reference?: string) {
+  if (reference === unlinkedProject) return;
   if (reference) {
     const matches = index.projects.filter(p => p.name.normalize().toLowerCase() === name.normalize().toLowerCase());
     if (matches.length !== 1 || matches[0]?.name !== name || projectFingerprint(index, matches[0].notePath) !== reference.slice(0, 64)) return;
@@ -113,7 +115,7 @@ function mark(host: BotHost, name: string, state: string) {
 }
 
 function bind(host: BotHost, name: string, scope: string) {
-  return mark(host, name, projectReference(host, scope) + ':' + crypto.randomUUID());
+  return mark(host, name, projectReference(host, scope));
 }
 
 export function retireProject(host: BotHost, name: string) {

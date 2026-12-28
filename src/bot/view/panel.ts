@@ -47,6 +47,7 @@ export class BotPanel {
   private unwatchStatusBar?: () => void;
   private revision = 0;
   private waiting = false;
+  private checkPreview?: () => boolean;
   private mounted = false;
   private connected = false;
   private selected?: BriefStart;
@@ -125,6 +126,7 @@ export class BotPanel {
     this.refreshStart = this.selected = undefined;
     this.question?.destroy();
     this.releaseJournal?.();
+    this.checkPreview = undefined;
     this.memoryEditing = undefined;
     this.revision++;
     this.unsubscribe?.();
@@ -153,6 +155,7 @@ export class BotPanel {
 
   private readonly updateBrief = () => {
     if (!this.mounted) return;
+    this.checkPreview?.();
     if (!this.bot.established) {
       this.refreshStart?.();
       return;
@@ -298,6 +301,7 @@ export class BotPanel {
 
   private show(page: Page, action?: 'prepare' | 'pile', seed = '', draft?: string, row?: Row | Row[], kind?: 'relay' | 'proactive', reviewDay?: string) {
     if (!this.mounted || this.bot.established && this.memoryEditing?.()) return;
+    this.checkPreview = undefined;
     this.memoryEditing = undefined;
     this.delayedLanguage = false;
     const moveFocus = this.page !== page && this.root.contains(this.root.ownerDocument.activeElement);
@@ -321,6 +325,7 @@ export class BotPanel {
     const revision = ++this.revision;
     this.root.empty();
     this.header();
+    this.root.createEl('style', { text: panelStyles });
     const body = this.root.createDiv({ cls: 'tangrow-bot-body', attr: { tabindex: '-1' } });
     const t = this.t;
     switch (page) {
@@ -466,6 +471,15 @@ export class BotPanel {
         button(body, this.t('Check again'), () => this.show('consent'));
         return;
       }
+      this.checkPreview = () => {
+        if (this.bot.previewCurrent(review)) return true;
+        this.checkPreview = undefined;
+        body.empty();
+        note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
+        button(body, this.t('Review again'), () => this.show('consent'));
+        return false;
+      };
+      if (!this.checkPreview()) return;
       note(body, this.t('Read access does not approve task edits. Only your separate approval can change a task line.'));
       consent(body, this.t, review, this.bot.grants, {
         settings: () => this.host.openSettings(),
@@ -495,3 +509,49 @@ export class BotPanel {
     }
   }
 }
+
+const panelStyles = `
+.tangrow-bot-view .tangrow-bot-suggestion > :first-child {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.tangrow-bot-view .tangrow-bot-suggestion strong { min-width: 0; }
+@container (min-width: 235px) {
+  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-actions { flex-direction: row; }
+  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-action { flex: 1 1 5em; }
+}
+.tangrow-bot-view button.tangrow-brief-original {
+  display: block;
+  padding-inline: 0;
+  border: none;
+  border-radius: var(--radius-s);
+  text-align: start;
+}
+.tangrow-bot-view .tangrow-bot-card input[type="text"] { max-width: 100%; }
+.tangrow-bot-view .tangrow-bot-log-retry:empty { display: none; }
+.tangrow-bot-view .tangrow-bot-log-retry {
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 3px;
+}
+.tangrow-bot-view .tangrow-bot-memory-change {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 8px;
+  margin-block: 8px;
+  border-inline-start: 2px solid var(--interactive-accent);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.tangrow-bot-view .tangrow-bot-memory-change :is(del, ins) { white-space: pre-wrap; }
+.tangrow-bot-view .tangrow-bot-memory-change del { color: var(--text-muted); }
+.tangrow-bot-view .tangrow-bot-memory-change ins { color: var(--text-normal); text-decoration: none; }
+.tangrow-bot-view .tangrow-bot-start pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--size-4-2);
+  background: var(--background-secondary);
+}
+`;

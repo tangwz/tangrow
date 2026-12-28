@@ -11,7 +11,7 @@ import type { EngineRuntime as RuntimeClass, EngineRuntimeDeps } from '../src/en
 import type { createEchoTask as CreateEchoTask, selectEchoContext as SelectEchoContext } from '../src/engine/tasks/dev-echo';
 import type { applyChangeSet as ApplyChangeSet, prepareChangeSet as PrepareChangeSet, undoChangeSet as UndoChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
-import { projectNoteWithId } from '../src/engine/project-note';
+import { projectIdUndo, projectNoteWithId } from '../src/engine/project-note';
 import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
 import type { Provider } from '../src/engine/providers/types';
@@ -226,6 +226,38 @@ test('adding a project id preserves plain Markdown, existing fields, comments an
   assert.deepEqual(harness.splitNote(next), { fields: { tangrow_id: id, status: 'open' }, body: '# Atlas\n' });
   const crlf = '--- \t\r\nstatus: open\r\n---\r\n' + markdown;
   assert.equal(projectNoteWithId(crlf, id, { status: 'open' }), crlf.replace('status:', 'tangrow_id: ' + id + '\r\nstatus:'));
+});
+
+test('a guarded project ID reversal restores only the exact original bytes and refuses a changed editor or grant', async () => {
+  for (const original of ['', '# Project\r\n- Item  \r\n', '---\n# Keep this line\nstatus: open\n---\n# Project',
+    '--- \t\r\nstatus: open\r\n---\r\n# Project']) {
+    const id = crypto.randomUUID();
+    const after = projectNoteWithId(original, id, harness.splitNote(original).fields)!;
+    let content = after;
+    let fromEditor = true;
+    let valid = true;
+    const undo = projectIdUndo({
+      split: harness.splitNote,
+      readForWrite: async () => ({ content, fromEditor }),
+      replace: async (_path, before, next, check) => {
+        if (before !== content || !check?.()) return false;
+        content = next;
+        return true;
+      }
+    }, 'Atlas.md', id, original, after, () => valid);
+    assert.equal(await undo.restore(() => true), false);
+    fromEditor = false;
+    content += '!';
+    assert.equal(await undo.restore(() => true), false);
+    content = after;
+    assert.equal(await undo.restore(() => false), false);
+    valid = false;
+    assert.equal(await undo.restore(() => true), false);
+    valid = true;
+    assert.equal(await undo.restore(() => true), true);
+    assert.equal(content, original);
+    assert.equal(await undo.restore(() => true), false);
+  }
 });
 
 test('id insertion refuses existing identities, ambiguous headers and unreadable properties', () => {

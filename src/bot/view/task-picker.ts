@@ -30,6 +30,7 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
       return;
     }
     initialized = true;
+    menu.createEl('style', { text: taskStyles });
     editTasks(form, t, tasks, first, rows, later);
   });
 }
@@ -154,3 +155,39 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   action.addEventListener('change', render);
   render();
 }
+
+const taskStyles = `
+.tangrow-bot-task-form,
+.tangrow-bot-task-row { min-width: 0; overflow-wrap: anywhere; }
+.tangrow-bot-task-form > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.tangrow-bot-task-form :is(select, input:not([type="checkbox"]), button.tangrow-bot-action) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 30px;
+  font-size: var(--font-ui-small);
+}
+.tangrow-bot-task-form button.tangrow-bot-action { white-space: normal; overflow-wrap: anywhere; }
+.tangrow-bot-task-form :is(button, input, summary, select, [tabindex]):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
+.tangrow-bot-task-form [role="alert"]:empty { display: none; }
+.tangrow-bot-task-form .tangrow-bot-note { margin: 4px 0; color: var(--text-muted); }
+.tangrow-bot-task-form [role="alert"] { color: var(--text-error); }
+.tangrow-bot-task-form .tangrow-bot-check span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.tangrow-bot-task-form .tangrow-bot-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 2px;
+  cursor: pointer;
+}
+.tangrow-bot-task-list { max-height: 16em; overflow-y: auto; padding: 3px; }
+.tangrow-bot-task-row { margin-block: 8px; }
+.tangrow-bot-task-row + .tangrow-bot-task-row,
+.tangrow-bot-task-list .tangrow-bot-check + .tangrow-bot-check {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 8px;
+}
+.tangrow-bot-task-row .tangrow-engine-diff { white-space: pre-wrap; overflow-wrap: anywhere; }
+`;

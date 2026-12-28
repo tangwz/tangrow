@@ -20,7 +20,7 @@ import { DEFAULT_SETTINGS } from '../src/types';
 import { memoryContent, template } from '../src/engine/memory-patch';
 import { memoryPreview, logFacts } from '../src/bot/setup';
 import { LookupAccess } from '../src/bot/access';
-import { projectHeadingEdit, projectReferences, readMemoryEdit } from '../src/engine/memory-patch';
+import { projectHeadingEdit, projectReferences, readMemoryEdit, unlinkedProject } from '../src/engine/memory-patch';
 
 Object.assign(globalThis, { IDBKeyRange });
 const path = 'Support/Bot memory.md';
@@ -1322,9 +1322,12 @@ async function syncedProject(legacy = false) {
   host.index = () => ({ ...index(), projects, notes: index().notes.map(n => ids.has(n.path) ? { ...n, fields: fields(n.path) } : n) });
   host.note = file => files.has(file) ? { revision: ids.get(file) ?? 'v1', exclusions: index().exclusions, fields: fields(file) } : null;
   host.currentFields = async file => ({ fields: fields(file) });
-  host.memory!.identify = async (file, id, valid) => {
+  host.memory!.identify = async (file, id, valid, remember) => {
     if (ids.has(file) || !valid()) return false;
+    const before = files.get(file);
     ids.set(file, id);
+    const current = () => ids.get(file) === id && files.get(file) === before;
+    remember({ current, restore: async allowed => allowed() && current() && ids.delete(file) });
     return true;
   };
   const before = '## Your rules\r\n- Short\r\n## About you\r\n';
@@ -1435,6 +1438,86 @@ test('an interrupted two-note confirmation announces a possible partial write an
     assert.match(await f.read(), /Review the outline/);
     if (mode === 'conflict') assert.match(await f.read(), /New manual row/);
   }
+});
+
+test('unlinking keeps the visible section and does not reopen receipts even on a frozen clock', async () => {
+  const f = await syncedProject();
+  f.host.automatic = { now: () => new Date(day + 'T09:00:00.000'), desktop: () => true, quiet: () => false, watch: () => () => {} };
+  const note = f.projects[0]!.path;
+  const id = f.ids.get(note);
+  assert.ok(await (await f.confirm()).confirm());
+  const reference = projectReferences(f.files.get(path)!).refs.get('Atlas')!;
+  const line = '- 10:32:30.123 Added memory · Project · Atlas: Old detail';
+  f.files.set(log(day), '## Recorded\n' + line + journalTag(reference, day, line));
+  assert.match(await f.read(log(day)), /Old detail/);
+  const unlink = (await f.bot.memory.page())!.disconnects.get('Project · Atlas')!;
+  assert.equal(unlink.restore, undefined);
+  assert.equal(await unlink.disconnect(true), false);
+  assert.equal(await unlink.disconnect(false), true);
+  assert.equal(await unlink.disconnect(false), false);
+  assert.equal(f.ids.get(note), id);
+  const after = projectReferences(f.files.get(path)!);
+  assert.equal(after.body, f.body);
+  assert.equal(after.refs.get('Atlas'), unlinkedProject);
+  assert.doesNotMatch(await f.read(), /Review the outline/);
+  assert.doesNotMatch(await f.read(log(day)), /Old detail/);
+  assert.deepEqual((await f.bot.memory.page())!.receipts, []);
+  assert.ok(await (await f.confirm()).confirm());
+  assert.notEqual(projectReferences(f.files.get(path)!).refs.get('Atlas'), reference);
+  assert.match(await f.read(), /Review the outline/);
+  assert.doesNotMatch(await f.read(log(day)), /Old detail/);
+});
+
+test('unlink can undo only this session’s exact ID addition, including after a partial write', async () => {
+  for (const mode of ['also undo', 'keep', 'partial', 'retried', 'later edit', 'restart', 'blocked']) {
+    const f = await syncedProject(true);
+    const note = f.projects[0]!.path;
+    const port = f.host.memory!;
+    const submit = port.submit;
+    const failed = mode === 'partial' || mode === 'retried';
+    if (failed) port.submit = async () => { throw new Error('disk'); };
+    assert.equal(await (await f.confirm()).confirm(), failed ? 'check' : true);
+    const id = f.ids.get(note);
+    assert.ok(id);
+    port.submit = submit;
+    if (mode === 'retried') assert.equal(await (await f.confirm()).confirm(), true);
+    const bot = mode === 'restart' ? f.restart() : f.bot;
+    const action = (await bot.memory.page())!.disconnects.get('Project · Atlas')!;
+    assert.equal(action.linked, mode !== 'partial');
+    if (mode === 'restart') {
+      assert.equal(action.restore, undefined);
+      assert.equal(await action.disconnect(true), false);
+    } else assert.equal(action.restore, note);
+    if (mode === 'later edit') f.files.set(note, '# Hand edited');
+    if (mode === 'blocked') f.files.set(path, f.files.get(path)! + '- Changed\n');
+    const remove = mode !== 'keep' && mode !== 'restart';
+    assert.equal(await action.disconnect(remove), mode === 'later edit' ? 'retained' : mode !== 'blocked');
+    assert.equal(f.ids.get(note), remove && ['also undo', 'partial', 'retried'].includes(mode) ? undefined : id);
+    assert.equal(f.files.get(note), mode === 'later edit' ? '# Hand edited' : '# Atlas');
+    if (mode === 'blocked') assert.match(await f.read(), /Review the outline/);
+    else assert.doesNotMatch(await f.read(), /Review the outline/);
+  }
+});
+
+test('a synchronized unlink blocks older device-local approvals and local unlink never edits a note', async () => {
+  const f = await automatic();
+  const read = async () => {
+    const access = new LookupAccess(f.host, () => ({ folders: [], channel: 'main', memory: true, log: true,
+      historyFolder: 'Support' }), new AbortController().signal);
+    return (await access.require(path)).body;
+  };
+  const body = f.files.get(path)!;
+  const title = 'Project · A';
+  const action = (await f.bot.memory.page())!.disconnects.get(title)!;
+  assert.equal(action.synced, false);
+  assert.equal(await action.disconnect(false), true);
+  assert.equal(f.files.get(path), body);
+  assert.doesNotMatch(await read(), /- Test/);
+  assert.ok(await (await f.bot.memory.page())!.unconfirmed.get(title)!.confirm());
+  assert.match(await read(), /- Test/);
+  f.files.set(path, body.replace('Project · A', 'Project · A <!-- tangrow_bot_project:v1:unlinked -->'));
+  assert.doesNotMatch(await read(), /- Test/);
+  assert.equal((await f.bot.memory.page())!.unconfirmed.has(title), false);
 });
 
 test('a verified project binding follows the same note across devices and a round trip, preserving the original lines', async () => {

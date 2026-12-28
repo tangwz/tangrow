@@ -3,7 +3,7 @@ import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import type { MemoryPage, MemoryReceipt } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
-import { button, note } from './controls';
+import { button, check, note } from './controls';
 import type { Translate } from './labels';
 
 export function journalNotice(body: HTMLElement, logs: Bot['memory']['logs'], t: Translate) {
@@ -122,8 +122,11 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function current(page: MemoryPage) {
     return !!access() && mounted === page;
   }
+  function syncActions() {
+    for (const control of cleanOnly) control.disabled = busy || dirty() || !!approval;
+  }
   function changed() {
-    for (const control of cleanOnly) control.disabled = busy || dirty();
+    syncActions();
     if (!dirty() && !busy) {
       settled?.();
       if (mounted && mounted !== 'hidden' && !reading) checkAccess();
@@ -196,8 +199,62 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     });
     const preview = content.createDiv();
     function cancel() {
-      approval = undefined;
+      if (approval) {
+        approval = undefined;
+        syncActions();
+      }
       preview.empty();
+    }
+    function confirmAction(card: HTMLElement, label: string, apply: () => Promise<void>, opener?: HTMLButtonElement) {
+      approval = card;
+      syncActions();
+      const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
+      button(bar, t('Cancel'), () => {
+        if (busy || approval !== card || !current(page)) return;
+        cancel();
+        changed();
+        opener?.focus();
+      });
+      button(bar, label, async () => {
+        if (busy || approval !== card || !current(page)) return;
+        lock(true);
+        try { await apply(); }
+        catch { warn(); }
+        finally { lock(false); if (checkAccess()) changed(); }
+      }, true);
+      card.focus();
+    }
+    function projectLink(parent: HTMLElement, title: string) {
+      const link = page.disconnects?.get(title);
+      if (!link || !link.linked && !link.restore) return;
+      const open = button(parent, link.linked ? t('Unlink') : t('Undo adding the project ID'), () => {
+        if (busy || dirty() || approval || !current(page)) return;
+        status.empty();
+        cancel();
+        const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+        card.createEl('strong', { text: title });
+        let restore = !link.linked;
+        if (link.linked) {
+          note(card, t('Bot will stop using this section and its matching log entries. The heading and memory entries stay in the note.'));
+          note(card, link.synced ? t('This change syncs with the memory note.') : t('This affects only the current session.'));
+          if (link.restore) check(card, t('Also remove the project ID added to {path}', { path: link.restore }),
+            false, checked => { restore = checked; });
+        } else if (link.restore) {
+          note(card, t('Remove the added project ID and restore {path} without linking any memory.', { path: link.restore }));
+        }
+        confirmAction(card, link.linked ? t('Confirm unlink') : t('Confirm ID removal'), async () => {
+          if (dirty()) return;
+          const result = await link.disconnect(restore).catch(() => 'check');
+          if (!current(page)) return;
+          if (result === 'check') status.textContent = t('Check the project note and Bot memory to see what changed.');
+          else if (result === 'retained') status.textContent = t('Project memory unlinked. The project ID was kept.');
+          else if (!result) warn();
+          else if (!link.linked) status.textContent = t('Project note restored.');
+          else status.textContent = restore ? t('Project memory unlinked and project note restored.') : t('Project memory unlinked.');
+          await refresh();
+        }, open);
+      });
+      cleanOnly.push(open);
     }
     function editField(field: HTMLInputElement, initial: string, update: (value: string) => void) {
       function change(discard: boolean) {
@@ -223,33 +280,20 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         return;
       }
       const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
-      approval = card;
       note(card, plan.path + ' · ' + plan.section);
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: [plan.original && '− ' + plan.original,
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
-      const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
-      button(bar, t('Cancel'), () => {
-        if (busy || approval !== card || !current(page)) return;
-        cancel();
-        changed();
+      confirmAction(card, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
+        const id = await plan.confirm();
+        if (!body.isConnected || !scope?.active()) return;
+        if (row) edits.delete(row.key);
+        else { pending = ''; done?.(); }
+        seed = '';
+        if (!current(page)) { hide(); return; }
+        if (row) recent.add(id);
+        status.textContent = t('Memory updated.');
+        await refresh(id);
       });
-      button(bar, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
-        if (busy || approval !== card || !current(page)) return;
-        lock(true);
-        try {
-          const id = await plan.confirm();
-          if (!body.isConnected || !scope?.active()) return;
-          if (row) edits.delete(row.key);
-          else { pending = ''; done?.(); }
-          seed = '';
-          if (!current(page)) { hide(); return; }
-          if (row) recent.add(id);
-          status.textContent = t('Memory updated.');
-          await refresh(id);
-        } catch { warn(); }
-        finally { lock(false); if (checkAccess()) changed(); }
-      }, true);
-      card.focus();
     }
     if (!dayFilter) {
       const field = content.createEl('input', { attr: { type: 'text', 'aria-label': t('New preference') } });
@@ -303,6 +347,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
           finally { lock(false); if (checkAccess()) changed(); }
         }));
       }
+      if (project && !dayFilter) projectLink(list, title);
       if (updates.length && 'open' in list) list.open = true;
       if (rules(title)) note(list, t('Your rules · {count} / 2000 characters. Approved requests keep the full text.',
         { count: lines.reduce((n, r) => n + [...r.trim()].length, 0) }));

@@ -6,7 +6,10 @@ import { singleTab } from '../src/bot/view/tab';
 import { registerTab } from '../src/bot/view';
 import { watchStatusBar } from '../src/bot/view/panel';
 import type { ViewHost } from '../src/bot/host';
-import type { Bot } from '../src/bot/entry';
+import { createBot, type Bot } from '../src/bot/entry';
+import { memoryPage } from '../src/bot/view/memory';
+import { sections } from '../src/engine/memory-patch';
+import { ViewElement } from './fixtures/bot-view';
 import { distinctFolders } from '../src/bot/setup';
 import { registerLabels } from '../src/bot/view/labels';
 import labels from '../src/locales/bot.zh-CN.json';
@@ -154,6 +157,145 @@ test('status bar observation follows a migrated view until close, including a wi
 
 test('overlapping selections count a nested note only once', () => {
   assert.deepEqual(distinctFolders(['Work/Notes', 'Work', 'Workshop', 'Work']), ['Work', 'Workshop']);
+});
+
+async function projectMemoryView(options: {
+  linked: boolean; synced?: boolean; restore?: string; day?: string;
+  result?: boolean | 'retained' | 'check';
+}) {
+  const path = 'Support/Bot memory.md';
+  const title = 'Project · Atlas';
+  const file = {};
+  const access = { version: 1, questions: true, memory: true, log: true, folders: [],
+    connection: 'local', recipient: 'local', model: 'test', memoryGrant: crypto.randomUUID() };
+  const bot = createBot({
+    vaultId: () => 'test', databases: () => undefined, today: () => '2026-12-26',
+    loadLocal: key => key === 'tangrow-bot-v1' ? access : null, saveLocal: () => assert.fail(),
+    connections: () => [], index: () => assert.fail(), note: () => null, read: async () => assert.fail()
+  })!;
+  const calls: boolean[] = [];
+  const state = { ...options, allowed: true, reads: 0, confirmations: 0 };
+  const active = () => state.allowed;
+  bot.memory.scope = () => ({ path, grant: access.memoryGrant, active,
+    inspect: () => active() ? { file, revision: 'v1' } : undefined });
+  bot.memory.page = async () => {
+    state.reads++;
+    return {
+      path, exists: true, groups: sections('## ' + title + '\n- Outline (You said · 2026-12-26)\n'),
+      receipts: [], history: () => [], preview: () => undefined, undo: async () => assert.fail(), authorized: active,
+      unconfirmed: new Map(state.linked ? [] : [[title, { path: 'Work/Atlas.md', synced: true,
+        confirm: async () => { state.confirmations++; return true; } }]]),
+      disconnects: new Map([[title, {
+        linked: state.linked, synced: state.synced ?? true, restore: state.restore,
+        disconnect: async (restore: boolean) => {
+          calls.push(restore);
+          const result = state.result ?? true;
+          if (result === true || result === 'retained') state.linked = false;
+          if (result === true && restore) state.restore = undefined;
+          return result;
+        }
+      }]])
+    };
+  };
+  const view = Object.assign(new ViewElement(), { isConnected: true });
+  const editing = memoryPage(view as unknown as HTMLElement, bot, {} as ViewHost,
+    (key, values) => translate('en', key, values), () => {}, '', undefined, options.day);
+  const get = (text: string) => view.querySelectorAll('button').find(item => item.text === text);
+  const checkbox = () => view.querySelectorAll('input').find(item => item.attributes.type === 'checkbox');
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  await tick();
+  return { calls, state, view, editing, get, checkbox, tick };
+}
+
+test('unlink requires confirmation, keeps the ID by default and offers separate recovery after refresh', async () => {
+  const restore = 'Work/Atlas.md';
+  const { calls, state, view, get, checkbox, tick } = await projectMemoryView({ linked: true, restore });
+  get('Unlink')!.click();
+  assert.match(view.text, /stop using this section and its matching log entries/);
+  assert.match(view.text, /syncs with the memory note/);
+  assert.match(checkbox()!.parent!.text, /Work\/Atlas\.md/);
+  assert.equal(Reflect.get(checkbox()!, 'checked'), false);
+  const cancelled = get('Confirm unlink')!;
+  get('Cancel')!.click();
+  get('Unlink')!.click();
+  cancelled.click();
+  assert.deepEqual(calls, []);
+  const confirm = get('Confirm unlink')!;
+  confirm.click();
+  confirm.dispatchEvent(new Event('click'));
+  await tick();
+  assert.deepEqual(calls, [false]);
+  assert.match(view.text, /Project memory unlinked\./);
+  assert.equal(get('Unlink'), undefined);
+  assert.ok(get('Use this memory for this project'));
+  get('Undo adding the project ID')!.click();
+  assert.match(view.text, /restore Work\/Atlas\.md without linking any memory/);
+  assert.equal(checkbox(), undefined);
+  assert.ok(get('Use this memory for this project')!.disabled);
+  get('Use this memory for this project')!.dispatchEvent(new Event('click'));
+  get('Confirm ID removal')!.click();
+  await tick();
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(state.confirmations, 0);
+  assert.equal(get('Undo adding the project ID'), undefined);
+  assert.match(view.text, /Project note restored\./);
+});
+
+test('only an explicit choice removes the ID and partial or refused changes prompt a fresh review', async () => {
+  for (const result of [true, 'retained', 'check', false] as const) {
+    const { calls, state, get, view, checkbox, tick } = await projectMemoryView({ linked: true, restore: 'Work/Atlas.md', result });
+    get('Unlink')!.click();
+    const choice = Object.assign(checkbox()!, { checked: true });
+    choice.dispatchEvent(new Event('change'));
+    get('Confirm unlink')!.click();
+    await tick();
+    assert.deepEqual(calls, [true]);
+    assert.equal(state.reads, 2);
+    assert.equal(!!get('Unlink'), result === 'check' || result === false);
+    if (result === true) assert.match(view.text, /Project memory unlinked and project note restored/);
+    else if (result === 'retained') assert.match(view.text, /Project memory unlinked\. The project ID was kept/);
+    else if (result === 'check') assert.match(view.text, /Check the project note and Bot memory/);
+    else assert.match(view.text, /Check access and the current note/);
+  }
+});
+
+test('day reviews omit project actions and stale confirmations cannot affect edits or another scope', async () => {
+  for (const linked of [true, false]) {
+    const day = await projectMemoryView({ linked, day: '2026-12-26', restore: 'Work/Atlas.md' });
+    assert.match(day.view.text, /Outline/);
+    assert.equal(day.get('Unlink'), undefined);
+    assert.equal(day.get('Undo adding the project ID'), undefined);
+  }
+  const { calls, state, view, get, editing, checkbox, tick } = await projectMemoryView({ linked: true, synced: false });
+  get('Unlink')!.click();
+  assert.match(view.text, /only the current session/);
+  assert.equal(checkbox(), undefined);
+  const stale = get('Confirm unlink')!;
+  const row = view.querySelectorAll('input')[1]!;
+  row.value = '- Unfinished';
+  row.dispatchEvent(new Event('input'));
+  assert.ok(get('Unlink')!.disabled);
+  stale.click();
+  assert.equal(row.value, '- Unfinished');
+  get('Discard edit')!.click();
+  get('Unlink')!.click();
+  const revoked = get('Confirm unlink')!;
+  state.allowed = false;
+  assert.equal(editing.checkAccess(), false);
+  assert.doesNotMatch(view.text, /Atlas|Unlink|Outline/);
+  state.allowed = true;
+  editing.checkAccess();
+  await tick();
+  revoked.click();
+  assert.deepEqual(calls, []);
+  get('Unlink')!.click();
+  view.isConnected = false;
+  get('Confirm unlink')!.click();
+  assert.deepEqual(calls, []);
+  view.isConnected = true;
+  get('Confirm unlink')!.click();
+  await tick();
+  assert.deepEqual(calls, [false]);
 });
 
 test('owner labels follow language changes without losing values or overriding existing translations', () => {

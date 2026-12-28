@@ -436,3 +436,54 @@ test('a read already in flight cannot outlive consent, its recipient or current 
     assert.equal(await pending, false, change);
   }
 });
+
+test('an open consent preview expires across panes and a revoked source is not reread before saving access', async () => {
+  const { bot, files, reads } = fixture();
+  const both = { ...choice, memory: true };
+  assert.ok(await bot.confirm(await bot.review(), both));
+  const first = await bot.review();
+  const second = await bot.review();
+  assert.ok(bot.previewCurrent(first));
+  assert.ok(await bot.confirm(second, choice));
+  assert.equal(bot.previewCurrent(first), false);
+  reads.length = 0;
+  const denied = await bot.review();
+  assert.deepEqual(denied.memory, []);
+  assert.equal(denied.memoryPath, undefined);
+  assert.ok(denied.log.length);
+  files.set(memory.path, '## 你定的\n- Fresh');
+  assert.ok(await bot.confirm(denied, { ...both, log: false }));
+  assert.equal(reads.includes(memory.path), false);
+  reads.length = 0;
+  const fresh = await bot.review();
+  assert.ok(bot.previewCurrent(fresh));
+  assert.deepEqual(fresh.memory, ['你定的', '- Fresh']);
+  assert.deepEqual(fresh.log, []);
+  assert.equal(fresh.logPath, undefined);
+  assert.deepEqual(reads, [memory.path]);
+  assert.equal(bot.previewCurrent(first), false);
+});
+
+test('a delayed consent preview cannot display excluded or opted-out notes', async () => {
+  const { bot, host, excluded } = fixture();
+  assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: true }));
+  const index = host.index;
+  host.index = () => {
+    const snapshot = index();
+    return { ...snapshot, exclusions: { ...snapshot.exclusions, aiExcludedFolders: [...excluded] } };
+  };
+  const delayed = bot.review();
+  excluded.push('Helper');
+  const seen = await delayed;
+  assert.equal(seen.memoryPath, memory.path);
+  assert.equal(bot.previewCurrent(seen), false);
+  const hidden = await bot.review();
+  assert.equal(hidden.memoryPath, undefined);
+  assert.equal(hidden.logPath, undefined);
+  excluded.pop();
+  const fresh = await bot.review();
+  assert.ok(bot.previewCurrent(fresh));
+  const original = host.note;
+  host.note = path => path === memory.path ? { ...original(path)!, fields: { tangrow_ai: false } } : original(path);
+  assert.equal(bot.previewCurrent(fresh), false);
+});

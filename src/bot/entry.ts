@@ -12,7 +12,7 @@ import { projectRenames } from './project-rename';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
-import { connections, permitted, preview, review, type Review, type Source } from './setup';
+import { connections, permitted, preview, previewAccessible, review, type Review, type Source } from './setup';
 import { calibration, saveFocus } from './focus';
 import { rules } from '../engine/memory-patch';
 import { clear, load, save, type Authorization, type Grants } from './store';
@@ -30,6 +30,7 @@ function controller(host: BotHost) {
   const initial = load(host);
   let saved = initial === 'removing' ? null : initial;
   let generation = 0;
+  const previews = new WeakMap<Review, Authorization | null>();
   let pending: { seen: Review; snapshot: string; version: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
@@ -177,6 +178,12 @@ function controller(host: BotHost) {
       return await permitted(host, grants, source, selected) && saved === grants && authorized() && JSON.stringify(load(host)) === JSON.stringify(grants);
     },
     preview: () => preview(host),
+    previewCurrent(seen: Review) {
+      try {
+        return !stopped && !removal && vault === host.vaultId() && previews.get(seen) === saved
+          && JSON.stringify(load(host, true)) === JSON.stringify(saved) && previewAccessible(host, seen);
+      } catch { return false; }
+    },
     async review(): Promise<Review> {
       if (vault !== host.vaultId() || stopped) throw new Error('Access changed');
       cancel();
@@ -187,7 +194,11 @@ function controller(host: BotHost) {
         memory: [], memoryPath: undefined, log: [], logPath: undefined, logDate: undefined
       } satisfies Review;
       const version = JSON.stringify(previous);
-      const result = await review(host);
+      const expected = saved;
+      const matched = version === JSON.stringify(expected);
+      const result = await review(host, matched ? expected : { memory: false, log: false });
+      if (!matched) return result;
+      previews.set(result, expected);
       if (generation === ticket && !stopped && !removal && vault === host.vaultId()
         && version === JSON.stringify(load(host, true))) pending = { seen: result, snapshot: JSON.stringify(result), version };
       return result;
@@ -201,7 +212,7 @@ function controller(host: BotHost) {
       const selected = seen.connections.find(c => c.id === grants.connection);
       if (!selected || grants.folders.some(folder => !seen.folders.some(f => f.path === folder))) return false;
       const connection = { ...selected };
-      const current = await review(host);
+      const current = await review(host, saved);
       if (confirming || pending?.seen !== seen || pending.snapshot !== JSON.stringify(current) || !unchanged()) return false;
       splits.cancel();
       delegate.cancel();

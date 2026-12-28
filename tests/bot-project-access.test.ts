@@ -79,7 +79,7 @@ test('an open project can offer to identify its plain main note when a second ca
   f.host.memory = { path: () => memory, identify: unexpected, read: unexpected, log: unexpected,
     submit: unexpected, undo: unexpected, folder: unexpected, receipts: () => [] };
   const body = '## Project · Atlas\n- Review';
-  const review = () => projectRenames(f.host).review('grant', body, sections(body), () => true).get('Project · Atlas');
+  const review = () => projectRenames(f.host).review('grant', body, sections(body), () => true).unconfirmed.get('Project · Atlas');
   f.index.projects = buildWorkbenchPara(records.slice(0, 1), [], [folder], DEFAULT_SETTINGS).projects;
   assert.equal(review(), undefined);
   f.index.projects = buildWorkbenchPara(records, [], [folder], DEFAULT_SETTINGS).projects;

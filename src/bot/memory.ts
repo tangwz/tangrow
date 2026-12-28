@@ -23,7 +23,8 @@ export interface MemoryPort {
   owned?(grant: string): import('./facts').Owned[];
   settle?(): Promise<void>;
   fileVersion?(path: string): string | undefined;
-  identify?(path: string, id: string, valid: () => boolean): Promise<boolean | 'check'>;
+  identify?(path: string, id: string, valid: () => boolean,
+    remember: (undo: import('../engine/project-note').ProjectIdUndo) => void): Promise<boolean | 'check'>;
   device?(): string;
   persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
   sourceStamp?(path: string): string | undefined;
@@ -73,7 +74,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       return { id, time, edit: visible ? edit : undefined };
     });
     const receipts = history.map(item => item.id);
-    const unconfirmed = renames.review(grant, content, groups, authorized);
+    const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
     function preview(text: string | null, row?: { title: string; line: number }) {
       if (!authorized() || text && isSetting(text)) return;
       if (!row && text && /(?:简报.{0,6}(?:[0-9一二三四五六七八九十]+点|时间)|每天最多问|周末.{0,4}简报|brief.{0,5}\d{1,2}:\d{2})/iu.test(text)) return;
@@ -101,7 +102,8 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (!authorized() || !service.receipts(grant).some(item => item.id === id) || !await service.undo(id)) return false;
       return true;
     }
-    return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo, unconfirmed, authorized };
+    return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo,
+      unconfirmed, disconnects, authorized };
   }
   function previousLog() {
     if (!port || !canOpen()) return;

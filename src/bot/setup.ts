@@ -257,10 +257,11 @@ export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<st
 }
 
 async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, filter: ReturnType<typeof briefLinks>,
-  projects: ReturnType<typeof reviewSignals>['projects']) {
+  projects: ReturnType<typeof reviewSignals>['projects'], scope: Pick<Grants, 'memory' | 'log'> | null) {
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
   const [content, log] = await Promise.all([
-    readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)
+    readAllowed(host, rules, scope?.memory === false ? undefined : memoryPath),
+    readAllowed(host, rules, scope?.log === false ? undefined : logPath)
   ]);
   const active = new Set<string>();
   const owners = projectReferences(content ?? '');
@@ -317,9 +318,20 @@ export function reviewSignals(host: BotHost, index = host.index()) {
   return { index, today, loading, tasks, projects, notes, relevant, dependencies };
 }
 
-export async function review(host: BotHost) {
+export function previewAccessible(host: BotHost, seen: Review) {
+  for (const path of [seen.memoryPath, seen.logPath]) {
+    if (!path) continue;
+    const note = host.note(path);
+    if (!note) return false;
+    const { supportFolder, ...rules } = note.exclusions;
+    if (!supportFolder || !path.startsWith(supportFolder + '/') || exclusionReason(path, note.fields, rules)) return false;
+  }
+  return true;
+}
+
+export async function review(host: BotHost, scope: Pick<Grants, 'memory' | 'log'> | null = null) {
   const { index, today, loading, tasks, projects, notes, relevant } = reviewSignals(host);
-  const special = await specialSources(host, index, today, relevant, briefLinks(host, index, notes, 'preview'), projects);
+  const special = await specialSources(host, index, today, relevant, briefLinks(host, index, notes, 'preview'), projects, scope);
   return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
 }
 

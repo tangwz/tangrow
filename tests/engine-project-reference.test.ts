@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { applyChangeSet, canUndo, prepareChangeSet } from '../src/engine/apply';
 import {
-  factInSection, memoryContent, projectHeadingEdit, projectMove, projectReferences, readMemoryEdit, sections, type MemoryEdit
+  factInSection, memoryContent, projectHeadingEdit, projectMove, projectReferences, readMemoryEdit, sections, unlinkedProject, type MemoryEdit
 } from '../src/engine/memory-patch';
 import { revisionOf } from '../src/engine/revision';
 import type { EngineHost, MemoryChange } from '../src/engine/types';
@@ -74,6 +74,25 @@ test('case, normalization and language variants never resolve duplicate project 
     assert.equal(projectHeadingEdit(body, 'Caf\u00e9', 'Harbor'), null);
   }
   assert.equal(projectHeadingEdit(atlas + mark(reference) + '\n' + duplicate, 'Atlas', 'Caf\u00e9'), null);
+});
+
+test('unlink is an explicit metadata transition, never a rename or an automatic fact', () => {
+  const unmarked = before + atlas + '  \r\n- Keep';
+  const old = unmarked.replace(atlas, atlas + mark(reference));
+  const edit = projectHeadingEdit(old, 'Atlas', 'Atlas', unlinkedProject)!;
+  const unlinked = memoryContent(old, edit)!;
+  assert.deepEqual(readMemoryEdit({ ...edit }), edit);
+  assert.equal(projectReferences(unlinked).body, unmarked);
+  assert.equal(projectReferences(unlinked).refs.get('Atlas'), unlinkedProject);
+  assert.equal(memoryContent(unlinked, edit, true), null);
+  assert.equal(projectHeadingEdit(old, 'Atlas', 'Harbor', unlinkedProject), null);
+  assert.equal(projectHeadingEdit(unmarked, 'Atlas', 'Atlas', unlinkedProject), null);
+  assert.equal(projectHeadingEdit(unlinked, 'Atlas', 'Harbor', other), null);
+  assert.equal(projectHeadingEdit(unlinked, 'Atlas', 'Harbor'), null);
+  assert.equal(readMemoryEdit({ ...fact, fact: { ...fact.fact!, reference: unlinkedProject } }), null);
+  const link = projectHeadingEdit(unlinked, 'Atlas', 'Atlas', other)!;
+  assert.equal(memoryContent(unlinked, link), old.replace(reference, other));
+  assert.equal(memoryContent(old, link), null);
 });
 
 test('binding, refreshing and renaming a project are exact heading edits without standalone undo', () => {

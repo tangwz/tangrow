@@ -1,7 +1,8 @@
 import { digest } from '../engine/chat';
 import { exclusionReason, folderExclusion } from '../engine/context';
 import { canonicalEntityNames } from '../report-metrics';
-import { projectHeadingEdit, projectReferences, type MemoryEdit, type sections } from '../engine/memory-patch';
+import { memoryContent, projectHeadingEdit, projectReferences, unlinkedProject, type MemoryEdit, type sections } from '../engine/memory-patch';
+import type { ProjectIdUndo } from '../engine/project-note';
 import type { MemoryChange } from '../engine/types';
 import { accessibleProject } from './access';
 import { headingGuard, serializeFacts } from './facts';
@@ -25,6 +26,7 @@ const fold = (value: string) => value.normalize().toLowerCase();
 
 export function projectRenames(host: BotHost) {
   const pending = new Set<Permit>();
+  const assignments = new Map<string, Assignment>();
   return {
     allows(change: MemoryChange) {
       const permit = [...pending].find(p => (!p.change || p.change === change) && p.allows(change));
@@ -41,7 +43,7 @@ export function projectRenames(host: BotHost) {
       if (name) retireProject(host, name);
     },
     review(grant: string, body: string, groups: ReturnType<typeof sections>, authorized: () => boolean) {
-      return reviewBindings(host, pending, grant, body, groups, authorized);
+      return reviewBindings(host, pending, assignments, grant, body, groups, authorized);
     },
     rename: (consent: () => string | undefined, root: string, oldPath: string, path: string, folder: boolean, sameItem: () => boolean) =>
       renameProject(host, pending, consent, root, oldPath, path, folder, sameItem)
@@ -141,30 +143,120 @@ interface ProjectBinding {
   confirm(): Promise<boolean | 'check'>;
 }
 
-function reviewBindings(host: BotHost, pending: Set<Permit>, grant: string, body: string,
+interface Assignment {
+  id: string;
+  path: string;
+  project: string;
+  memoryFile: object | null | undefined;
+  grant: string;
+  target: string;
+  reference: string;
+  undo: ProjectIdUndo;
+}
+
+interface ProjectDisconnect {
+  synced: boolean;
+  linked: boolean;
+  restore?: string;
+  disconnect(restore: boolean): Promise<boolean | 'retained' | 'check'>;
+}
+
+interface BindingReview {
+  host: BotHost;
+  pending: Set<Permit>;
+  assignments: Map<string, Assignment>;
+  grant: string;
+  target: string;
+  body: string;
+  authorized(): boolean;
+}
+
+function disconnectAction(review: BindingReview, name: string, linked: boolean,
+  local: ReturnType<typeof projectMarker>, restore?: Assignment): ProjectDisconnect {
+  const { host, pending, assignments, grant, target, body, authorized } = review;
+  const port = host.memory!;
+  const disconnect = async (removeId: boolean) => {
+    const active = () => authorized() && port.path() === target && (!local || local.current());
+    if (!active() || removeId && !restore || !removeId && !linked && !local
+      || await port.read(target, grant) !== body || !active()) return false;
+    const retired = retireProject(host, name);
+    if (!retired) return false;
+    if (local) return true;
+    const valid = () => authorized() && port.path() === target && retired.current();
+    let expected = body;
+    if (linked) {
+      const edit = projectHeadingEdit(body, name, name, unlinkedProject);
+      if (!edit) return false;
+      const next = memoryContent(body, edit);
+      if (next === null) return false;
+      try {
+        await submitHeading(host, pending, grant, target, body, edit, headingGuard(host, grant, valid));
+      } catch { return 'check' as const; }
+      expected = next;
+    }
+    if (!restore) return true;
+    if (!removeId) {
+      assignments.delete(restore.path);
+      return true;
+    }
+    const version = port.fileVersion?.(target);
+    const ready = () => {
+      const latest = host.index();
+      const current = accessibleProject(latest, restore.project);
+      return valid() && !!version && version === port.fileVersion?.(target)
+        && assignments.get(restore.path) === restore && current?.name === name && current.notePath === restore.path
+        && projectFingerprint(latest, restore.path) === digest(restore.id);
+    };
+    const retained = linked ? 'retained' as const : false;
+    try {
+      if (!ready() || await port.read(target, grant) !== expected || !ready()) return retained;
+      if (!await restore.undo.restore(ready)) return retained;
+      assignments.delete(restore.path);
+      return true;
+    } catch { return 'check' as const; }
+  };
+  return { synced: linked, linked: linked || !!local, restore: restore?.path,
+    disconnect: async removeId => serializeFacts(host, () => disconnect(removeId)) };
+}
+
+function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<string, Assignment>, grant: string, body: string,
   groups: ReturnType<typeof sections>, authorized: () => boolean) {
-  const actions = new Map<string, ProjectBinding>();
+  const unconfirmed = new Map<string, ProjectBinding>();
+  const disconnects = new Map<string, ProjectDisconnect>();
+  const actions = { unconfirmed, disconnects };
   const port = host.memory;
   const index = host.index();
   if (!port || !index.ready) return actions;
   const target = port.path();
   const owners = projectReferences(body);
   const archived = archivedProjectNames(index);
+  const review = { host, pending, assignments, grant, target, body, authorized };
+  const memoryFile = port.inspect?.(target)?.file;
   for (const { title } of groups) {
     const name = /^(?:Project|\u9879\u76ee) · (.+)$/u.exec(title)?.[1];
-    if (!name || owners.refs.has(name) || owners.ambiguous.has(fold(name))) continue;
+    if (!name || owners.ambiguous.has(fold(name))) continue;
+    const reference = owners.refs.get(name);
+    const linked = !!reference && reference !== unlinkedProject;
     const project = index.projects.find(p => p.name === name);
-    if (!project || !accessibleProject(index, project.path)) continue;
-    const marker = projectMarker(host, name);
-    if (!marker) continue;
+    const allowed = project && accessibleProject(index, project.path);
+    const marker = allowed && projectMarker(host, name);
+    const local = !reference && marker && !marker.pending && !marker.fingerprint && !archived(name) ? marker : undefined;
+    const assignment = allowed?.notePath && assignments.get(allowed.notePath);
+    const restore = assignment && assignment.grant === grant && assignment.target === target && assignment.memoryFile === memoryFile
+      && assignment.project === project?.path && assignment.undo.current()
+      && (!linked || assignment.reference === reference) && marker?.fingerprint === digest(assignment.id)
+      && ![...owners.refs].some(([other, ref]) => other !== name && ref.slice(0, 64) === marker.fingerprint)
+      ? assignment : undefined;
+    if (linked || local || restore) disconnects.set(title, disconnectAction(review, name, linked, local, restore));
+    if (linked || !project || !allowed || !marker) continue;
     const note = project.notePath;
     const initial = note ? index.notes.find(n => n.path === note)?.fields : undefined;
     const identify = note && !marker.fingerprint && port.identify ? note : undefined;
     const synced = !!(identify || marker.fingerprint);
-    if (!synced && (!marker.pending || archived(name))) continue;
+    if (!synced && (!marker.pending || archived(name) || reference === unlinkedProject)) continue;
     const instance = index.projectObject?.(project.path);
     const original = note && host.note(note)?.revision;
-    actions.set(title, { path: project.path, identify, synced, confirm: async () => serializeFacts(host, async () => {
+    unconfirmed.set(title, { path: project.path, identify, synced, confirm: async () => serializeFacts(host, async () => {
       let assigned: string | undefined;
       let revision = original;
       const valid = () => {
@@ -188,11 +280,13 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, grant: string, body
       const id = identify && crypto.randomUUID();
       const fingerprint = id ? digest(id) : marker.fingerprint;
       if (!fingerprint) return false;
-      const edit = projectHeadingEdit(body, name, name, projectReference(host, fingerprint));
+      const nextReference = projectReference(host, fingerprint);
+      const edit = projectHeadingEdit(body, name, name, nextReference);
       if (!edit) return false;
       try {
         if (identify && id) {
-          const result = await port.identify?.(identify, id, valid);
+          const result = await port.identify?.(identify, id, valid, undo =>
+            assignments.set(identify, { id, target, grant, reference: nextReference, undo, path: identify, project: project.path, memoryFile }));
           if (result !== true) return result ?? false;
           assigned = id;
           await port.settle?.();
@@ -202,6 +296,7 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, grant: string, body
         if (!ready() || await port.read(target, grant) !== body || !ready()) return assigned ? 'check' : false;
         const guard = headingGuard(host, grant, ready);
         await submitHeading(host, pending, grant, target, body, edit, guard);
+        if (restore && assignments.get(restore.path) === restore) restore.reference = nextReference;
         return true;
       } catch {
         return 'check';

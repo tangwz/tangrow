@@ -45,7 +45,7 @@ import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
-import { projectNoteWithId } from './engine/project-note';
+import { projectIdUndo, projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
 import { taskReview } from './engine/task-review';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
@@ -692,7 +692,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             return content;
           },
           log: row => this.engine.appendJournal(row),
-          identify: async (path, id, valid) => {
+          identify: async (path, id, valid, remember) => {
             const file = this.app.vault.getAbstractFileByPath(path);
             if (!(file instanceof TFile) || !valid()) return false;
             const state = await this.engineHost.readForWrite(path);
@@ -706,6 +706,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             if (checked.fields?.tangrow_id !== id || checked.body !== body) return false;
             if (!await this.engineHost.replace(path, content, next, () => valid() && this.app.vault.getAbstractFileByPath(path) === file)) return false;
             if (await this.app.vault.read(file) !== next) return 'check';
+            const { ctime, mtime, size } = file.stat;
+            remember(projectIdUndo(this.engineHost, path, id, content, next, () =>
+              this.alive && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+              && file.stat.ctime === ctime && file.stat.mtime === mtime && file.stat.size === size));
             for (let i = 0; i < 60 && this.alive; i++) {
               if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return 'check';
               if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_id === id) return true;

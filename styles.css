@@ -2489,24 +2489,6 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-view .tangrow-bot-header button.tangrow-bot-icon { border: none; padding: 0; }
 .tangrow-bot-view .tangrow-bot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tangrow-bot-actions .tangrow-bot-action { flex: 1 1 96px; }
-.tangrow-bot-view .tangrow-bot-suggestion > :first-child {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.tangrow-bot-view .tangrow-bot-suggestion strong { min-width: 0; }
-@container (min-width: 235px) {
-  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-actions { flex-direction: row; }
-  .tangrow-bot-view .tangrow-bot-suggestion .tangrow-bot-action { flex: 1 1 5em; }
-}
-.tangrow-bot-view button.tangrow-brief-original {
-  display: block;
-  padding-inline: 0;
-  border: none;
-  border-radius: var(--radius-s);
-  text-align: start;
-}
-.tangrow-bot-view .tangrow-bot-card input[type="text"] { max-width: 100%; }
 .tangrow-bot-view .tangrow-bot-memory input[type="text"] {
   width: 100%;
   max-width: 100%;
@@ -2521,25 +2503,6 @@ button.tangrow-tag-tree-label {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.tangrow-bot-view .tangrow-bot-log-retry:empty { display: none; }
-.tangrow-bot-view .tangrow-bot-log-retry {
-  max-height: 30%;
-  overflow-y: auto;
-  padding: 3px;
-}
-.tangrow-bot-view .tangrow-bot-memory-change {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
-  padding: 8px;
-  margin-block: 8px;
-  border-inline-start: 2px solid var(--interactive-accent);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.tangrow-bot-view .tangrow-bot-memory-change :is(del, ins) { white-space: pre-wrap; }
-.tangrow-bot-view .tangrow-bot-memory-change del { color: var(--text-muted); }
-.tangrow-bot-view .tangrow-bot-memory-change ins { color: var(--text-normal); text-decoration: none; }
 .tangrow-bot-field { display: grid; gap: 6px; margin: 16px 0 6px; }
 .tangrow-bot-field select { width: 100%; min-width: 0; max-width: 100%; font-size: max(12px, var(--font-ui-small)); }
 .tangrow-bot-view .tangrow-bot-check {
@@ -2559,39 +2522,6 @@ button.tangrow-tag-tree-label {
   border-radius: 10px;
   padding: 7px 10px;
 }
-.tangrow-bot-task-form,
-.tangrow-bot-task-row { min-width: 0; overflow-wrap: anywhere; }
-.tangrow-bot-task-form > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
-.tangrow-bot-task-form :is(select, input:not([type="checkbox"]), button.tangrow-bot-action) {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  height: auto;
-  min-height: 30px;
-  font-size: var(--font-ui-small);
-}
-.tangrow-bot-task-form button.tangrow-bot-action { white-space: normal; overflow-wrap: anywhere; }
-.tangrow-bot-task-form :is(button, input, summary, select, [tabindex]):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
-.tangrow-bot-task-form [role="alert"]:empty { display: none; }
-.tangrow-bot-task-form .tangrow-bot-note { margin: 4px 0; color: var(--text-muted); }
-.tangrow-bot-task-form [role="alert"] { color: var(--text-error); }
-.tangrow-bot-task-form .tangrow-bot-check span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.tangrow-bot-task-form .tangrow-bot-check {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 6px 2px;
-  cursor: pointer;
-}
-.tangrow-bot-task-list { max-height: 16em; overflow-y: auto; padding: 3px; }
-.tangrow-bot-task-row { margin-block: 8px; }
-.tangrow-bot-task-row + .tangrow-bot-task-row,
-.tangrow-bot-task-list .tangrow-bot-check + .tangrow-bot-check {
-  border-top: 1px solid var(--background-modifier-border);
-  padding-top: 8px;
-}
-.tangrow-bot-task-row .tangrow-engine-diff { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tangrow-bot-details summary { cursor: pointer; }
 .tangrow-bot-details ul { margin: 6px 0; padding-inline-start: 16px; }
 .tangrow-bot-details li { margin-block: 4px; white-space: pre-wrap; }
@@ -2741,7 +2671,6 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-view .tangrow-bot-picker button.is-current { background: var(--background-modifier-hover); }
 .tangrow-bot-view .tangrow-bot-feed .tangrow-bot-card:focus-visible { outline: 2px solid var(--interactive-accent); }
 
-.tangrow-bot-view .tangrow-bot-start pre,
 .tangrow-bot-view .tangrow-bot-assignments pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
