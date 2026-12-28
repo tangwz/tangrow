@@ -17,6 +17,8 @@ export const events = {
   collected: ['Saved a draft to the vault', '收进成果草稿'],
   assignmentUndo: ['Undid an assignment', '撤销交办'],
   statement: ['Confirmed a work habit', '明确了一项工作习惯'],
+  lookup: ['Main thread lookup', '主线查找'],
+  decided: ['Confirmed a work decision', '明确了一项工作决定'],
   decision: ['Answered an assignment question', '回答了交办问题'],
   learned: ['Added memory', '新记'],
   corrected: ['Replaced memory', '顶掉'],
@@ -33,6 +35,7 @@ export interface JournalEvent {
   event: keyof typeof events;
   value?: string;
   previous?: string;
+  lookup?: { notes: number; steps: number };
 }
 
 /** No model output, conversation, note title, tag or arbitrary Markdown can enter a fact. */
@@ -46,7 +49,15 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
   const value = recordedEvent && journalValue(input.value);
   const previous = recordedEvent && journalValue(input.previous);
   const detail = (value ? ' · ' + value : '') + (previous ? (en ? ' · Previously: ' : ' · 原来是：') + previous : '');
-  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + detail + ' · ' + input.id;
+  let counts = '';
+  if (event === 'lookup') {
+    if (!input.lookup) throw new WriteConflict();
+    const { notes, steps } = input.lookup;
+    if (!Number.isSafeInteger(notes) || notes < 0 || !Number.isSafeInteger(steps) || steps < 1) throw new WriteConflict();
+    counts = en ? ' · ' + notes + (notes === 1 ? ' note' : ' notes') + ' · ' + steps + (steps === 1 ? ' step' : ' steps')
+      : ' · ' + notes + ' 篇笔记 · ' + steps + ' 步';
+  }
+  const fact = '- ' + time + ' ' + events[event][en ? 0 : 1] + counts + detail + ' · ' + input.id;
   if (!host.allowMemory?.(path, null, grant, true)) throw new WriteConflict();
   const current = await host.read(path);
   const allowed = () => !!host.allowMemory?.(path, current, grant, true);

@@ -7,6 +7,7 @@ import type { BotHost } from './host';
 import { briefPage, prepareBrief, type Brief } from './brief';
 import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
 import { load } from './store';
+import { firstFocusKey } from './focus';
 import { withStore } from './threads';
 
 const key = ['brief', 'latest'];
@@ -29,7 +30,17 @@ export class Briefs extends EventTarget {
 
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
-    private settle?: (brief: Brief) => Promise<void>) { super(); this.first = new FirstSteps(host, () => this.changed()); }
+    private settle?: (brief: Brief) => Promise<void>, private onSend?: () => void) { super(); this.first = new FirstSteps(host, () => this.changed()); }
+
+  private deliver(store: IDBObjectStore, brief: Brief) {
+    store.put(brief, key);
+    // Consume the approved first priorities only with the durable delivery.
+    const auth = load(this.host);
+    if (auth && auth !== 'removing' && auth.memoryGrant && auth.briefConsent === brief.consent) {
+      store.delete(firstFocusKey(auth));
+    }
+    this.first.stage(store, brief.first);
+  }
 
   get approved() {
     if (this.stopped || !this.consent()) return false;
@@ -145,6 +156,7 @@ export class Briefs extends EventTarget {
           if (!valid()) throw new Error('Brief superseded');
           this.autoDispatched = true;
           await permit.dispatch(check);
+          this.onSend?.();
         },
         beforeDelivery: async verify => {
           verifyDelivery = async () => {
@@ -168,8 +180,7 @@ export class Briefs extends EventTarget {
         if (this.host.automatic?.quiet()) await verifyDelivery();
         await withStore(this.host, 'readwrite', store => {
           if (valid() && !this.host.automatic?.quiet()) {
-            store.put(result, key);
-            this.first.stage(store, result.first);
+            this.deliver(store, result);
             log?.stage(store, 'brief');
             stored = true;
           }
@@ -292,14 +303,13 @@ export class Briefs extends EventTarget {
     try {
       this.changed();
       const log = this.capture?.();
-      const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit });
+      const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, sent: this.onSend });
       if (!valid() || !this.host.index().ready) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await withStore(this.host, 'readwrite', store => {
         if (!valid()) return;
         if (result) {
-          store.put(result, key);
-          this.first.stage(store, result.first);
+          this.deliver(store, result);
           log?.stage(store, 'brief');
         }
         else store.delete(key);

@@ -604,7 +604,7 @@ test('a failed marker cleanup cannot hide a later recovery or allow a partial cl
     await checkLookup(plugin, saved, 'already saved');
     await checkLookup(plugin, missing, 'needs recovery');
     assert.equal(chatSessions.problem, null);
-    assert.match(obsidian.notices.slice(notices).join(''), /Bot 查找|Bot lookup/);
+    assert.match(obsidian.notices.slice(notices).join(''), /糖果查找|Bot lookup/);
     assert.equal(await chatSessions.clear(new Set([saved])), 'changed');
     await assert.rejects(chatSessions.clear(new Set([saved, missing])), /could not be deleted/);
     assert.equal(obsidian.notices.length, notices + 1);
@@ -1219,8 +1219,8 @@ test('unconfigured owner startup reads one vault marker and adds no work over th
   assert.deepEqual(stub.reads, []);
   assert.equal(stub.views.includes('tangrow-bot'), false);
   assert.equal(owner.views.filter(type => type === 'tangrow-bot').length, 1);
-  assert.equal(owner.commands.get('open-assistant'), '打开 Bot');
-  assert.notEqual(stub.commands.get('open-assistant'), '打开 Bot');
+  assert.equal(owner.commands.get('open-assistant'), '打开糖果');
+  assert.notEqual(stub.commands.get('open-assistant'), '打开糖果');
   assert.deepEqual(owner.reads, ['tangrow-bot-v1']);
   assert.deepEqual(owner.effects, stub.effects);
   assert.equal(owner.effects.filter(effect => /^(db:|request|save)/.test(effect)).length, 0);

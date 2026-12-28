@@ -721,6 +721,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             if (!result.summary.done.length) throw new Error('Memory changed');
             return result.changeSetId;
           },
+          receiptTime: id => this.engine.changeSets().find(entry => entry.record.id === id)?.record.appliedAt,
           receipts: grant => this.engine.changeSets().filter(entry => entry.source === 'bot' && this.engine.ownDevice(entry)
             && this.engine.undoable(entry) && entry.record.changes.some(c => c.kind === 'update-bot-memory' && this.bot?.access(false) === grant && c.target === this.bot?.memory.path()))
             .map(entry => entry.record.id),
@@ -888,6 +889,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           if (!cached) return null;
           return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
             fields: cached.frontmatter };
+        },
+        currentFields: async path => {
+          const text = await this.engineHost.read(path);
+          if (text === null) return null;
+          const { fields } = this.engineHost.split(text);
+          return !fields && /^---[ \t]*\r?\n/u.test(text) ? null : { fields };
         },
         read: async path => {
           const text = await this.engineHost.read(path);

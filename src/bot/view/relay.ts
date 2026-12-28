@@ -6,7 +6,7 @@ import type { Translate } from './labels';
 
 export function stepLabel(t: Translate, step: Step) {
   return step.owner === 'done' ? t('Is this task done?')
-    : t('Next step · {who} · {step}', { who: step.owner === 'bot' ? 'Bot' : t('You'), step: step.text });
+    : t('Next step · {who} · {step}', { who: step.owner === 'bot' ? t('Bot') : t('You'), step: step.text });
 }
 
 export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, t: Translate, detail = false) {

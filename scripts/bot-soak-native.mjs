@@ -120,7 +120,7 @@ try {
     }});
     await p.bot.tab.open();`);
   await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
-  for (const label of ['建立 Bot', '帮我准备今天的工作']) await click(label);
+  for (const label of ['建立糖果', '帮我准备今天的工作']) await click(label);
   assert.deepEqual(await evaluate(`
     const boxes = [...document.querySelectorAll('.tangrow-bot-view input[type=checkbox]')];
     return ['允许在本机每天自动准备', '由简报每天挑选', '保存 60 秒后', '在本机自动整理', '本机每 3 小时巡检']

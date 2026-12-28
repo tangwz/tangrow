@@ -54,9 +54,11 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
       || (value.journal !== undefined && typeof value.journal !== 'boolean')
       || [value.memoryGrant, value.journalGrant].some(id => id !== undefined && (typeof id !== 'string' || !/^[a-z0-9-]{36}$/iu.test(id)))
       || typeof value.memory !== 'boolean' || typeof value.log !== 'boolean') return null;
+    // v1 covered habits and assignment answers only. A main-thread work
+    // decision or lookup count requires a fresh, explicit confirmation.
     if (value.autoMemory !== undefined && (value.autoMemory !== true || !host.ownerTrial || !value.memory || !value.journal || !value.log
       || !value.briefConsent || value.trialConsent !== trialProof(value.briefConsent)
-      || value.factConsent !== 'facts-v1:' + value.briefConsent)) {
+      || value.factConsent !== 'facts-v2:' + value.briefConsent)) {
       delete value.autoMemory;
       delete value.factConsent;
     }
@@ -104,7 +106,7 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
       ? { automaticBrief: true as const } : {}),
     ...(host.ownerTrial && host.memory && briefConsent && choice.memory && choice.log && choice.journal === true
       && (reviewed ? choice.autoMemory === true : prior?.autoMemory === true)
-      ? { autoMemory: true, factConsent: 'facts-v1:' + briefConsent } : {}),
+      ? { autoMemory: true, factConsent: 'facts-v2:' + briefConsent } : {}),
     ...(host.memory && choice.memory ? { memoryGrant: prior?.memoryGrant ?? crypto.randomUUID() } : {}),
     ...(host.memory && choice.journal === true ? { journal: true, journalGrant: prior?.journalGrant ?? crypto.randomUUID() } : {}),
     version: 1, questions: true, ...(scopeChange ? { scopeChange } : {}), connection: connection.id, recipient: connection.recipient, model: connection.model,

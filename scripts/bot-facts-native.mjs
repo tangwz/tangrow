@@ -119,7 +119,7 @@ try {
     await p.bot.tab.open();`);
   await boot();
   await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
-  for (const label of ['建立 Bot', '帮我准备今天的工作', 'Work ·','20-Project ·']) await click(label);
+  for (const label of ['建立糖果', '帮我准备今天的工作', 'Work ·','20-Project ·']) await click(label);
   const panel = "document.querySelector('.tangrow-bot-view')";
   const consent = await evaluate(`return [...${panel}.querySelectorAll('input[type=checkbox]')].map(e=>[e.parentElement.innerText,e.checked,e.disabled])`);
   assert.deepEqual(consent.find(i => i[0].includes('自动记下')).slice(1),[false,true]);
@@ -128,7 +128,7 @@ try {
   const send = async (text, requests = 1) => {
     const n = await evaluate('return sent.length');
     await evaluate(`
-      const box = ${panel}.querySelector('textarea[aria-label="给 Bot 留言…"]');
+      const box = ${panel}.querySelector('textarea[aria-label="给糖果留言…"]');
       box.value=${JSON.stringify(text)};
       box.dispatchEvent(new Event('input',{bubbles:true}));
       ${panel}.querySelector('button[aria-label="发送问题"]').click();
@@ -137,6 +137,72 @@ try {
     assert.equal(await evaluate('return sent.length'),n + requests);
   };
   const memory = () => evaluate("return h.memory.read(h.memory.path(),p.bot.access(false))");
+  if (process.argv.includes('--stage-five')) {
+    const view = () => evaluate(`return ${panel}.innerText`);
+    assert.equal(await evaluate('return p.bot.tab.label'), '糖果');
+    assert.equal(await evaluate('return p.bot.tab.command'), '打开糖果');
+    const focus = panel + ".querySelector('.tangrow-bot-focus')";
+    await until(() => evaluate('return !!' + focus));
+    await evaluate(`
+      ${focus}.open = true;
+      const [about, priority] = ${focus}.querySelectorAll('textarea');
+      about.value = '我用提纲写作';
+      priority.value = '先校对说明';
+      for (const input of [about, priority]) input.dispatchEvent(new Event('input', { bubbles:true }));
+    `);
+    for (const [theme, width] of [['light', 180], ['dark', 260]]) {
+      const clip = await evaluate(`
+        document.body.classList.remove('theme-light','theme-dark');
+        document.body.classList.add('theme-${theme}');
+        ${panel}.style.width = '${width}px';
+        const {x,y,width,height} = ${panel}.getBoundingClientRect();
+        return { x,y,width,height,scale:1 };
+      `);
+      await wait(250);
+      const { data } = await rpc('Page.captureScreenshot', {clip});
+      await writeFile(join(dir, 'focus-' + theme + '.png'), Buffer.from(data,'base64'));
+      assert.equal(await evaluate(`return [...${focus}.querySelectorAll('textarea,button')].every(e=>e.clientWidth > 0 && e.scrollWidth <= e.clientWidth + 1)`), true);
+    }
+    await evaluate(`${panel}.style.removeProperty('width')`);
+    assert.equal(await memory(),null);
+    assert.equal(await evaluate('return sent.length'),0);
+    await click('确认并继续');
+    await until(async () => (await memory())?.includes('我用提纲写作'));
+    assert.doesNotMatch(await memory(),/先校对说明/);
+    await send('我决定会议排在下午');
+    await until(async () => (await memory())?.includes('会议排在下午'));
+    await send('我决定会议排在晚上');
+    await until(async () => (await memory())?.includes('会议排在晚上'));
+    assert.doesNotMatch(await memory(), /会议排在下午/);
+    await click('撤销');
+    await until(async () => (await memory())?.includes('会议排在下午'));
+    const before = await memory();
+    await send('以后简报别列健康领域',0);
+    assert.equal(await memory(),before);
+    await click('记住');
+    await until(async () => (await memory())?.includes('简报别列健康领域'));
+    await until(() => evaluate(`return !!${panel}.querySelector('input[aria-label="新偏好"]')`));
+    await evaluate(`
+      const input = ${panel}.querySelector('input[aria-label="新偏好"]');
+      input.value='保留这份草稿';
+      input.dispatchEvent(new Event('input', {bubbles:true}));
+      ${panel}.querySelector('.tangrow-bot-header button[aria-label="关闭"]').click();
+    `);
+    assert.equal(await evaluate(`return ${panel}.querySelector('input[aria-label="新偏好"]')?.value`),'保留这份草稿');
+    await click('放弃草稿');
+    await click('撤销最近一次记忆改动');
+    await until(async () => await memory() === before);
+    await evaluate("await app.plugins.disablePlugin('tangrow')");
+    await boot();
+    await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
+    assert.equal(await memory(),before);
+    assert.equal(await evaluate('return sent.length'),2);
+    const log = await readFile(join(vault,'99-Tangrow/Bot 日志/2026-12-26.md'),'utf8');
+    assert.equal(log.split('主线查找').length,3);
+    assert.doesNotMatch(log,/我决定会议排在|保留这份草稿/);
+    assert.match(await view(), /糖果|会议排在/u);
+    console.log('PASS Chinese name, light/dark focus, explicit calibration, correction, undo, local preference, draft, log, reload');
+  } else {
   await send('我习惯上午写作');
   assert.match(await memory(),/我习惯上午写作/);
   await click('撤销');
@@ -155,8 +221,8 @@ try {
   console.log('PASS main thread memory, undo and next-day brief');
   const beforeChoice = await memory();
   await evaluate('window.askOnce = true');
-  await click('交办');
-  await click('交给 Bot');
+  await click('任务');
+  await click('交给糖果');
   await click('20-Project/Demo/Demo.md');
   const text = () => evaluate(`return ${panel}.innerText`);
   assert.match(await text(), /无法连接外部服务/);
@@ -196,7 +262,7 @@ try {
   await boot();
   await until(() => evaluate("return h.index().ready && !!document.querySelector('.tangrow-bot-view')"));
   await wait(1200);
-  await click('交办');
+  await click('任务');
   await evaluate(`${panel}.querySelector('button[data-assignment-id]').click()`);
   await wait(500);
   await click('选 · 例子用 12 月那次');
@@ -316,6 +382,7 @@ try {
   assert.equal(await evaluate('return sent.length'),15);
   console.log('PASS sensitive fact only after explicit manual approval');
   console.log('PASS repeated mention and explicit confirmation');
+  }
 } finally {
   ws?.close();
   child.kill();
