@@ -672,6 +672,53 @@ test('a storage failure stops saving only until storage works again, without ano
   assert.equal((await next.load('chat/A')).draft, 'other thread');
 });
 
+test('a write aborted after its read waits for another edit or save instead of retrying forever', async () => {
+  const { bot, host } = await setup();
+  const q = bot.questions;
+  await Promise.all([q.load('main'), q.load('chat/A')]);
+  const { databases } = host;
+  let writes = 0;
+  // The put is accepted, then the commit fails, as when the storage quota runs out.
+  host.databases = () => ({
+    open(name: string, version: number) {
+      const request = databases()!.open(name, version);
+      request.addEventListener('success', () => {
+        const db = request.result;
+        const begin = db.transaction.bind(db);
+        db.transaction = (...args: Parameters<typeof begin>) => {
+          const tx = begin(...args);
+          const objectStore = tx.objectStore.bind(tx);
+          tx.objectStore = (table: string) => {
+            const store = objectStore(table);
+            const put = store.put.bind(store);
+            store.put = (...values: Parameters<typeof put>) => {
+              writes++;
+              const result = put(...values);
+              tx.abort();
+              return result;
+            };
+            return store;
+          };
+          return tx;
+        };
+      });
+      return request;
+    }
+  }) as unknown as IDBFactory;
+  try {
+    q.draft('main', 'kept draft');
+    await q.flush();
+    for (let i = 0; i < 20; i++) await nextFrame();
+    assert.equal(writes, 1);
+    assert.equal(q.failedFor('main'), true);
+  } finally { host.databases = databases; }
+  q.draft('chat/A', 'other thread');
+  await q.flush();
+  await q.flush();
+  assert.equal(q.failed, false);
+  assert.equal((await createBot(host)!.questions.load('main')).draft, 'kept draft');
+});
+
 test('a failed thread read never replaces the stored thread and later saves include both', async () => {
   const { bot, host } = await setup();
   await bot.questions.send(await bot.questions.prepare({ ...prompt, selected: [path] }));

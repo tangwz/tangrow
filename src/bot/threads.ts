@@ -303,6 +303,7 @@ export class Threads {
       const value = this.data.get(key);
       if (this.closed || !value || this.dirty.get(key) !== ticket) return;
       let written: string | undefined;
+      let committed = false;
       const { unread } = value;
       const current = () => {
         const grant = this.access(access);
@@ -324,6 +325,7 @@ export class Threads {
         if (written === undefined) {
           this.dirty.set(key, { access, state: 'conflict' });
         } else {
+          committed = true;
           value.baseline = written;
           if (this.dirty.get(key) === ticket) this.dirty.delete(key);
         }
@@ -332,7 +334,8 @@ export class Threads {
         if (ticket.state === 'queued') ticket.state = 'failed';
       }
       this.announce(key, pending?.state === 'deferred' || !!renewed || unread !== value.unread);
-      if (written !== undefined) this.retryFailed();
+      // "written" is set before the commit, which can still fail. Retrying then would never end.
+      if (committed) this.retryFailed();
     });
   }
 
