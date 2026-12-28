@@ -228,7 +228,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = daySummary(prior, changes);
     const recorded = daily?.count ?? 0;
     const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, briefs.held, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -336,7 +336,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (!active) {
       note(parent, t('Automatic briefs are paused. You can still prepare one manually.'));
     }
-    if (busy) note(parent, t('Preparing today’s brief…')).setAttribute('role', 'status');
+    if (busy) note(parent, t(briefs.held ? 'Today’s brief is ready. It appears when you pause.' : 'Preparing today’s brief…')).setAttribute('role', 'status');
     else {
       note(parent, t('If tasks qualify, send task lines, project summaries and approved sources to your connection once. If logging is enabled, preparing a brief records a local event.'));
       button(parent, page ? t('Refresh brief') : t('Prepare today’s brief'), refresh, true);
@@ -360,7 +360,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   }
 
   bot.delegate?.addEventListener('change', render);
-  briefs.addEventListener('change', render);
+  for (const event of ['change', 'held']) briefs.addEventListener(event, render);
   bot.piles?.addEventListener('change', render);
   render();
   const requested = prepare && bot.authorized() && briefs.approved && !bot.preview().loading;
@@ -375,7 +375,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
     bot.delegate?.removeEventListener('change', render);
-    briefs.removeEventListener('change', render);
+    for (const event of ['change', 'held']) briefs.removeEventListener(event, render);
     bot.piles?.removeEventListener('change', render);
   } };
 }

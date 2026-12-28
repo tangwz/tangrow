@@ -2,6 +2,7 @@ import type { BotHost } from './host';
 import { providerUsage } from '../engine/providers/usage';
 import type { ProviderUsage } from '../engine/providers/types';
 import { withStore } from './threads';
+import type { Waiting } from './brief-waiting';
 import { load } from './store';
 
 export type Limit = 20 | 40 | 60;
@@ -142,17 +143,40 @@ export async function updateBriefRetry(host: BotHost, day: string, action: Retry
   return updated;
 }
 
+// An automatic brief that is finished but not shown yet.
+export const WAITING_BRIEF = ['brief', 'waiting'];
+
+function granted(host: BotHost) {
+  const grants = load(host);
+  return !!grants && grants !== 'removing';
+}
+
+export function saveWaitingBrief(host: BotHost, waiting: Waiting, current: () => boolean) {
+  return withStore(host, 'readwrite', store => { store.put(waiting, WAITING_BRIEF); }, 'strict', current);
+}
+
+export function removeWaitingBrief(host: BotHost, id: string) {
+  return withStore(host, 'readwrite', store => {
+    const read: IDBRequest<Waiting | undefined> = store.get(WAITING_BRIEF);
+    read.onsuccess = () => { if (read.result?.id === id) store.delete(WAITING_BRIEF); };
+  }, 'strict', () => granted(host));
+}
+
 // The manual action and this delivery use the same store. A retry that
 // was already handed off stays charged but cannot replace a manual result.
-type Delivery = 'wait' | 'manual' | 'saved';
-export async function deliverAutomaticBrief(host: BotHost, day: string, ready: () => boolean,
+// A saved brief is delivered once: whoever removes the waiting copy shows it.
+export type Delivery = 'wait' | 'replaced' | 'saved';
+export async function deliverAutomaticBrief(host: BotHost, { id, brief }: Waiting, saved: boolean, ready: () => boolean,
   write: (store: IDBObjectStore) => void): Promise<Delivery> {
   let outcome: Delivery = 'wait';
   await withStore(host, 'readwrite', store => {
-    const read: IDBRequest<Usage | undefined> = store.get(['budget', day]);
-    read.onsuccess = () => {
+    const usage: IDBRequest<Usage | undefined> = store.get(['budget', brief.day]);
+    const waiting: IDBRequest<Waiting | undefined> = store.get(WAITING_BRIEF);
+    waiting.onsuccess = () => {
       if (!ready()) return;
-      if (read.result?.retried && read.result.manual) { outcome = 'manual'; return; }
+      const mine = waiting.result?.id === id;
+      if (mine) store.delete(WAITING_BRIEF);
+      if ((usage.result?.retried && usage.result.manual) || (saved && !mine)) { outcome = 'replaced'; return; }
       write(store);
       outcome = 'saved';
     };
