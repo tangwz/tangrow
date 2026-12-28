@@ -49,6 +49,9 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   if (!settings.active) note(daily, t('Paused'));
   else if (!settings.brief) note(daily, t('Manual briefs are still available.'));
 
+  const resume = settings.active && settings.brief && automatic && briefs.skippedToday
+    ? note(daily, t('Automatic briefs resume at the next scheduled time.')) : undefined;
+
   const follow = row();
   check(follow, t('Proactive questions · up to 5 a day'), followAllowed && settings.questions !== false, questions => {
     if (questions && !followAllowed) actions.consent();
@@ -86,7 +89,18 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   for (const limit of [20, 40, 60] as const) select.createEl('option', { text: String(limit), value: String(limit) });
   select.value = String(settings.limit);
   select.addEventListener('change', () => change({ limit: Number(select.value) as 20 | 40 | 60 }));
-  void briefs.usage().then(result => {
+  // A late read must never replace a newer count or reset the user's other fields.
+  let revision = 0;
+  async function refreshUsage() {
+    const ticket = ++revision;
+    if (resume) resume.hidden = !briefs.skippedToday;
+    const result = await briefs.usage().catch(() => undefined);
+    if (ticket !== revision) return;
+    details.empty();
+    if (!result) {
+      amount.textContent = t('Usage unavailable');
+      return;
+    }
     amount.textContent = t('Daily usage · {used} of {limit} background requests', { used: result.used, limit: settings.limit });
     if (!result.used) return;
     if (result.tokens === undefined) {
@@ -96,6 +110,15 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     note(details, t('Background tokens reported today · {tokens}', { tokens: result.tokens }));
     if (result.reported < result.used) note(details, t('Only reported tokens are included. Full counts are available for {reported} of {used} requests.',
       { reported: result.reported, used: result.used }));
-  }).catch(() => { amount.textContent = t('Usage unavailable'); });
+  }
+  const services = [briefs, bot.piles, bot.delegate];
+  for (const service of services) service?.addEventListener('change', refreshUsage);
+  briefs.addEventListener('usage', refreshUsage);
+  void refreshUsage();
   note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
+  return () => {
+    revision++;
+    for (const service of services) service?.removeEventListener('change', refreshUsage);
+    briefs.removeEventListener('usage', refreshUsage);
+  };
 }

@@ -36,6 +36,10 @@ export function journalNotice(body: HTMLElement, logs: Bot['memory']['logs'], t:
   return () => { stopped = true; off(); };
 }
 
+export function recordedOn(title: string, raw: string, day: string) {
+  return !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === day;
+}
+
 export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Translate, manage: () => void,
   seed = '', done?: () => void, dayFilter?: string, showAll?: () => void, settled?: () => void, closeReview?: () => void) {
   body.addClass('tangrow-bot-memory');
@@ -331,7 +335,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     else note(content, t('Open a line to see its source, edit or delete it.'));
     const unmatched = new Set(edits.keys());
     for (const { title, start, end, rows } of page.groups) {
-      const inReview = (raw: string) => !dayFilter || !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === dayFilter;
+      const inReview = (raw: string) => !dayFilter || recordedOn(title, raw, dayFilter);
       const updates = inline.filter(item => item.edit?.section === title);
       if (dayFilter && !updates.length && !rows.slice(start, end).some(inReview)) continue;
       const project = /^(项目|Project) · /u.test(title);

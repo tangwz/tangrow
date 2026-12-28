@@ -1,3 +1,5 @@
+import { results } from '../src/bot/view/brief';
+import { translator } from '../src/bot/view/labels';
 import { QuestionView, preference } from '../src/bot/view/question';
 import { journalNotice, memoryPage } from '../src/bot/view/memory';
 import { BotPanel } from '../src/bot/view/panel';
@@ -3050,4 +3052,85 @@ test('lookup facts accept only numeric counts and never copy arbitrary question 
 test('settings and empty preferences never become memory changes', async () => {
   const page = (await (await fixture()).bot.memory.page())!;
   for (const input of ['周末不做简报', '每天最多问 20 次', 'disable the weekend brief', '']) assert.equal(page.preview(input), undefined);
+});
+
+test('brief day link counts the visible decision once after a correction and follows the current memory note', async () => {
+  const f = await automatic();
+  const record = f.bot.facts.capture()!;
+  assert.ok(await record('例子用 12 月那次', f.row));
+  assert.ok(await record('例子换成 11 月那次', f.row));
+  f.state.day = '2026-12-27';
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [], firstTask: 0, firstStep: '' } };
+  };
+  const bot = f.restart();
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.facts.count(bot.briefs.factBatch), 2);
+  const initialNote = f.files.get(path)!;
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  }) });
+  const days: string[] = [];
+  const view = results(root as unknown as HTMLElement, bot, translator(() => 'en'), assert.fail, false, date => days.push(date));
+  await waitForView(() => root.text.includes('Yesterday’s log'));
+  await waitForView(() => root.text.includes('Recorded yesterday · 1'));
+  const button = () => root.querySelectorAll('button').find(el => el.text.includes('View memory'));
+  assert.match(root.text, /Memory changes in this batch · 2/);
+  button()!.click();
+  assert.deepEqual(days, [day]);
+  const before = f.host.note;
+  f.host.note = file => ({ ...before(file)!, revision: 'v2' });
+  f.files.set(path, initialNote.replace('You said · ' + day, 'You said · 2026-12-24'));
+  view.render();
+  assert.equal(button(), undefined);
+  assert.doesNotMatch(root.text, /Memory changes/);
+  assert.match(root.text, /Yesterday’s log/);
+  view.destroy();
+});
+
+test('the dated brief link uses the previous permitted log without an event batch and drops a stale read', async () => {
+  const f = await automatic();
+  const previous = '2026-12-23';
+  f.files.set(log(previous), '## What happened today\n- Ordinary fact\n');
+  f.files.set(path, '## Your rules\n- Rule (You said · 2026-12-23)\n## About you\n- One (You said · 2026-12-23)\n'
+    + '- Earlier (You said · 2026-12-22)\n- Two（我看到的 · 2026-12-23）\n## Other\n- Not visible (You said · 2026-12-23)\n');
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+  };
+  const bot = f.bot;
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.briefs.factBatch, undefined);
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  }) });
+  const days: string[] = [];
+  const view = results(root as unknown as HTMLElement, bot, translator(() => 'en'), assert.fail, false, date => days.push(date));
+  await waitForView(() => root.text.includes('Recorded on 2026-12-23 · 2'));
+  assert.doesNotMatch(root.text, /yesterday|Memory changes/);
+  const link = root.querySelectorAll('button').find(el => el.text.includes('View memory'))!;
+  link.click();
+  assert.deepEqual(days, [previous]);
+  const original = f.host.note;
+  const pending = Promise.withResolvers<string>();
+  let reads = 0;
+  f.host.memory!.read = async () => { reads++; return pending.promise; };
+  f.host.note = file => ({ ...original(file)!, revision: 'v2' });
+  view.render();
+  view.render();
+  assert.equal(reads, 1);
+  f.host.note = file => file === path ? { ...original(file)!, fields: { tangrow_ai: false } } : original(file);
+  view.render();
+  link.click();
+  pending.resolve(f.files.get(path)!);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.deepEqual(days, [previous]);
+  assert.doesNotMatch(root.text, /View memory|Recorded on|Memory changes/);
+  assert.match(root.text, /Previous log · 12-23/);
+  f.files.delete(log(previous));
+  view.render();
+  assert.doesNotMatch(root.text, /Previous log/);
+  view.destroy();
 });

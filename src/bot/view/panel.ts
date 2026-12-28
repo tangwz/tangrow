@@ -63,6 +63,7 @@ export class BotPanel {
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
   private releaseJournal?: () => void;
+  private releaseUsage?: () => void;
   private memoryEditing?: ReturnType<typeof memoryPage>;
   private delayedLanguage = false;
   private conversation?: Conversation;
@@ -127,6 +128,8 @@ export class BotPanel {
     this.results = undefined;
     this.refreshStart = this.selected = undefined;
     this.question?.destroy();
+    this.releaseUsage?.();
+    this.releaseUsage = undefined;
     this.releaseJournal?.();
     this.checkPreview = undefined;
     this.memoryEditing = undefined;
@@ -317,6 +320,8 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
+    this.releaseUsage?.();
+    this.releaseUsage = undefined;
     this.releaseJournal?.();
     this.releaseJournal = undefined;
     this.badge = this.decisions = undefined;
@@ -357,7 +362,7 @@ export class BotPanel {
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.releaseJournal = journalNotice(body, this.bot.memory.logs, t);
         this.settingsKey = JSON.stringify(this.bot.briefs.settings);
-        trialSettings(body, this.bot, t, {
+        this.releaseUsage = trialSettings(body, this.bot, t, {
           consent: () => this.show('consent'), memory: () => this.show('memory'),
           reload: () => this.show('settings'), failure: () => this.error(this.root)
         });
