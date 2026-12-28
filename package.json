@@ -1,6 +1,6 @@
 {
   "name": "tangrow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "An additive, local-first companion for an existing Obsidian vault.",
   "private": true,
   "type": "module",

@@ -1,5 +1,5 @@
 // Connect one card to related cards, or suggest its inclusion in an existing hub (AI-ENGINE.md 8.4).
-import { maskCodeSpans, visibleLines } from '../../markdown-blocks';
+import { maskCodeSpans } from '../../markdown-blocks';
 import { CONNECTION_HEADINGS, SOURCE_HEADINGS, type CardRelation } from '../../knowledge-index';
 import type { Locale } from '../../types';
 import {
@@ -29,7 +29,7 @@ interface ConnectCardInput {
 
 /** Markdown without fenced code, inline code and comments: links there are examples, not connections. */
 export function visibleMarkdown(body: string): string {
-  return maskCodeSpans(visibleLines(body).map(({ text }) => text).join('\n'));
+  return maskCodeSpans(body);
 }
 
 function outgoing(note: LoadedNote, resolve: ConnectCardInput['resolveLink']): Set<string> {

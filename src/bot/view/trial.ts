@@ -1,0 +1,92 @@
+import type { Bot } from '../entry';
+import type { Translate } from './labels';
+import { button, check, note } from './controls';
+
+export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions: {
+  consent(): void; memory(): void; reload(): void; failure(): void;
+}) {
+  const { briefs, grants } = bot;
+  const settings = briefs.settings;
+  function row() { return body.createDiv({ cls: 'tangrow-bot-card tangrow-bot-setting' }); }
+  function change(patch: Parameters<typeof briefs.configure>[0]) {
+    try { briefs.configure(patch); }
+    catch { actions.reload(); actions.failure(); }
+  }
+  const master = row();
+  const automatic = briefs.consentChoice === true;
+  const followAllowed = bot.followUps.choice === true;
+  const work = bot.proactive.choices;
+  const enabled = !!(grants?.autoMemory || automatic || followAllowed || bot.piles.choice || work?.autoTag || work?.proactive);
+  check(master, t('Proactive help'), enabled && settings.active, active => {
+    if (active && !enabled) actions.consent();
+    else change({ active });
+  }).disabled = briefs.consentChoice === undefined;
+  note(master, enabled ? t('Pause background work on this device.') : t('Briefs run only when you ask. Automatic work is off.'));
+  note(master, t('Undo Bot changes before switching to an older release. Saving there can discard undo records.'));
+
+  const scope = row();
+  scope.createEl('h4', { text: t('Allowed folders') });
+  note(scope, grants?.folders.join(' · ') || t('0 folders. Ordinary note text stays private.'));
+  if (bot.piles.choice) note(scope, t('Preparing yesterday’s notes'));
+  if (work?.autoTag) note(scope, t('Automatic start for tagged tasks'));
+  if (work?.proactive) note(scope, t('Preparing drafts from the brief'));
+  button(scope, t('Manage read access'), actions.consent);
+
+  const daily = row();
+  check(daily, t('Daily brief'), automatic && settings.brief, brief => {
+    if (brief && !automatic) actions.consent();
+    else change({ brief });
+  }).disabled = !settings.active || briefs.consentChoice === undefined;
+  const label = daily.createEl('label', { cls: 'tangrow-bot-field' });
+  label.createSpan({ text: t('Prepare at') });
+  const time = label.createEl('input', { attr: { type: 'time', required: '' } });
+  time.value = settings.time;
+  time.disabled = !automatic || !settings.active || !settings.brief;
+  time.addEventListener('change', () => {
+    if (time.value && time.validity.valid) change({ time: time.value });
+    else time.value = settings.time;
+  });
+  if (!settings.active) note(daily, t('Paused'));
+  else if (!settings.brief) note(daily, t('Manual briefs are still available.'));
+
+  const follow = row();
+  check(follow, t('Proactive questions · up to 5 a day'), followAllowed && settings.questions !== false, questions => {
+    if (questions && !followAllowed) actions.consent();
+    else change({ questions });
+  }).disabled = !settings.active || bot.followUps.choice === undefined;
+
+  const memory = row();
+  memory.createEl('h4', { text: t('Memory') });
+  note(memory, grants?.memory ? t('Approved memory') : t('Reading is off.'));
+  note(memory, grants?.autoMemory ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is off. Edits need your confirmation.'));
+  button(memory, t('Change automatic memory'), actions.consent);
+  button(memory, t('Open memory'), actions.memory);
+  button(memory, t('Preview memory'), actions.consent);
+
+  const logs = row();
+  logs.createEl('h4', { text: t('Daily log') });
+  note(logs, grants?.log ? t('Approved log facts') : t('Reading is off.'));
+  note(logs, grants?.journal ? t('Logging is on.') : t('Logging is off.'));
+  button(logs, t('Preview log facts'), actions.consent);
+  button(logs, t('Change logging'), actions.consent);
+
+  const tagRow = row();
+  const tag = tagRow.createEl('input', { attr: { 'aria-label': t('Assignment tag') } });
+  tag.value = bot.delegate.tag;
+  button(tagRow, t('Assignment tag'), () => {
+    try { bot.delegate.rename(tag.value); tag.value = bot.delegate.tag; }
+    catch { note(tagRow, t('Choose a valid tag different from Later.')); }
+  });
+  note(tagRow, t('Renaming only affects future assignments. Existing task lines stay unchanged.'));
+
+  const usage = row();
+  const amount = note(usage, t('Daily usage'));
+  const select = usage.createEl('select', { attr: { 'aria-label': t('Daily background request limit') } });
+  for (const limit of [20, 40, 60] as const) select.createEl('option', { text: String(limit), value: String(limit) });
+  select.value = String(settings.limit);
+  select.addEventListener('change', () => change({ limit: Number(select.value) as 20 | 40 | 60 }));
+  void briefs.usage().then(result => {
+    amount.textContent = t('Daily usage · {used} of {limit} background requests', { used: result.used, limit: settings.limit });
+  }).catch(() => { amount.textContent = t('Usage unavailable'); });
+  note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
+}

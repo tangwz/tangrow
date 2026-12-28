@@ -57,7 +57,7 @@ export function parseSafeMarkdown(source: string, resolve: SentLinkResolver): Sa
     if (fence) {
       flush();
       const body: string[] = [];
-      for (i++; i < lines.length && !closesFence(lines[i]!.trimStart(), fence); i++) body.push(lines[i]!);
+      for (i++; i < lines.length && !closesFence(lines[i]!, fence); i++) body.push(lines[i]!);
       blocks.push({ kind: 'code', text: body.join('\n') });
       continue;
     }

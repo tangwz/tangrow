@@ -107,6 +107,7 @@ export function estimateTokens(text: string): number {
 export function sectionText(body: string, heading: string): string | null {
   const lines = body.replace(/\r\n?/gu, '\n').split('\n');
   const wanted = headingTitle(heading).toLowerCase();
+  if (!wanted) return null;
   const { headings } = scanBlocks(lines);
   const index = headings.findIndex(({ text }) => text.toLowerCase() === wanted);
   const found = headings[index];
@@ -199,7 +200,7 @@ export interface TokenBudget {
 }
 
 export interface ContextDeps {
-  loader: ContextLoader;
+  loader: Pick<ContextLoader, 'load'>;
   index: KnowledgeIndex;
   exclusions: ContextExclusions;
   budget: TokenBudget;

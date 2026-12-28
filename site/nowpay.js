@@ -6,22 +6,41 @@ export function setupCheckout(panel, shownPrice) {
   const emailForm = get("email");
   const codeForm = get("code");
   const payment = get("payment");
+  const resume = get("resume");
   const account = get("account").querySelector("span");
-  const summary = panel.querySelector("summary");
+  const purchase = get("purchase");
+  const lookup = get("lookup");
+  const content = get("panel");
   const entry = new URLSearchParams(location.search).get("nowpay");
   const returnedFromAlipay = entry === "return";
   const openedByPlugin = entry === "buy";
+  let active;
+  let resumedOrder;
+  let offerKnown = false;
   let challenge;
   let busy = false;
   let timer;
   let expiry;
   let remaining;
 
-  function clearPayment() {
-    clearTimeout(expiry);
+  function hideLink() {
     payment.hidden = true;
     payment.querySelector("img").removeAttribute("src");
     payment.querySelector("a").removeAttribute("href");
+  }
+
+  function offerResume() {
+    hideLink();
+    resume.hidden = false;
+    show("unpaid");
+  }
+
+  function clearPayment(nextPendingId) {
+    clearTimeout(expiry);
+    hideLink();
+    if (resumedOrder !== nextPendingId) resumedOrder = undefined;
+    resume.hidden = true;
+    resume.onclick = null;
     get("buy").hidden = true;
   }
 
@@ -34,44 +53,82 @@ export function setupCheckout(panel, shownPrice) {
     challenge = undefined;
     codeForm.reset();
     emailForm.hidden = false;
-    show("login");
+    show(active === purchase ? "login" : "lookup");
+  }
+
+  function select(action) {
+    active = action;
+    content.hidden = !action;
+    purchase.setAttribute("aria-expanded", String(action === purchase));
+    lookup.setAttribute("aria-expanded", String(action === lookup));
+  }
+
+  function toggle(action) {
+    clearTimeout(timer);
+    clearPayment();
+    if (active === action) return select(null);
+    select(action);
+    if (codeForm.hidden) run("status");
   }
 
   function showOffer(price) {
-    summary.textContent = price && "¥" + price === shownPrice
-      ? summary.dataset.saleLabel : summary.dataset.lookupLabel;
+    offerKnown = true;
+    purchase.hidden = !price || "¥" + price !== shownPrice;
+    if (purchase.hidden && active === purchase) {
+      select(lookup);
+      if (!emailForm.hidden) show("lookup");
+      if (!payment.hidden) offerResume();
+    }
   }
 
   function poll() {
-    if (!panel.open || remaining-- <= 0) return;
+    if (!active || remaining-- <= 0) return;
     timer = setTimeout(() => {
       if (!document.hidden) run("status", {}, true);
     }, 6000);
   }
 
-  function display(view) {
-    clearPayment();
-    if (view.state === "login") return reset();
-    account.textContent = view.email;
-    get("account").hidden = get("check").hidden = false;
-    get("order").textContent = view.id ? text("order") + " " + view.id : "";
-    showOffer(view.price);
-    if (view.price && "¥" + view.price !== shownPrice) return show("closed");
-    show(view.state);
-    if (view.state === "available" || view.state === "retry") {
-      get("quote").textContent = shownPrice;
-      get("buy").hidden = false;
+  function displayPending({ id, price, link }) {
+    get("order").textContent += " · ¥" + price;
+    const { qr, url, expiresIn } = link ?? {};
+    if (!id || !qr || !url || !(expiresIn > 0)) {
+      resumedOrder = undefined;
+      return show("expired");
     }
-    if (view.state === "pending") {
-      const { qr, url, expiresIn } = view.link;
+    resume.onclick = () => {
+      resumedOrder = id;
+      run("status");
+    };
+    if (active === purchase || resumedOrder === id) {
       payment.querySelector("img").src = qr;
       payment.querySelector("a").href = url;
       payment.hidden = false;
-      expiry = setTimeout(() => {
-        clearPayment();
-        show("expired");
-      }, expiresIn);
+    } else {
+      offerResume();
     }
+    expiry = setTimeout(() => {
+      clearPayment();
+      show("expired");
+    }, expiresIn);
+  }
+
+  function display(view) {
+    clearPayment(view.state === "pending" ? view.id : undefined);
+    if (view.state === "login") return reset();
+    emailForm.hidden = codeForm.hidden = true;
+    account.textContent = view.email;
+    get("account").hidden = get("check").hidden = false;
+    get("order").textContent = view.id ? text("order") + " " + view.id : "";
+    if (view.state === "closed") showOffer(null);
+    show(view.state);
+    if (view.state === "available" || view.state === "retry") {
+      showOffer(view.price);
+      if (purchase.hidden) return show("closed");
+      if (active !== purchase) return show(view.state === "available" ? "noOrder" : "unfinished");
+      get("quote").textContent = shownPrice;
+      get("buy").hidden = false;
+    }
+    if (view.state === "pending") displayPending(view);
     if (["pending", "confirming", "ready", "assigned"].includes(view.state)) poll();
   }
 
@@ -93,7 +150,7 @@ export function setupCheckout(panel, shownPrice) {
       remaining = 30;
       show("loading");
     }
-    const controls = panel.querySelectorAll("button, input");
+    const controls = content.querySelectorAll("button, input");
     controls.forEach((control) => { control.disabled = true; });
     try {
       const result = await post(path, data);
@@ -145,23 +202,21 @@ export function setupCheckout(panel, shownPrice) {
   get("check").onclick = () => run("status");
   get("buy").onclick = () => run("buy", { email: account.textContent, price: Number(shownPrice.slice(1)) });
   get("logout").onclick = () => run("logout");
-  panel.ontoggle = () => {
-    if (panel.open && codeForm.hidden) run("status");
-    else clearTimeout(timer);
-  };
+  purchase.onclick = () => toggle(purchase);
+  lookup.onclick = () => toggle(lookup);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden || !panel.open || get("account").hidden) return;
+    if (document.hidden || !active || get("account").hidden) return;
     remaining = 30;
     run("status", {}, true);
   });
   panel.hidden = false;
-  if (!returnedFromAlipay) {
-    post("product", {}).then(({ price }) => {
-      if (get("account").hidden) showOffer(price);
-    }).catch(() => showOffer(null));
-  }
+  post("product", {}).then(({ price }) => {
+    if (!offerKnown) showOffer(price);
+  }).catch(() => {
+    if (!offerKnown) showOffer(null);
+  });
   if (returnedFromAlipay || openedByPlugin) {
-    panel.open = true;
+    toggle(openedByPlugin ? purchase : lookup);
     panel.scrollIntoView({ block: "center" });
   }
 }

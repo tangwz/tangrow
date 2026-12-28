@@ -9,7 +9,7 @@ function inlineCodeEnd(lines: string[], line: number, column: number, delimiter:
   const runs = /`+/g;
   for (let index = line; index < lines.length; index++) {
     const source = lines[index]!;
-    if (index > line && (!source.trim() || /^ {0,3}(?:#{1,6}(?:\s|$)|~{3,}|`{3,}(?:[^`]*$)|>|[-*+]\s)/.test(source))) break;
+    if (index > line && (!source.trim() || openingFence(source) || /^ {0,3}(?:#{1,6}(?:\s|$)|>|[-*+]\s)/.test(source))) break;
     runs.lastIndex = index === line ? column : 0;
     for (let run = runs.exec(source); run; run = runs.exec(source)) {
       if (run[0] === delimiter) return { line: index, column: runs.lastIndex };

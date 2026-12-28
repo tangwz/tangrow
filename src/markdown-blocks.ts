@@ -3,10 +3,15 @@ export interface Heading { line: number; end: number; level: number; text: strin
 export interface Fence { character: string; length: number }
 type CommentKind = '<!--' | '%%';
 
-const QUOTE = /^(?:[ \t]*> ?)*/u;
-const LIST_MARKER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/u;
+const QUOTE_MARKER = /^ {0,3}> ?/u;
+const ATX = /^ {0,3}(#{1,6})(?:[ \t]+|$)/u;
+const SETEXT = /^ {0,3}(=+|-+)[ \t]*$/u;
 const DIVIDER = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/u;
-const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?: {1,4}(?! )| |$)/u;
+const LIST_ITEM = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?= |$)( *)/u;
+
+export function containsFenceMarker(content: string): boolean {
+  return /^[^\S\n]*(?:```|~~~)/mu.test(content);
+}
 
 export function openingFence(line: string): Fence | null {
   const match = /^ {0,3}(`{3,}|~{3,})(.*)/u.exec(line);
@@ -20,7 +25,7 @@ export function closesFence(line: string, fence: Fence): boolean {
 }
 
 function expandIndent(line: string): string {
-  const prefix = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*/u.exec(line)![0];
+  const prefix = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+|>[ \t]*)*/u.exec(line)![0];
   if (!prefix.includes('\t')) return line;
   let expanded = '';
   for (const character of prefix) expanded += character === '\t' ? ' '.repeat(4 - expanded.length % 4) : character;
@@ -31,91 +36,272 @@ function indentOf(line: string): number {
   return /^ */u.exec(line)![0].length;
 }
 
-class ListItems {
-  private readonly indents: number[] = [];
+function indentedCode(line: string, text: string, item: number, blockStart: boolean): boolean {
+  return /^ {4}/u.test(text) && (blockStart || item > indentOf(line));
+}
 
-  enclosing(indent: number): number {
+function endsParagraph(text: string): boolean {
+  return !text.trim() || DIVIDER.test(text) || ATX.test(text) || SETEXT.test(text);
+}
+
+function interruptsParagraph(text: string): boolean {
+  return endsParagraph(text) || /^ {0,3}(?:<!--|%%)/u.test(text) || !!openingFence(text) || !!htmlEnd(text, false);
+}
+
+function listMarker(text: string, interrupting: boolean) {
+  const marker = LIST_ITEM.exec(text);
+  if (!marker) return null;
+  const empty = marker[0].length === text.length;
+  if (interrupting && (empty || (marker[1] && Number(marker[1]) !== 1))) return null;
+  const padding = marker[2]!.length;
+  const markerWidth = marker[0].length - padding;
+  const width = markerWidth + (empty || padding > 4 ? 1 : padding);
+  return { width, text: empty ? '' : text.slice(width) };
+}
+
+class ListItems {
+  constructor(
+    private readonly indents: number[] = [],
+    private lazy: { indent: number; example: boolean } | null = null,
+    private emptyItem = false
+  ) {}
+
+  copy(): ListItems { return new ListItems(this.indents.slice(), this.lazy, this.emptyItem); }
+
+  private enclosing(indent: number): number {
     while (this.indents.length && this.indents.at(-1)! > indent) this.indents.pop();
     return this.indents.at(-1) ?? 0;
   }
 
-  blockAt(line: string): { text: string; item: number } {
-    let item = this.enclosing(indentOf(line));
+  blockAt(line: string, continuing: boolean, paragraphInQuote: boolean): { text: string; item: number } {
+    const blank = /^ *$/u.test(line);
+    if (blank && this.emptyItem) this.indents.pop();
+    this.emptyItem = false;
+    if (blank) return { text: line, item: 0 };
+    const indent = indentOf(line);
+    const plain = line.slice(indent);
+    const outdented = (this.indents.at(-1) ?? 0) > indent;
+    if (continuing && outdented) {
+      if (!LIST_ITEM.test(plain) && !QUOTE_MARKER.test(plain) && !interruptsParagraph(plain)) {
+        this.lazy = { indent, example: false };
+        return { text: plain, item: indent };
+      }
+    }
+    const lazy = this.lazy;
+    if (!continuing && lazy && indent >= lazy.indent + 4) {
+      const parent = this.indents.find(width => width > lazy.indent);
+      if (lazy.example || (indent !== parent && LIST_ITEM.test(plain))) {
+        this.lazy = { indent: lazy.indent, example: true };
+        return { text: line.slice(lazy.indent), item: lazy.indent };
+      }
+    }
+    this.lazy = null;
+    let item = this.enclosing(indent);
     let text = line.slice(item);
     if (DIVIDER.test(text)) return { text, item };
-    for (let marker = LIST_ITEM.exec(text); marker; marker = LIST_ITEM.exec(text)) {
-      item += marker[0].length;
+    const interrupting = continuing && !outdented && !paragraphInQuote;
+    for (let marker = listMarker(text, interrupting); marker; marker = listMarker(text, false)) {
+      item += marker.width;
       this.indents.push(item);
-      text = text.slice(marker[0].length);
+      text = marker.text;
+      this.emptyItem = text === '';
     }
     return { text, item };
   }
-
-  clear(): void { this.indents.length = 0; }
 }
 
 interface OpenFence extends Fence { item: number; indent: number }
 
-function fenceAfter(line: string, fence: OpenFence): 'open' | 'closed' | 'item-ended' {
-  const indent = indentOf(line);
-  if (indent <= Math.max(fence.item + 3, fence.indent) && closesFence(line.trimStart(), fence)) return 'closed';
-  return line.trim() && indent < fence.item ? 'item-ended' : 'open';
+function blockFence(line: string, text: string, item: number): OpenFence | null {
+  const indented = text.startsWith('    ');
+  const marker = openingFence(indented ? text.trimStart() : text);
+  return marker && { ...marker, item: indented ? item + 4 : item, indent: indentOf(line) };
 }
 
-export function maskCodeSpans(text: string): string {
-  if (!text.includes('`')) return text;
-  return text.split(/(\n[ \t]*\r?\n)/u).map(maskParagraph).join('');
-}
+class Containers {
+  constructor(private readonly levels = [{ parent: 0, items: new ListItems() }]) {}
 
-function maskParagraph(text: string): string {
-  const runs = [...text.matchAll(/`+/gu)].map((match) => ({ start: match.index, length: match[0].length }));
-  const later = new Map<number, number[]>();
-  for (let index = runs.length - 1; index >= 0; index--) {
-    const { start, length } = runs[index]!;
-    const starts = later.get(length);
-    if (starts) starts.push(start); else later.set(length, [start]);
+  copy(): Containers {
+    return new Containers(this.levels.map(({ parent, items }) => ({ parent, items: items.copy() })));
   }
-  let result = '';
-  let cursor = 0;
-  for (const run of runs) {
-    if (run.start < cursor) continue;
-    let { start, length } = run;
-    const slashes = /\\*$/u.exec(text.slice(cursor, start))![0].length;
-    if (slashes % 2) { start++; length--; }
-    if (!length) continue;
-    const starts = later.get(length) ?? [];
-    while (starts.length && starts.at(-1)! < start + length) starts.pop();
-    const closing = starts.at(-1);
-    if (closing === undefined) continue;
-    const end = closing + length;
-    result += text.slice(cursor, start) + text.slice(start, end).replace(/[^\n]/g, ' ');
-    cursor = end;
+
+  blockAt(line: string, continuing: boolean) {
+    let changed = false;
+    let startsItem = false;
+    for (let depth = 0; ; depth++) {
+      const hadQuote = depth + 1 < this.levels.length;
+      const { text, item } = this.levels[depth]!.items.blockAt(line, continuing && !changed, hadQuote);
+      const marker = item > indentOf(line);
+      startsItem ||= marker;
+      const quote = QUOTE_MARKER.exec(text);
+      if (!quote) {
+        const quoteChanged = changed || hadQuote;
+        this.levels.length = depth + 1;
+        return { line, text, item, depth, startsItem, nested: depth > 0 || item > 0, quoteChanged };
+      }
+      if (this.levels[depth + 1]?.parent !== item || marker) {
+        this.levels.length = depth + 1;
+        this.levels.push({ parent: item, items: new ListItems() });
+        changed = true;
+      }
+      line = text.slice(quote[0].length);
+    }
   }
-  return result + text.slice(cursor);
+
+  private insideQuotes(line: string): string | null {
+    for (let depth = 1; depth < this.levels.length; depth++) {
+      const parent = this.levels[depth]!.parent;
+      if (indentOf(line) < parent) return null;
+      const quote = QUOTE_MARKER.exec(line.slice(parent));
+      if (!quote) return null;
+      line = line.slice(parent + quote[0].length);
+    }
+    return line;
+  }
+
+  insideItem(line: string, item: number): string | null {
+    const content = this.insideQuotes(line);
+    return content !== null && (!content.trim() || indentOf(content) >= item) ? content : null;
+  }
+
+  fenceAfter(raw: string, fence: OpenFence): 'open' | 'closed' | 'item-ended' {
+    const line = this.insideQuotes(raw);
+    if (line === null) return 'item-ended';
+    const indent = indentOf(line);
+    if (indent <= Math.max(fence.item + 3, fence.indent) && closesFence(line.trimStart(), fence)) return 'closed';
+    return line.trim() && indent < fence.item ? 'item-ended' : 'open';
+  }
 }
 
-function visiblePart(line: string, open: CommentKind | null, gap = ' ', masked = open ? '' : maskCodeSpans(line)): { text: string; open: CommentKind | null; reopened: boolean } {
+function commentEnd(text: string, at: number, open: CommentKind): number {
+  const close = open === '<!--' ? '-->' : '%%';
+  const end = text.indexOf(close, at);
+  return end < 0 ? -1 : end + close.length;
+}
+
+function paragraphEnd(lines: readonly string[], from: number, containers: Containers, current?: ContainerBlock): number {
+  const first = current ?? containers.blockAt(expandIndent(lines[from]!), false);
+  let end = from + 1;
+  if (endsParagraph(first.text)) return end;
+  while (end < lines.length) {
+    const { text, depth, startsItem } = containers.blockAt(expandIndent(lines[end]!), true);
+    if (startsItem || depth > first.depth || interruptsParagraph(text)) break;
+    end++;
+  }
+  return end;
+}
+
+function blankCode(text: string): string {
+  return text.replace(/[^\r\n]/g, ' ');
+}
+
+function nextUnescaped(pattern: RegExp, text: string): RegExpExecArray | null {
+  for (let token = pattern.exec(text); token; token = pattern.exec(text)) {
+    let before = token.index;
+    while (before > 0 && text[before - 1] === '\\') before--;
+    if ((token.index - before) % 2 === 0) return token;
+    pattern.lastIndex = token.index + 1;
+  }
+  return null;
+}
+
+class CodeSpans {
+  private readonly runs = new Map<number, { line: number; start: number }[]>();
+  private end = 0;
+  private previous = -1;
+  private closing: { line: number; end: number } | null = null;
+
+  constructor(private readonly lines: readonly string[], private readonly containers?: Containers) {}
+
+  private indexParagraph(from: number, current?: ContainerBlock): void {
+    this.end = this.lines.length === from + 1
+      ? from + 1
+      : paragraphEnd(this.lines, from, this.containers?.copy() ?? new Containers(), current);
+    this.runs.clear();
+    for (let line = from; line < this.end; line++) {
+      for (const run of this.lines[line]!.matchAll(/`+/gu)) {
+        const length = run[0].length;
+        const entries = this.runs.get(length) ?? [];
+        entries.push({ line, start: run.index });
+        this.runs.set(length, entries);
+      }
+    }
+    for (const entries of this.runs.values()) entries.reverse();
+  }
+
+  private closeAfter(line: number, start: number, length: number) {
+    const entries = this.runs.get(length);
+    while (entries?.length) {
+      const next = entries.at(-1)!;
+      if (next.line > line || (next.line === line && next.start >= start + length)) {
+        return { line: next.line, end: next.start + length };
+      }
+      entries.pop();
+    }
+    return null;
+  }
+
+  continues(index: number): boolean {
+    return this.closing !== null && index === this.previous + 1;
+  }
+
+  mask(index: number, open: CommentKind | null, current?: ContainerBlock): string {
+    const text = this.lines[index]!;
+    if (index !== this.previous + 1 || open) this.closing = null;
+    this.previous = index;
+    if (this.closing && index < this.closing.line) return blankCode(text);
+    if (!text.includes('`')) return text;
+    if (index >= this.end) this.indexParagraph(index, current);
+    let cursor = this.closing?.end ?? 0;
+    let result = blankCode(text.slice(0, cursor));
+    this.closing = null;
+    let afterComment = open ? commentEnd(text, 0, open) : 0;
+    const tokens = /`+|<!--|%%/gu;
+    for (let run = nextUnescaped(tokens, text); run; run = nextUnescaped(tokens, text)) {
+      if (afterComment < 0) break;
+      if (run.index < cursor || run.index < afterComment) continue;
+      const token = run[0];
+      if (token === '<!--' || token === '%%') {
+        afterComment = commentEnd(text, run.index + token.length, token);
+        continue;
+      }
+      const start = run.index;
+      const closing = this.closeAfter(index, start, token.length);
+      if (!closing) continue;
+      result += text.slice(cursor, start);
+      if (closing.line > index) {
+        this.closing = closing;
+        return result + blankCode(text.slice(start));
+      }
+      result += blankCode(text.slice(start, closing.end));
+      cursor = closing.end;
+    }
+    return result + text.slice(cursor);
+  }
+}
+
+function visiblePart(line: string, open: CommentKind | null, gap = ' ', masked = new CodeSpans([line]).mask(0, open)) {
   let text = '';
+  let linkText = '';
   let at = 0;
-  let reopened = false;
+  let openedAt: number | null = null;
+  const markers = /<!--|%%/gu;
   for (;;) {
     if (open) {
-      const close = open === '<!--' ? '-->' : '%%';
-      const end = line.indexOf(close, at);
-      if (end < 0) return { text, open, reopened };
-      at = end + close.length;
-      masked = ' '.repeat(at) + maskCodeSpans(line.slice(at));
+      at = commentEnd(line, at, open);
+      if (at < 0) return { text, linkText: linkText.padEnd(line.length), open, openedAt };
+      linkText = linkText.padEnd(at);
       text += gap;
       open = null;
     }
-    const html = masked.indexOf('<!--', at);
-    const percent = masked.indexOf('%%', at);
-    if (html < 0 && percent < 0) return { text: text + line.slice(at), open: null, reopened };
-    open = percent < 0 || (html >= 0 && html < percent) ? '<!--' : '%%';
-    const start = open === '<!--' ? html : percent;
-    text += line.slice(at, start);
-    at = start + open.length;
-    reopened = true;
+    markers.lastIndex = at;
+    const next = nextUnescaped(markers, masked);
+    if (!next) return { text: text + line.slice(at), linkText: linkText + masked.slice(at), open: null, openedAt };
+    open = next[0] === '%%' ? '%%' : '<!--';
+    text += line.slice(at, next.index);
+    linkText += masked.slice(at, next.index);
+    at = markers.lastIndex;
+    openedAt = next.index;
   }
 }
 
@@ -132,84 +318,58 @@ export function withoutComments(text: string): string {
   }).join('\n');
 }
 
-function paragraphMasks(lines: readonly string[]): (index: number) => string {
-  let from = 0;
-  let masked: string[] = [];
-  return (index) => {
-    if (index < from || index >= from + masked.length) {
-      from = index;
-      masked = maskedParagraph(lines, index);
-    }
-    return masked[index - from]!;
-  };
-}
-
 export interface VisibleLine {
   text: string;
-  startsInComment: boolean;
+  linkText: string;
+  startsItem: boolean;
 }
 
+type ContainerBlock = ReturnType<Containers['blockAt']>;
 
-function quoteDepth(line: string): number {
-  return QUOTE.exec(line)![0].split('>').length - 1;
+function contentStart(line: string, block: ContainerBlock): number {
+  return line.length - block.text.trimStart().length;
 }
 
-function maskedParagraph(lines: readonly string[], from: number): string[] {
-  let end = from + 1;
-  const quotes = quoteDepth(lines[from]!);
-  const heading = /^#{1,6}[ \t]/u.test(lines[from]!.slice(QUOTE.exec(lines[from]!)![0].length).trimStart());
-  while (!heading && end < lines.length) {
-    const block = lines[end]!.slice(QUOTE.exec(lines[end]!)![0].length).trimStart();
-    if (!block || quoteDepth(lines[end]!) > quotes || LIST_MARKER.test(block) || /^#{1,6}[ \t]/u.test(block) || /^(?:<!--|%%|(?:=+|-+)[ \t]*$)/u.test(block) || openingFence(block)) break;
-    end++;
+class Comments {
+  private active: { kind: CommentKind; from: number; item: number | null } | null = null;
+
+  constructor(private readonly containers: Containers, private readonly spans: CodeSpans) {}
+
+  get openFrom(): number | null {
+    return this.active?.item === null ? this.active.from : null;
   }
-  return maskCodeSpans(lines.slice(from, end).join('\n')).split('\n');
+
+  startsInside(line: string): boolean {
+    if (this.active && this.active.item !== null && this.containers.insideItem(line, this.active.item) === null) this.active = null;
+    return this.active !== null;
+  }
+
+  read(line: string, index: number, block?: ContainerBlock) {
+    const kind = this.active?.kind ?? null;
+    const visible = visiblePart(line, kind, ' ', this.spans.mask(index, kind, block));
+    if (!visible.open) this.active = null;
+    else if (visible.openedAt !== null) {
+      const scoped = visible.open === '<!--' && block?.nested && /^ {0,3}<!--/u.test(block.text) &&
+        visible.openedAt === contentStart(line, block);
+      this.active = { kind: visible.open, from: index, item: scoped ? block.item : null };
+    }
+    return visible;
+  }
 }
 
 export function visibleLines(body: string): VisibleLine[] {
-  let fence: (OpenFence & { quotes: number }) | null = null;
-  const items = new ListItems();
-  let itemQuotes = 0;
-  let comment: CommentKind | null = null;
-  // Indented code (4+ columns after a blank line, outside a list) holds examples, not tasks; nested list items,
-  // indented under an open list, stay tasks.
-  let blankBefore = true;
-  let indentedCode = false;
-  let listOpen = false;
-  const lines = body.split(/\r?\n/u);
-  const maskedAt = paragraphMasks(lines);
-  return lines.map((raw, index) => {
-    const hidden = { text: '', startsInComment: false };
-    const startsInComment = comment !== null;
-    if (!startsInComment) {
-      const quotes = quoteDepth(raw);
-      const block = expandIndent(raw.slice(QUOTE.exec(raw)![0].length));
-      if (fence && quotes < fence.quotes) fence = null;
-      if (fence) {
-        const state = quotes === fence.quotes ? fenceAfter(block, fence) : 'open';
-        if (state !== 'open') fence = null;
-        if (state !== 'item-ended') return hidden;
-      }
-      if (!raw.trim()) { blankBefore = true; return hidden; }
-      const indent = (/^[ \t]*/u.exec(raw)![0]).replace(/\t/gu, '    ').length;
-      const wasBlank = blankBefore;
-      blankBefore = false;
-      if (indent >= 4 && (indentedCode || (wasBlank && !listOpen))) { indentedCode = true; return hidden; }
-      indentedCode = false;
-      if (LIST_MARKER.test(block.trimStart())) listOpen = true;
-      else if (indent === 0) listOpen = false;
-      if (block.trim()) {
-        if (quotes !== itemQuotes) items.clear();
-        itemQuotes = quotes;
-        const { text, item } = items.blockAt(block);
-        const opened = openingFence(text.trimStart());
-        if (opened) { fence = { ...opened, quotes, item, indent: block.length - text.trimStart().length }; return hidden; }
-      }
-    }
-    const visible = visiblePart(raw, comment, ' ', comment ? '' : maskedAt(index));
-    comment = visible.open;
-    return { text: visible.text, startsInComment };
+  const source = body.split('\n');
+  const lines = source.map(line => line.replace(/\r$/u, ''));
+  const visible = lines.map(line => ({ text: '', linkText: ' '.repeat(line.length), startsItem: false }));
+  readBlocks(lines, visible);
+  source.forEach((raw, index) => {
+    if (raw.endsWith('\r')) visible[index]!.linkText += '\r';
   });
+  return visible;
+}
+
+export function maskCodeSpans(text: string): string {
+  return visibleLines(text).map(line => line.linkText).join('\n');
 }
 
 /** HTML blocks that run to the next blank line (CommonMark type 6); Markdown headings inside them are raw HTML. */
@@ -224,128 +384,131 @@ const SPECIAL_HTML = [
   { start: /^ {0,3}<![A-Z]/u, end: '>' }
 ] as const;
 
+function htmlEnd(text: string, blockStart: boolean): string | null {
+  const raw = RAW_HTML_BLOCK.exec(text);
+  if (raw) return `</${raw[1]!.toLowerCase()}>`;
+  if (HTML_BLOCK.test(text) || (blockStart && STANDALONE_HTML_TAG.test(text))) return 'blank';
+  return SPECIAL_HTML.find(({ start }) => start.test(text))?.end ?? null;
+}
+
+class HtmlBlocks {
+  private active: { end: string; item: number; from: number | null } | null = null;
+
+  constructor(private readonly containers: Containers, private readonly closers?: Set<number>) {}
+
+  get openFrom(): number | null { return this.active?.from ?? null; }
+
+  start(block: ContainerBlock, index: number, blockStart: boolean): boolean {
+    const { text, item, nested, quoteChanged, startsItem } = block;
+    const end = htmlEnd(text, blockStart || quoteChanged || startsItem);
+    if (!end) return false;
+    if (end === 'blank' || !text.toLowerCase().includes(end)) {
+      this.active = { end, item, from: nested ? null : index };
+    }
+    return true;
+  }
+
+  contains(line: string, index: number): boolean {
+    if (!this.active) return false;
+    const { end, item, from } = this.active;
+    const content = this.containers.insideItem(line, item);
+    if (content === null) {
+      this.active = null;
+      return false;
+    }
+    if (end === 'blank' ? !content.trim() : content.toLowerCase().includes(end)) {
+      if (end === 'blank' && from !== null) this.closers?.add(index);
+      this.active = null;
+    }
+    return true;
+  }
+}
+
 /**
  * Visible headings (outside code fences, comments and HTML blocks), and the line where a fence, comment or HTML block
  * that never closes begins: anything appended after that line would land in it.
  */
 export function scanBlocks(source: readonly string[]): { headings: Heading[]; openFrom: number | null; htmlClosers: Set<number> } {
-  const lines = source.map((line) => expandIndent(line.replace(/\r$/u, '')));
-  const maskedAt = paragraphMasks(lines);
+  return readBlocks(source.map((line) => line.replace(/\r$/u, '')));
+}
+
+function readBlocks(lines: readonly string[], visible?: VisibleLine[]) {
+  const containers = new Containers();
+  const spans = new CodeSpans(lines, containers);
   const found: Heading[] = [];
   // Blank lines that end an HTML block: text right before one of them would still be part of the block.
   const htmlClosers = new Set<number>();
-  let fence: (OpenFence & { from: number }) | null = null;
-  let comment: { kind: CommentKind; from: number } | null = null;
-  const commentAfter = (line: string, index: number): typeof comment => {
-    const { open, reopened } = visiblePart(line, comment?.kind ?? null, ' ', comment ? '' : maskedAt(index));
-    return open && { kind: open, from: comment && !reopened ? comment.from : index };
-  };
+  let fence: (OpenFence & { from: number | null }) | null = null;
+  const comments = new Comments(containers, spans);
   // The paragraph a Setext underline (`===` or `---`) would turn into a heading.
-  let paragraph: { start: number; text: string[] } | null = null;
-  // Inside a list item or block quote: its lines, lazy or indented continuations included, never form a top-level
-  // Setext heading. It ends at a line after a blank line that is not indented, or at an ATX heading.
-  let container = false;
-  const items = new ListItems();
-  let quotedFence: (Fence & { quotes: number }) | null = null;
-  let afterBlank = false;
-  // An HTML block in progress: ends at a blank line or at its specific terminator.
-  let html: { end: 'blank' | string; from: number } | null = null;
-  lines.forEach((line, index) => {
+  let paragraph: number | 'container' | null = null;
+  const html = new HtmlBlocks(containers, htmlClosers);
+  lines.forEach((raw, index) => {
     // The empty string after a final newline ends the last line; it is not a blank line that closes a block.
-    if (index === lines.length - 1 && line === '' && index > 0) return;
-    if (comment) { comment = commentAfter(line, index); paragraph = null; return; }
-    if (html) {
-      const end: string = html.end;
-      if (end === 'blank' ? !line.trim() : line.toLowerCase().includes(end)) {
-        if (end === 'blank') htmlClosers.add(index);
-        html = null;
-      }
-      paragraph = null;
-      afterBlank = !line.trim();
+    if (index === lines.length - 1 && raw === '' && index > 0) return;
+    const line = expandIndent(raw);
+    if (comments.startsInside(line) || spans.continues(index)) {
+      const part = comments.read(raw, index);
+      if (visible) visible[index] = { text: part.text, linkText: part.linkText, startsItem: false };
+      if (part.open) paragraph = null;
       return;
     }
-    if (!fence && !line.trim()) { paragraph = null; afterBlank = true; return; }
+    if (html.contains(line, index)) return;
     if (fence) {
-      const state = fenceAfter(line, fence);
-      if (state !== 'open') { fence = null; afterBlank = true; }
+      const state = containers.fenceAfter(line, fence);
+      if (state !== 'open') fence = null;
       if (state !== 'item-ended') return;
     }
-    const { text: block, item } = items.blockAt(line);
-    const opened = openingFence(block);
-    if (opened) {
-      fence = { ...opened, from: index, item, indent: indentOf(line) };
-      container = item > 0;
-      paragraph = null;
-      afterBlank = false;
-      return;
-    }
-    const quotes = quoteDepth(block);
-    if (quotedFence && quotes < quotedFence.quotes) quotedFence = null;
-    if (quotes) {
-      const quoted = block.slice(QUOTE.exec(block)![0].length).trimStart();
-      const inFence = quotedFence !== null;
-      if (!quotedFence) {
-        const start = openingFence(new ListItems().blockAt(expandIndent(quoted)).text.trimStart());
-        quotedFence = start && { ...start, quotes };
-      } else if (quotes === quotedFence.quotes && closesFence(quoted, quotedFence)) quotedFence = null;
-      if (inFence || quotedFence) {
-        container = true;
+    if (typeof paragraph === 'number') {
+      const underline = SETEXT.exec(line);
+      if (underline) {
+        if (visible) visible[index] = { text: raw, linkText: raw, startsItem: false };
+        else {
+          const text = headingTitle(lines.slice(paragraph, index).map(expandIndent).join(' '));
+          found.push({ line: paragraph, end: index, level: underline[1]![0] === '=' ? 1 : 2, text });
+        }
         paragraph = null;
-        afterBlank = true;
         return;
       }
     }
+    const current = containers.blockAt(line, paragraph !== null);
+    const { line: inner, text: block, item, nested, quoteChanged } = current;
+    if (!inner.trim() || indentedCode(inner, block, item, quoteChanged || paragraph === null)) { paragraph = null; return; }
+    const opened = blockFence(inner, block, item);
+    if (opened) {
+      fence = { ...opened, from: nested || opened.item ? null : index };
+      paragraph = null;
+      return;
+    }
     // Comment lines and HTML blocks interrupt a paragraph, so the text before them is never a Setext heading's.
-    const raw = RAW_HTML_BLOCK.exec(line);
-    const special = SPECIAL_HTML.find(({ start }) => start.test(line));
-    if (raw || special || HTML_BLOCK.test(line) || (paragraph === null && STANDALONE_HTML_TAG.test(line))) {
-      const end = raw ? `</${raw[1]!.toLowerCase()}>` : special?.end;
-      html = end !== undefined && line.toLowerCase().includes(end) ? null : { end: end ?? 'blank', from: index };
+    if (html.start(current, index, paragraph === null)) { paragraph = null; return; }
+    const part = comments.read(raw, index, current);
+    if (visible) visible[index] = { text: part.text, linkText: part.linkText, startsItem: current.startsItem };
+    if (/^ {0,3}(?:<!--|%%)/u.test(block) || !part.text.slice(contentStart(raw, current)).trim()) {
       paragraph = null;
-      afterBlank = false;
       return;
     }
-    if (/^ {0,3}(?:<!--|%%)/u.test(line)) {
-      paragraph = null;
-      afterBlank = false;
-      comment = commentAfter(line, index);
-      return;
-    }
-    const atx = item > 0 ? null : /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
-    const underline = /^ {0,3}(=+|-+)[ \t]*$/u.exec(line);
+    const atx = nested ? null : ATX.exec(line);
     if (atx) {
-      const text = headingTitle(atx[2]!);
-      if (text) found.push({ line: index, end: index, level: atx[1]!.length, text });
+      if (!visible) {
+        let end = line.trimEnd().length;
+        while (end > atx[0].length && line[end - 1] === '#') end--;
+        const text = headingTitle(line.slice(atx[0].length, end));
+        found.push({ line: index, end: index, level: atx[1]!.length, text });
+      }
       paragraph = null;
-      container = false;
-    } else if (underline && paragraph) {
-      const open: { start: number; text: string[] } = paragraph;
-      const text = headingTitle(open.text.join(' '));
-      if (text) found.push({ line: open.start, end: index, level: underline[1]![0] === '=' ? 1 : 2, text });
-      paragraph = null;
-      afterBlank = false;
-      return;
-    } else if (/^ {0,3}(?:[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>)/u.test(line)) {
-      container = true;
-      paragraph = null;
-    } else if (container && (!afterBlank || /^[ \t]/u.test(line))) {
-      paragraph = null;
-    } else if (DIVIDER.test(line) || (!paragraph && /^(?: {4}|\t)/u.test(line))) {
+    } else if (part.open || DIVIDER.test(block)) {
       // Thematic breaks and indented code do not take a Setext underline either.
       paragraph = null;
-      container = false;
+      return;
+    } else if (nested || paragraph === 'container') {
+      paragraph = endsParagraph(block) ? null : 'container';
     } else {
-      const open = paragraph as { start: number; text: string[] } | null;
-      paragraph = open ? { start: open.start, text: [...open.text, line] } : { start: index, text: [line] };
-      container = false;
+      paragraph ??= index;
     }
-    afterBlank = false;
-    comment = commentAfter(line, index);
-    if (comment) paragraph = null;
   });
   // Still open at the end: a comment, a fence, or an HTML block (raw HTML until its closing tag, or until a blank line
   // that has not come yet), so text appended right after it would land inside.
-  const openFence = fence as (OpenFence & { from: number }) | null;
-  const open = (comment as { from: number } | null) ?? (openFence?.item ? null : openFence) ?? (html as { from: number } | null);
-  return { headings: found, openFrom: open ? open.from : null, htmlClosers };
+  const open = fence as OpenFence & { from: number | null } | null;
+  return { headings: found, openFrom: comments.openFrom ?? open?.from ?? html.openFrom, htmlClosers };
 }

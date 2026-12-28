@@ -9,9 +9,9 @@ import { TASK_IDS, type TaskId } from './registry';
 export type UsageProviderId = ProviderPresetId | AgentId | 'openai-compatible';
 /** Conversations in the AI panel are recorded under this id instead of an organizing task (docs/AI-WORKSPACE.md 9). */
 export const CHAT_USAGE_ID = 'chat';
-export type UsageTaskId = TaskId | typeof CHAT_USAGE_ID;
+export type UsageTaskId = TaskId | typeof CHAT_USAGE_ID | 'bot';
 /** What a request was for: a conversation or a manually started organizing task. */
-export type UsageKind = 'chat' | 'manual';
+export type UsageKind = 'chat' | 'manual' | 'bot';
 
 interface UsageAmounts {
   input: number | null;
@@ -81,7 +81,7 @@ function readUsageRecord(value: unknown): UsageRecord | null {
     at,
     provider: isProviderPresetId(provider) || isAgentId(provider) || provider === 'openai-compatible' ? provider : null,
     tier: tier === 'fast' || tier === 'strong' ? tier : null,
-    taskId: taskId === CHAT_USAGE_ID ? CHAT_USAGE_ID : TASK_IDS.find((id) => id === taskId) ?? null,
+    taskId: taskId === CHAT_USAGE_ID || taskId === 'bot' ? taskId : TASK_IDS.find((id) => id === taskId) ?? null,
     ...usageAmounts(providerUsage(value.input, value.output, value.costUsd))
   };
 }
@@ -145,7 +145,7 @@ export function summarizeUsage(entries: readonly UsageRecord[], legacy: LegacyUs
   for (const entry of entries) {
     addRun(total, entry);
     addGroup(byProvider, entry.provider ?? 'unknown', entry);
-    const kind: UsageKind = entry.taskId === CHAT_USAGE_ID ? 'chat' : 'manual';
+    const kind: UsageKind = entry.taskId === CHAT_USAGE_ID || entry.taskId === 'bot' ? entry.taskId : 'manual';
     addGroup(byKind, kind, entry);
     if (kind === 'manual') addGroup(byTask, entry.taskId ?? 'unknown', entry);
     addGroup(byDay, dayKey(entry.at), entry);
@@ -153,7 +153,7 @@ export function summarizeUsage(entries: readonly UsageRecord[], legacy: LegacyUs
   return {
     total,
     byProvider: [...byProvider.values()].sort((a, b) => a.key.localeCompare(b.key)),
-    byKind: (['chat', 'manual'] as const).flatMap((key) => byKind.get(key) ?? []),
+    byKind: (['chat', 'bot', 'manual'] as const).flatMap((key) => byKind.get(key) ?? []),
     byTask: [...byTask.values()].sort((a, b) => a.key.localeCompare(b.key)),
     byDay: [...byDay.values()].sort((a, b) => b.key.localeCompare(a.key)),
     legacy: legacy ? { ...emptyTotals(), ...legacy } : null

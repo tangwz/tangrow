@@ -66,7 +66,8 @@ test('updating the site moves every download reference to the published release,
   await mkdir(extracted);
   await execute('tar', ['-xzf', target.output, '-C', extracted]);
   assert.deepEqual(await readFile(path.join(extracted, 'download/tangrow-9.8.7.zip')), await readFile(release.file));
-  assert.equal(await readFile(path.join(extracted, 'start/index.html'), 'utf8'), start);
+  const guide = await readFile(path.join(extracted, 'start/index.html'), 'utf8');
+  assert.equal(guide.replace(/\?v=[a-f0-9]{16}/g, ''), start);
   await assert.rejects(readFile(path.join(extracted, 'README.md')), { code: 'ENOENT' });
   // The web server runs as another user and must be able to open the site folder itself.
   const { stdout: entries } = await execute('tar', ['-tvzf', target.output]);
@@ -128,4 +129,61 @@ test('a malformed download address is neither updated nor packaged', async conte
     await writeFile(file, valid);
   }
   await target.run(release.file);
+});
+
+test('packaging invalidates cached entry points and their imports even for a config-only release', async context => {
+  const target = await fixture(context);
+  const release = await target.zip();
+  await target.publish(release.digest);
+  await target.run('--update', release.file);
+  const packed = async () => {
+    await target.run(release.file);
+    const read = async (file: string) => (await execute('tar', ['-xOf', target.output, './' + file])).stdout;
+    const url = async (file: string) => file + '?v=' + createHash('sha256').update(await read(file)).digest('hex').slice(0, 16);
+    const entry = await url('site.js');
+    const stylesheet = await url('styles.css');
+    const config = await url('config.js');
+    const checkout = await url('nowpay.js');
+    const script = await read('site.js');
+    assert.ok(script.includes(`from "./${config}"`));
+    assert.ok(script.includes(`import("./${checkout}")`));
+    for (const prefix of ['', 'en/', 'start/']) {
+      const html = await read(prefix + 'index.html');
+      const base = prefix ? '../' : '';
+      assert.ok(html.includes(`src="${base}${entry}"`));
+      assert.ok(html.includes(`href="${base}${stylesheet}"`));
+    }
+    return { entry, stylesheet, config, checkout };
+  };
+  const original = await target.read();
+  const first = await packed();
+  assert.deepEqual(await target.read(), original);
+  const append = async (file: string) => {
+    const location = path.join(target.root, 'site', file);
+    await writeFile(location, await readFile(location, 'utf8') + '\n');
+  };
+  await append('config.js');
+  const next = await packed();
+  assert.notEqual(next.config, first.config);
+  assert.notEqual(next.entry, first.entry);
+  assert.equal(next.stylesheet, first.stylesheet);
+  assert.equal(next.checkout, first.checkout);
+  await append('nowpay.js');
+  await append('styles.css');
+  const last = await packed();
+  assert.notEqual(last.entry, next.entry);
+  assert.notEqual(last.checkout, next.checkout);
+  assert.notEqual(last.stylesheet, next.stylesheet);
+  assert.equal(last.config, next.config);
+});
+
+test('a missing checkout import aborts packaging rather than shipping a stale reference', async context => {
+  const target = await fixture(context);
+  const release = await target.zip();
+  await target.publish(release.digest);
+  await target.run('--update', release.file);
+  const script = path.join(target.root, 'site/site.js');
+  await writeFile(script, (await readFile(script, 'utf8')).replace('./nowpay.js', './nowpay.js?v=old'));
+  await assert.rejects(target.run(release.file), /Missing asset reference .*nowpay.js.*site\/site.js/);
+  await assert.rejects(readFile(target.output), { code: 'ENOENT' });
 });

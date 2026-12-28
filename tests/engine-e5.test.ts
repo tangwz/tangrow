@@ -418,6 +418,18 @@ test('a missing or excluded project note stops the run; unchecking the overview 
   assert.ok(!unchecked.notes.some((note) => note.text.includes('Book the venue')));
 });
 
+test('project selection uses link positions from the original task paragraph', async () => {
+  const overview = [
+    '- [ ] Document `[[Launch]]',
+    '  syntax`',
+    '- [ ] Hidden %% [[Launch]] %%',
+    '- [ ] Review `example` <!-- draft --> [[Launch]]'
+  ].join('\r\n');
+  const vault = projectFiles({ [OVERVIEW]: overview });
+  const selection = await projectContext(projectInput('project-brief'), deps(vault));
+  assert.equal(selection.notes.find(note => note.path === OVERVIEW)?.text, '- [ ] Review `example` [[Launch]]');
+});
+
 test('a project plan adds new tasks to the overview with a project link, never repeating one, at most eight', async () => {
   const vault = projectFiles();
   const selection = await projectContext(projectInput('project-plan'), deps(vault));

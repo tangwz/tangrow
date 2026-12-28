@@ -1338,14 +1338,52 @@ footer {
 /* Alipay checkout */
 #nowpay {
   margin-top: 18px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#nowpay .checkout-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#nowpay .checkout-actions .btn {
+  justify-content: center;
+  min-height: 50px;
+  padding: 0 24px;
+  margin: 0;
+  font-size: 16px;
+}
+#nowpay .checkout-actions svg { width: 19px; height: 19px; }
+#nowpay [data-purchase] {
+  flex: 1 1 auto;
+  background: #1262dc;
+  border-color: transparent;
+  color: #fff;
+  box-shadow: 0 4px 12px rgb(18 98 220 / 18%);
+}
+#nowpay [data-purchase]:is(:hover, [aria-expanded="true"]) { background: #084fbc; }
+#nowpay [data-lookup]:is(:hover, [aria-expanded="true"]) {
+  border-color: var(--moss);
+  color: var(--moss);
+  background: var(--moss-soft);
+}
+@media (max-width: 520px), (min-width: 821px) and (max-width: 960px) {
+  #nowpay .checkout-actions { gap: 8px; }
+  #nowpay .checkout-actions .btn { padding: 0 12px; font-size: 14px; min-height: 46px; gap: 6px; }
+  #nowpay .checkout-actions svg { width: 16px; height: 16px; }
+}
+@media (max-width: 374px) {
+  #nowpay .checkout-actions svg { display: none; }
+  #nowpay .checkout-actions .btn { padding: 0 8px; }
+}
+#nowpay-panel {
+  margin-top: 14px;
   padding: 14px 18px;
   border-radius: 14px;
   background: var(--surface-2);
   border: 1px solid var(--line);
-  overflow-wrap: anywhere;
-  font-size: 14px;
 }
-#nowpay summary { cursor: pointer; font-weight: 650; color: var(--moss); font-size: 16px; }
 #nowpay p { margin: 12px 0; color: var(--ink-2); }
 #nowpay button { cursor: pointer; margin: 4px 0; }
 #nowpay button:not(.btn) { color: var(--moss); text-decoration: underline; font: inherit; border: 0; background: none; }
@@ -1364,4 +1402,4 @@ footer {
 }
 #nowpay [data-payment] img { display: block; max-width: 100%; margin-bottom: 12px; background: white; }
 #nowpay :disabled { cursor: wait; opacity: .65; }
-#nowpay [data-message] { color: var(--ink); font-weight: 550; }
+#nowpay [data-message] { margin-top: 0; color: var(--ink); font-weight: 550; }

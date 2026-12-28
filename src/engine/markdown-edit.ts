@@ -44,7 +44,7 @@ export function leavesBlockOpen(markdown: string): boolean {
 /** Visible heading titles, parsed the same way as appendToSection. */
 export function sectionTitles(body: string): string[] {
   const { headings, openFrom } = scanBlocks(body.split('\n'));
-  return headings.filter(({ line }) => openFrom === null || line < openFrom).map(({ text }) => text);
+  return headings.filter(({ line, text }) => text && (openFrom === null || line < openFrom)).map(({ text }) => text);
 }
 
 /** Omit sections and their subheadings while checking the links in the rest of a note. */
@@ -78,7 +78,7 @@ export function appendToSection(body: string, heading: string, fragment: string,
   const names = new Set([heading, ...aliases].map((name) => name.trim().toLowerCase()));
   const lines = body.split('\n');
   const { headings: all, openFrom, htmlClosers } = scanBlocks(lines);
-  const index = all.findIndex((item) => names.has(item.text.toLowerCase()) && (openFrom === null || item.line < openFrom));
+  const index = all.findIndex((item) => item.text && names.has(item.text.toLowerCase()) && (openFrom === null || item.line < openFrom));
   if (index < 0) {
     if (openFrom !== null) {
       const { head, tail } = splitAt(lines, openFrom);

@@ -97,6 +97,8 @@ function changeText(change: Change): string[] {
     case 'add-task': return [change.text];
     case 'update-managed-block': return [change.content];
     case 'set-property':
+    case 'update-bot-memory':
+    case 'edit-task':
     case 'mark-processed': return [];
   }
 }
@@ -164,6 +166,8 @@ function writeScope(change: Change, notes: ReadonlyMap<string, LoadedNote>, scop
     }
     case 'set-property': return target && propertyAllowed(change.key, change.value, change.merge === true, kind, change, notes, host)
       ? null : target ? 'property-not-allowed' : 'target-outside-context';
+    case 'update-bot-memory':
+    case 'edit-task':
     case 'update-managed-block': return 'kind-not-allowed';
   }
 }

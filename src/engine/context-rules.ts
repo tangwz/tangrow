@@ -128,10 +128,10 @@ export interface ParaFileInput {
   plainNotes?: readonly string[];
   destinations: readonly ParaDestination[];
   /**
-   * `taskOverviewPath` from settings: registered for `add-task`, never sent. When the note does not exist yet,
+   * `taskOverviewPath` from settings: registered for `add-task`; null when outside the authorized scope. When the note does not exist yet,
    * its folder is offered for `create-note` instead, so filing can create it first.
    */
-  taskOverviewPath: string;
+  taskOverviewPath: string | null;
   /** Titles of notes linked to each project to show. Default 5. */
   memberLimit?: number;
 }
@@ -187,12 +187,12 @@ export async function paraFileContext(input: ParaFileInput, deps: ContextDeps): 
   }
   // A task overview that does not exist yet (a fresh vault) is not a write target: its folder is offered for
   // creation instead, so the proposal can create the note before adding tasks to it, with the user's review.
-  const overview = normalizePath(input.taskOverviewPath);
+  const overview = normalizePath(input.taskOverviewPath ?? '');
   const overviewFolder = overview.includes('/') ? overview.slice(0, overview.lastIndexOf('/')) : '';
   const overviewMissing = overview.endsWith('.md') && !folderExclusion(overview, deps.exclusions)
     && (await deps.loader.load(overview)).content === null;
   const targets: TargetRequest[] = [
-    ...(overviewMissing ? [] : [{ path: overview, role: 'task-target' }]),
+    ...(overviewMissing || input.taskOverviewPath === null ? [] : [{ path: overview, role: 'task-target' }]),
     ...destinations.flatMap((destination) => destination.notePath ? [{ path: destination.notePath, role: destination.kind }] : [])
   ];
   return selectContext({
@@ -308,14 +308,17 @@ const TASK_ITEM = /^[ \t]*(?:>[ \t]*)*(?:[-*+]|\d{1,9}[.)])[ \t]+\[(.)\][ \t]+(.
 
 /** Task list items outside code fences and comments (HTML or Obsidian `%%`, on one line or several), in document order. */
 export function taskLines(body: string): TaskLine[] {
+  return matchingTasks(body);
+}
+
+function matchingTasks(body: string, matches?: (linkText: string) => boolean): TaskLine[] {
   const result: TaskLine[] = [];
   visibleLines(body).forEach((visible, index) => {
-    // A line that begins inside a comment is not a list item even if visible text follows the comment's end.
-    if (visible.startsInComment) return;
+    if (!visible.startsItem) return;
     const match = TASK_ITEM.exec(visible.text);
     if (!match) return;
     const text = match[2]!.replace(/\s+/gu, ' ').trim();
-    if (text) result.push({ line: index + 1, status: match[1]!, text });
+    if (text && (!matches || matches(visible.linkText))) result.push({ line: index + 1, status: match[1]!, text });
   });
   return result;
 }
@@ -504,6 +507,10 @@ export interface ProjectInput {
  * when it resolves to `path`, as Obsidian would resolve it.
  */
 export function linksTo(text: string, path: string, from = '', resolve?: (link: string, from: string) => string | null): boolean {
+  return linksIn(maskCodeSpans(text), path, from, resolve);
+}
+
+function linksIn(visible: string, path: string, from: string, resolve?: ProjectInput['resolveLink']): boolean {
   const bare = normalizePath(path).replace(/\.md$/iu, '').toLowerCase();
   const matches = (target: string): boolean => {
     let decoded = target;
@@ -519,8 +526,6 @@ export function linksTo(text: string, path: string, from = '', resolve?: (link: 
     const destination = resolve(link, from);
     return destination !== null && normalizePath(destination).replace(/\.md$/iu, '').toLowerCase() === bare;
   };
-  // Links inside code spans are literal text, as in the task workbench (parseTaskDisplay keeps code literal).
-  const visible = maskCodeSpans(text);
   for (const match of visible.matchAll(/\[\[([^\]]+)\]\]/gu)) if (matches(match[1]!)) return true;
   for (const match of visible.matchAll(/\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/gu)) if (matches(match[1] ?? match[2]!)) return true;
   return false;
@@ -538,7 +543,7 @@ export async function projectContext(input: ProjectInput, deps: ContextDeps): Pr
     .forEach((path, rank) => notes.push({ path, role: 'project-member', priority: 80 - rank * 0.01, send: 'excerpt', excerptChars: 600 }));
   if (overview) {
     notes.push(taskLinesRequest(overview, 90, (loaded) => capLines(
-      taskLines(loaded.body).filter((line) => linksTo(line.text, notePath, loaded.path, input.resolveLink)).map(checkbox), 60)));
+      matchingTasks(loaded.body, linkText => linksIn(linkText, notePath, loaded.path, input.resolveLink)).map(checkbox), 60)));
   }
   const plan = input.taskId === 'project-plan';
   return selectContext({

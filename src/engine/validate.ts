@@ -1,6 +1,8 @@
 // Result validation (docs/AI-ENGINE.md section 4 "结果校验" and section 5):
 // every change must be whitelisted for the task and point only at context files or notes created by the same proposal.
 
+import { readMemoryEdit, isMemoryTarget } from './memory-patch';
+import { taskPatch } from './task-patch';
 import { CHANGE_KINDS, type Change, type ChangeKind, type Confidence, type ContextPlan, type DropReason, type DroppedChange } from './types';
 import { CONNECTION_HEADINGS, type CardRelation } from '../knowledge-index';
 import { leavesBlockOpen } from './markdown-edit';
@@ -51,7 +53,7 @@ function insideFolder(path: string, folder: string): boolean {
   return base !== '' && path.startsWith(`${base}/`);
 }
 
-function safeNotePath(path: string): boolean {
+export function safeNotePath(path: string): boolean {
   return path.endsWith('.md') && !path.split('/').some((part) => part === '' || part === '.' || part === '..' || part.startsWith('.'));
 }
 
@@ -79,7 +81,7 @@ function closed(value: string): boolean { return !leavesBlockOpen(value); }
 /** Shape check: turns model-mapped values into typed changes or null. */
 export function readChange(value: unknown): Change | null {
   if (!isRecord(value) || !isSafeId(value.id) || !nonEmpty(value.target) || !text(value.reason)) return null;
-  if (!(CHANGE_KINDS as readonly unknown[]).includes(value.kind)) return null;
+  if (value.kind !== 'edit-task' && value.kind !== 'update-bot-memory' && !(CHANGE_KINDS as readonly unknown[]).includes(value.kind)) return null;
   if (!Array.isArray(value.sources) || !value.sources.every(nonEmpty)) return null;
   const confidence = CONFIDENCE.includes(value.confidence as Confidence) ? value.confidence as Confidence : 'low';
   if (value.dependsOn !== undefined && !isSafeId(value.dependsOn)) return null;
@@ -90,6 +92,27 @@ export function readChange(value: unknown): Change | null {
     confidence, ...(value.dependsOn ? { dependsOn: value.dependsOn } : {}), ...(requires.length ? { requires } : {})
   };
   switch (value.kind as ChangeKind) {
+    case 'update-bot-memory': {
+      ownerBot: {
+        if (base.target !== value.target || !safeNotePath(base.target) || !isMemoryTarget(base.target)
+          || base.sources.length || requires.length || !isSafeId(value.grant)) return null;
+        const patch = readMemoryEdit(value);
+        return patch ? { ...base, kind: 'update-bot-memory', grant: value.grant, ...patch } : null;
+      }
+      return null;
+    }
+    case 'edit-task': {
+      if (base.target !== value.target || !safeNotePath(base.target) || base.sources.length || requires.length) return null;
+      const patch = taskPatch(value.line, value.original, value.edit);
+      const consent = value.briefConsent;
+      const relay = value.relaySchedule;
+      if (relay !== undefined && (relay !== true || consent !== undefined || patch?.edit.kind !== 'date'
+        || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
+      if (consent !== undefined && (!isSafeId(consent) || patch?.edit.kind !== 'date'
+        || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
+      return patch && value.replacement === patch.replacement
+        ? { ...base, kind: 'edit-task', ...patch, ...(relay ? { relaySchedule: true as const } : {}), ...(consent ? { briefConsent: consent } : {}) } : null;
+    }
     case 'create-note':
       return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)
         ? { ...base, kind: 'create-note', objectId: value.objectId, fields: value.fields, body: value.body } : null;
@@ -106,6 +129,11 @@ export function readChange(value: unknown): Change | null {
     case 'update-managed-block':
       return text(value.content) && validManagedContent(value.content) ? { ...base, kind: 'update-managed-block', content: value.content } : null;
     case 'set-property':
+      ownerBot: if (value.projectConsent !== undefined) {
+        if (!isSafeId(value.projectConsent) || value.key !== 'tangrow_status' || value.value !== 'done' || value.merge
+          || base.target !== value.target || !safeNotePath(base.target) || requires.length || base.sources.length) return null;
+        return { ...base, kind: 'set-property', key: 'tangrow_status', value: 'done', projectConsent: value.projectConsent };
+      }
       return text(value.key) && value.value !== undefined && (value.merge !== true || mergeable(value.value))
         ? { ...base, kind: 'set-property', key: value.key as `tangrow_${string}`, value: value.value, ...(value.merge === true ? { merge: true } : {}) } : null;
     case 'mark-processed':
@@ -148,6 +176,8 @@ function markdownOf(change: Change): string[] {
     case 'create-note': return [change.body, JSON.stringify(change.fields)];
     case 'append-section': return [change.text];
     case 'add-connection': return [change.link, change.note];
+    case 'update-bot-memory': return [];
+    case 'edit-task': return change.edit.kind === 'link' ? [`[[${change.edit.path}]]`] : [];
     case 'add-task': return [change.text];
     case 'update-managed-block': return [change.content];
     case 'set-property': return [JSON.stringify(change.value)];
@@ -163,7 +193,7 @@ export function validateChanges(
   const dropped: DroppedChange[] = [];
   const drop = (value: unknown, reason: DropReason): void => {
     const record = isRecord(value) ? value : {};
-    dropped.push({ id: isSafeId(record.id) ? record.id : '', kind: typeof record.kind === 'string' && (CHANGE_KINDS as readonly string[]).includes(record.kind) ? record.kind : '', reason });
+    dropped.push({ id: isSafeId(record.id) ? record.id : '', kind: record.kind === 'edit-task' ? 'edit-task' : typeof record.kind === 'string' && (CHANGE_KINDS as readonly string[]).includes(record.kind) ? record.kind : '', reason });
   };
   const sourcePaths = new Set(plan.sources.map((source) => normalizePath(source.path)));
   const contextPaths = new Set([...sourcePaths, ...plan.targets.map((target) => normalizePath(target.path))]);
