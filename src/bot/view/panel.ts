@@ -28,14 +28,13 @@ export function watchStatusBar(root: HTMLElement, observe: ViewHost['observeStat
   };
 }
 
-function tabBadge(tab: HTMLButtonElement) {
-  const badge = tab.createSpan();
-  return (count: number) => {
-    const text = count ? String(count) : '';
-    if (badge.textContent === text) return;
-    badge.textContent = text;
-    tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
-  };
+function updateTabBadge(badge: HTMLElement | undefined, count: number) {
+  const tab = badge?.parentElement;
+  if (!badge || !tab) return;
+  const text = count ? String(count) : '';
+  if (badge.textContent === text) return;
+  badge.textContent = text;
+  tab.setAttribute('aria-label', text ? `${tab.title} ${text}` : tab.title);
 }
 
 export class BotPanel {
@@ -50,11 +49,11 @@ export class BotPanel {
   private mounted = false;
   private connected = false;
   private summary?: HTMLElement;
-  private setUnreadCount?: (count: number) => void;
+  private badge?: HTMLElement;
   private settingsKey = '';
   private releasePiles?: () => void;
   private releaseAssignments?: ReturnType<typeof assignments>;
-  private setDecisionCount?: (count: number) => void;
+  private decisions?: HTMLElement;
   delegateTask(row: Row, kind?: 'relay' | 'proactive') { this.show('assigned', false, '', undefined, row, kind); }
   private results?: ReturnType<typeof results>;
   private question?: QuestionView;
@@ -164,14 +163,14 @@ export class BotPanel {
       return;
     }
     if (this.page === 'main' || this.page === 'lookup') this.question?.refreshRelay();
-    this.setDecisionCount?.(this.bot.delegate?.count ?? 0);
+    updateTabBadge(this.decisions, this.bot.delegate?.count ?? 0);
     const page = this.summary && briefs.page(false);
     if (this.summary) {
       const title = this.bot.piles?.screens.some(s => s.pile.available) ? this.t('Go through yesterday’s notes') : page ? this.t('Today’s brief · {count} important', { count: page.urgent }) : '';
       if (this.summary.textContent !== title) this.summary.textContent = title;
       this.summary.hidden = !title;
     }
-    this.setUnreadCount?.(Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
+    updateTabBadge(this.badge, Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
   showTasks() { if (this.bot.established) this.show('main'); }
 
@@ -277,8 +276,8 @@ export class BotPanel {
       const active = page === this.page || (page === 'main' && (this.page === 'ordinary' || this.page === 'lookup'));
       const item = this.icon(nav, icon, this.t(label), () => this.show(page));
       item.setAttribute('aria-pressed', String(active));
-      if (page === 'assigned') this.setDecisionCount = tabBadge(item);
-      if (page === 'results') this.setUnreadCount = tabBadge(item);
+      if (page === 'assigned') this.decisions = item.createSpan();
+      if (page === 'results') this.badge = item.createSpan();
     }
   }
 
@@ -297,7 +296,7 @@ export class BotPanel {
     this.results = undefined;
     this.question?.destroy();
     this.question = undefined;
-    this.summary = this.setDecisionCount = this.setUnreadCount = undefined;
+    this.summary = this.badge = this.decisions = undefined;
     this.page = page;
     this.waiting = false;
     const revision = ++this.revision;
@@ -381,7 +380,10 @@ export class BotPanel {
       }
       case 'assigned':
         if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body, this.bot, this.host, t, seed, row, false, kind, draft);
-        else note(body, t('No assignments yet.'));
+        else {
+          body.createEl('h3', { text: t('Tasks') });
+          note(body, t('No tasks for Bot yet.'));
+        }
         break;
     }
     if (this.bot.established && ['ordinary', 'lookup', 'main', 'assigned', 'results'].includes(page)) this.tabs();

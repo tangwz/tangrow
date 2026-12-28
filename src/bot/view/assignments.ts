@@ -14,6 +14,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   seed = '', selected?: Row, showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
   parent.addClass('tangrow-bot-assignments');
   const service = bot.delegate;
+  const listTitle = t(showResults ? 'Assignment drafts' : 'Tasks');
   let revision = 0;
   let indicators: (() => void)[] = [];
   let listing = false;
@@ -142,9 +143,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
               if (recorded && current === revision && service.list.includes(result.draft) && parent.isConnected) factNotice(parent, bot, t, recorded);
             }
           }
-          else if (result.answer) { reset(); show(result.answer); button(parent, t('Assignments'), list); }
+          else if (result.answer) { reset(); show(result.answer); button(parent, listTitle, list); }
         } catch {
-          if (waiting === revision) { reset(); fail(); button(parent, t('Assignments'), list); }
+          if (waiting === revision) { reset(); fail(); button(parent, listTitle, list); }
         }
       };
       const start = button(parent, before === patch.after ? t('Start') : patch.append ? t('Create and start') : t('Add tag and start'), () => submit(false), true);
@@ -216,11 +217,11 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (saved) detail(saved);
       else list();
     }
-    catch { if (ticket === revision) { reset(); fail(); button(parent, t('Assignments'), list); } }
+    catch { if (ticket === revision) { reset(); fail(); button(parent, listTitle, list); } }
   }
   function detail(item: Draft) {
     reset();
-    button(parent, t('Assignments'), list);
+    button(parent, listTitle, list);
     const heading = parent.createEl('h4', { text: status(item) });
     indicator(heading, item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
@@ -325,7 +326,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   function list() {
     reset();
     listing = true;
-    parent.createEl('h3', { text: showResults ? t('Assignment drafts') : t('Assignments') });
+    parent.createEl('h3', { text: listTitle });
     if (!showResults) button(parent, t('Assign to Bot…'), () => choose(''));
     if (showResults) for (const item of service.list) {
       if (item.relay) liveRelay(item, false);
@@ -334,7 +335,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     const items = service.list.filter(item => !showResults || item.state === 'returned')
       .sort((a, b) => order[a.state] - order[b.state] || a.at - b.at);
     let group = -1;
-    if (!items.length && !showResults) note(parent, t('No assignments yet.'));
+    if (!items.length && !showResults) note(parent, t('No tasks for Bot yet.'));
     for (const item of items) {
       if (!showResults && group !== order[item.state]) {
         group = order[item.state];
