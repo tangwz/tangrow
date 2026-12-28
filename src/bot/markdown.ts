@@ -1,3 +1,4 @@
+import { closesFence, openingFence, type Fence as FenceRun } from '../markdown-blocks';
 import { codeSpanEnd, destinationAt, inlineDestinationAt } from '../markdown-links';
 import { indexedTaskLabel } from '../task-tools';
 
@@ -43,7 +44,6 @@ export function labelAt(body: string, start: number) {
 const atx = /^ {0,3}#+(?:[ \t]|$)/u;
 const underline = /^ {0,3}(?:=+|-+)[ \t]*$/u;
 const rule = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/u;
-const fenceMarker = /^ {0,3}(`{3,}|~{3,})(.*)$/u;
 const commentBlock = /^[ \t]*<!--(?!-?>)(?:[^-\r\n]|-(?!-))*-->[ \t]*$/u;
 const item = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])(?:[ \t]{1,4}(?![ \t])|[ \t])/u;
 
@@ -129,7 +129,7 @@ function definitionAt(body: string, lines: Line[], row: number, inspect: (next: 
   return { start, end, label: label.label, path, valid, row, first, angle: valid ? angle : undefined };
 }
 
-type Fence = { marker: string; container?: Container };
+type Fence = FenceRun & { container?: Container };
 
 const voidTags = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
 
@@ -260,14 +260,14 @@ function scanLine(line: Line, containers: Container[], paragraph: boolean, fence
     quoteEnd = text.length - block.length;
   }
   const container = containers[depth - 1];
-  const marker = fenceMarker.exec(block);
+  const marker = !fence && !inside ? openingFence(block) : null;
   let kind: Line['kind'] = 'text';
   if (fence) {
     kind = 'code';
-    if (marker?.[1]?.startsWith(fence.marker) && !marker[2]!.trim()) fence = undefined;
-  } else if (!inside && marker && (marker[1]![0] !== '`' || !marker[2]!.includes('`'))) {
+    if (closesFence(block, fence)) fence = undefined;
+  } else if (marker) {
     kind = 'code';
-    fence = { marker: marker[1]!, container };
+    fence = { ...marker, container };
   } else if (!block.trim()) kind = 'blank';
   else if (!paragraph && block.startsWith('    ')) kind = 'code';
   else if (atx.test(block)) kind = 'heading';

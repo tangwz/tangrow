@@ -1,3 +1,4 @@
+import { containsFenceMarker } from '../markdown-blocks';
 import type { MemoryChange } from './types';
 
 export interface MemoryEdit {
@@ -44,7 +45,7 @@ export function template(path: string) {
 
 export function sections(content: string) {
   // Do not guess section boundaries in complex user-authored Markdown.
-  if (/^---|\r(?!\n)|\x00|<!--|%%|^\s*(?:```|~~~)|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu.test(content)) return [];
+  if (/^---|\r(?!\n)|\x00|<!--|%%|^ {0,3}(?:=+|-+)[ \t]*\r?$/mu.test(content) || containsFenceMarker(content)) return [];
   const rows = content.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
   const groups: { title: string; start: number; end: number; rows: string[] }[] = [];
   for (const [i, row] of rows.entries()) {
