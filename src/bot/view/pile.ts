@@ -180,6 +180,31 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
   return () => { disposed = true; off(); release(); box.remove(); };
 }
 
+/** The main thread mirrors only the finished review, never its proposals or source list. */
+export function mountMainReceipt(root: HTMLElement, piles: import('../piles').Piles, language: () => Locale) {
+  let watched: Pile | undefined;
+  let unsubscribe: (() => void) | undefined;
+  let release: (() => void) | undefined;
+  function sync() {
+    const pile = piles.todayReview;
+    if (pile !== watched) {
+      unsubscribe?.();
+      release?.();
+      release = undefined;
+      watched = pile;
+      unsubscribe = pile?.subscribe(sync);
+    }
+    if (pile?.reviewed && !release) release = mountPile(root, pile, language);
+  }
+  piles.addEventListener('change', sync);
+  sync();
+  return () => {
+    piles.removeEventListener('change', sync);
+    unsubscribe?.();
+    release?.();
+  };
+}
+
 /** Companion brief item when cardDraftStatus returns rewrite-first. No write action. */
 export function mountRewriteReminder(root: HTMLElement, locale: Locale, count: number, start: () => void) {
   if (!OWNER_BUILD) throw new Error('Owner build required.');

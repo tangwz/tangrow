@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ViewElement } from './fixtures/bot-view';
 import { build } from 'esbuild';
 import type { App } from 'obsidian';
 
 const bundle = await build({
-  stdin: { contents: "export { fixture } from './tests/pile-fixture'; export { createMockApp } from './tests/obsidian-mock';", resolveDir: process.cwd() },
+  stdin: { contents: "export { mountMainReceipt } from './src/bot/view/pile'; export { fixture } from './tests/pile-fixture'; export { createMockApp } from './tests/obsidian-mock';", resolveDir: process.cwd() },
   bundle: true, write: false, format: 'cjs', platform: 'node', alias: { obsidian: './tests/obsidian-mock.ts' },
   define: { __TANGROW_OWNER_BUILD__: 'true' }
 });
-const owner = { exports: {} as typeof import('./pile-fixture') & typeof import('./obsidian-mock') };
+const owner = { exports: {} as typeof import('../src/bot/view/pile') & typeof import('./pile-fixture') & typeof import('./obsidian-mock') };
 new Function('module', bundle.outputFiles[0]!.text)(owner);
 
 async function setup(plain = false) {
@@ -135,4 +136,51 @@ test('skip an expired card proposal locally and recheck the remaining filing bat
   assert.deepEqual(decisions, []);
   await pile.decide(pile.current!, false);
   assert.equal(decisions.length, 1);
+});
+
+test('main receipt waits for the last decision, stays unique, tracks undo, and unsubscribes on navigation', async () => {
+  const { pile } = await setup();
+  const root = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null } });
+  const create = root.createDiv.bind(root);
+  root.createDiv = options => {
+    const box = create(options);
+    return Object.assign(box, { contains: (node: ViewElement) => box.all().includes(node) });
+  };
+  const source = Object.assign(new EventTarget(), { todayReview: pile as typeof pile | undefined });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
+  await pile.decide(pile.current!, true);
+  await pile.decide(pile.current!, false);
+  await pile.decide(pile.current!, true);
+  assert.equal(root.text, '');
+  await pile.decide(pile.current!, false);
+  source.dispatchEvent(new Event('change'));
+  assert.equal(root.children.length, 1);
+  assert.match(root.text, /Yesterday’s notes are ready/);
+  root.all().find(e => e.text === 'See details')!.click();
+  await pile.undo(pile.receipts[0]);
+  assert.equal(root.all().filter(e => e.tag === 's').length, 1);
+  await pile.undo();
+  assert.match(root.text, /All changes undone/);
+  assert.ok(!root.all().some(e => e.text === 'Undo'));
+  source.todayReview = undefined;
+  source.dispatchEvent(new Event('change'));
+  assert.equal(root.text, '');
+  off();
+  source.todayReview = pile;
+  source.dispatchEvent(new Event('change'));
+  pile.refresh();
+  assert.equal(root.text, '');
+});
+
+test('no completion receipt for skipped or partially paused work', async () => {
+  for (const paused of [false, true]) {
+    const { pile, bridge } = await setup();
+    if (paused) {
+      await pile.decide(pile.current!, true);
+      bridge.decide = async () => ({ changeSetId: 'paused', summary: { done: [], paused: [{ id: 'card-2' }] } });
+      await pile.decide(pile.current!, true);
+    }
+    while (pile.current) await pile.decide(pile.current, false);
+    assert.equal(pile.reviewed, false);
+  }
 });
