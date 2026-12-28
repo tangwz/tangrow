@@ -1,6 +1,6 @@
 import { looksLikeInstructions } from '../engine/injection';
 import { dateInputValue } from '../task-lists';
-import { plainMemoryText, timeSlot, workTopic } from './decision';
+import { plainMemoryText, timeSlot, workTopic } from '../engine/decision';
 
 export function isSetting(text: string) {
   return /(?:简报|周末|brief|weekend).{0,16}(?:\d{1,2}[:：点时]|早上|晚上|时间|准备|不做|开启|关闭|开关|skip|disable|enable|schedule|time|on weekends)|(?:周末|weekends?).{0,12}(?:简报|brief)|(?:每天|每日|daily).{0,10}(?:最多|上限|预算|limit|budget)|(?:自动记忆|自动写入|日志开关)/iu.test(text);

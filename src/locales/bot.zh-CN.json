@@ -341,6 +341,7 @@
   "Undo latest memory change": "撤销最近一次记忆改动",
   "Memory change undone.": "记忆改动已撤销。",
   "Open a line to see its source, edit or delete it.": "点一条可以改、删，或看它从哪来。",
+  "Your rules exceed 2,000 characters. The full text is still included. Shorten your rules before adding another preference.": "「你定的」已超过 2000 字。获准的请求仍带全文，请先精简再添加偏好。",
   "Your rules · {count} / 2000 characters. Approved requests keep the full text.": "你定的 · {count} / 2000 字。获准的请求仍带全文。",
   "Edit memory line": "编辑记忆条目",
   "Preview edit": "预览修改",

@@ -57,6 +57,13 @@ export function sections(content: string) {
   return groups.filter(g => known(g.title) && groups.filter(other => other.title === g.title).length === 1);
 }
 
+const ruleLimit = 2000;
+
+export function oversizedRules(groups: ReturnType<typeof sections>) {
+  return groups.some(g => rules(g.title) && g.rows.slice(g.start, g.end)
+    .reduce((n, row) => n + [...row.trim()].length, 0) > ruleLimit);
+}
+
 export function memoryContent(content: string, edit: MemoryEdit, undo = false): string | null {
   const heading = '## ' + edit.section + edit.ending;
   if (edit.fact?.heading && !undo) {
@@ -87,7 +94,7 @@ export function memoryContent(content: string, edit: MemoryEdit, undo = false): 
     const chars = (text: string) => [...text.trim()].length;
     const count = rows.slice(start, end).reduce((n, row) => n + chars(row), 0);
     const size = count - chars(before ?? '') + chars(after);
-    if (size > (rules(group.title) ? 2000 : 1000) && size >= count) return null;
+    if (size > (rules(group.title) ? ruleLimit : 1000) && size >= count) return null;
     if (!before && rows.slice(start, end).some(r => r.trim() === after.trim())) return null;
   }
   rows.splice(line, before === null ? 0 : 1, ...(after === null ? [] : [after + ending]));

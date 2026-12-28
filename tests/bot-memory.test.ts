@@ -1043,6 +1043,8 @@ test('decisions preserve unrelated choices, old punctuation and exact undo after
     ['use a train for chapter two', 'use a boat for chapter two', 'use a boat for chapter two'],
     ['use a train for chapter two, and use a car for chapter three', 'choose a boat for chapter two',
       'choose a boat for chapter two, and use a car for chapter three'],
+    ['the meeting is scheduled for Monday', 'the meeting is scheduled for Monday, in room 4',
+      'the meeting is scheduled for Monday, in room 4'],
     ['the meeting is scheduled for Monday, May 4 at 9 AM, in room 4, keep the review notes',
       'the meeting is scheduled for Friday', 'the meeting is scheduled for Friday, keep the review notes'],
     ['the meeting is scheduled for Monday, and writing is scheduled for Tuesday',
@@ -1055,6 +1057,8 @@ test('decisions preserve unrelated choices, old punctuation and exact undo after
     const changed = await f.restart().facts.capture()!(prefix + next, undefined, prefix + next);
     assert.ok(changed);
     assert.equal(f.files.get(path), original.replace(first, expected));
+    assert.match(f.files.get(log(day))!, /Replaced memory/u);
+    assert.doesNotMatch(f.files.get(log(day))!, /Merged memory/u);
     assert.ok(await (await f.restart().memory.page())!.undo(changed.id));
     assert.equal(f.files.get(path), original);
   }
@@ -1090,11 +1094,14 @@ test('a full section combines compatible owned decisions and supports subsequent
   const merged = await learn('我决定写作排在上午');
   assert.ok(merged);
   const joined = f.files.get(path)!;
+  assert.match(f.files.get(log(day))!, /Merged memory/u);
   assert.match(joined, /会议排在下午，写作排在上午/u);
   const restarted = f.restart();
   const changed = await restarted.facts.capture()!('我决定会议排在晚上');
   assert.ok(changed);
   assert.equal(f.files.get(path), joined.replace('下午', '晚上'));
+  assert.equal(f.files.get(log(day))!.match(/Merged memory/g)?.length, 1);
+  assert.match(f.files.get(log(day))!, /Replaced memory/u);
   assert.ok(await (await restarted.memory.page())!.undo(changed.id));
   assert.equal(f.files.get(path), joined);
   assert.ok(await (await restarted.memory.page())!.undo(merged.id));
@@ -1130,7 +1137,7 @@ test('decisions check current project metadata and never attach another task or 
 });
 
 test('correction leaves incomplete titles, parenthetical decisions and dependent schedules untouched', async () => {
-  const { revisedDecision } = await import('../src/bot/decision');
+  const { revisedDecision } = await import('../src/engine/decision');
   for (const before of ['第二章的例子用《你好，世界', '第二章的例子用（另一个方案用甲）', '第二章的例子用火车，车上的故事',
     '第二章的例子用火车，第二章的例子用汽车']) {
     assert.equal(revisedDecision(before, '第二章的例子用轮船'), undefined);

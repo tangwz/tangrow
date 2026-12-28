@@ -1,4 +1,5 @@
-import { journalValue } from './memory-fact';
+import { decisionSpans } from './decision';
+import { decisionText, journalValue } from './memory-fact';
 import type { ChangeSetRecord, EngineHost } from './types';
 import { WriteConflict } from './apply';
 
@@ -25,6 +26,7 @@ export const events = {
   decided: ['Confirmed a work decision', '明确了一项工作决定'],
   decision: ['Answered an assignment question', '回答了交办问题'],
   learned: ['Added memory', '新记'],
+  merged: ['Merged memory', '合并记忆'],
   corrected: ['Replaced memory', '顶掉'],
   retired: ['Retired an old entry and added memory', '移出旧条并新记'],
   reverted: ['Undid recorded memory', '撤销自动记忆'],
@@ -49,7 +51,7 @@ export async function writeJournal(host: EngineHost, input: JournalEvent) {
     || !path.endsWith('/' + day + '.md') || !/\/Bot (?:日志|log)\/[^/]+$/u.test(path)
     || !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}$/u.test(time) || !Object.hasOwn(events, event)) throw new WriteConflict();
   const en = path.includes('/Bot log/');
-  const recordedEvent = ['learned', 'corrected', 'retired', 'reverted'].includes(event);
+  const recordedEvent = ['learned', 'merged', 'corrected', 'retired', 'reverted'].includes(event);
   const value = recordedEvent && journalValue(input.value);
   const previous = recordedEvent && journalValue(input.previous);
   const detail = (value ? ' · ' + value : '') + (previous ? (en ? ' · Previously: ' : ' · 原来是：') + previous : '');
@@ -126,7 +128,15 @@ export function* completionEvents(record: ChangeSetRecord, previous: ChangeSetRe
       else if (change.kind === 'update-bot-memory') yield change.fact ? 'reverted' : 'undone';
     } else if (item?.status === 'done' && before?.status !== 'done') {
       if (change.kind === 'update-bot-memory') {
-        yield change.fact?.action ?? (!change.original ? 'added' : !change.replacement ? 'removed' : 'edited');
+        // A capacity merge preserves the whole old decision as the first clause.
+        // Keep the original stored edit format, including for resumed writes.
+        const old = change.fact?.action === 'corrected' && change.original && decisionText(change.original);
+        const next = old && change.replacement && decisionText(change.replacement);
+        // A comma followed by a room or time only refines the same decision.
+        const prior = old && decisionSpans(old);
+        if (prior && next && (next.startsWith(old + '，') || next.startsWith(old + ', '))
+          && (decisionSpans(next)?.length ?? 0) > prior.length) yield 'merged';
+        else yield change.fact?.action ?? (!change.original ? 'added' : !change.replacement ? 'removed' : 'edited');
       } else if (change.kind === 'edit-task') {
         const edit = change.edit;
         if (edit.kind === 'date') yield edit.marker === '⏳' ? 'scheduled' : 'deadline';

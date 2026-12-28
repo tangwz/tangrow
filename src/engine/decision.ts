@@ -20,16 +20,23 @@ function scheduleDetail(text: string) {
     || /^在[\p{Script=Han}\d]{1,12}(?:室|馆|厅|楼|站|中心)$/u.test(text);
 }
 
-const quotes = ['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''"];
-const pairs = new Map([...quotes, '()', '（）', '【】', '[]', '{}']
-  .map(pair => [pair[0]!, pair[1]!] as const));
-const closing = new Set(pairs.values());
-const choiceVerb = /(?:例子|案例|示例|方案|版本)(?:用|选)/u;
-const titlePrefix = new RegExp(choiceVerb.source + '$', 'u');
-const decisionVerb = new RegExp(choiceVerb.source + '|(排在|约在|定在)|( (?:is )?scheduled for )', 'giu');
+export const workTopic = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
+// Shared by owner planning and journal replay. Keep these lookup tables
+// free of import-time effects so the public build drops the entire parser.
+const grammar = /* @__PURE__ */ (() => {
+  const quotes = ['《》', '〈〉', '「」', '『』', '“”', '‘’', '""', "''"];
+  const pairs = new Map([...quotes, '()', '（）', '【】', '[]', '{}']
+    .map(pair => [pair[0]!, pair[1]!] as const));
+  const closing = new Set(pairs.values());
+  const choiceVerb = /(?:例子|案例|示例|方案|版本)(?:用|选)/u;
+  const titlePrefix = new RegExp(choiceVerb.source + '$', 'u');
+  const decisionVerb = new RegExp(choiceVerb.source + '|(排在|约在|定在)|( (?:is )?scheduled for )', 'giu');
+  const workNoun = new RegExp('^(?:' + workTopic.source + ')$', 'iu');
+  return { quotes, pairs, closing, titlePrefix, decisionVerb, workNoun };
+})();
 
 function completeTitle(text: string, start: number, end: number) {
-  return titlePrefix.test(text.slice(0, start).trimEnd()) && /^\s*(?:[,，]|$)/u.test(text.slice(end));
+  return grammar.titlePrefix.test(text.slice(0, start).trimEnd()) && /^\s*(?:[,，]|$)/u.test(text.slice(end));
 }
 
 function outerClauses(text: string) {
@@ -46,28 +53,25 @@ function outerClauses(text: string) {
         return;
       }
     }
-    const close = pairs.get(c);
+    const close = grammar.pairs.get(c);
     if (current?.close === c) {
       stack.pop();
       if (!current.quoted) {
         if (!stack.length && !completeTitle(text, current.start, i + 1)) return;
         const note = outer.slice(current.start + 1, i).join('');
-        if ((' ' + note).search(decisionVerb) >= 0 || note.split(/[,，]/u).some(part => independentDecision(part.trim()))) return;
+        if ((' ' + note).search(grammar.decisionVerb) >= 0 || note.split(/[,，]/u).some(part => independentDecision(part.trim()))) return;
       }
       outer.fill('_', current.start + 1, i + 1);
-    } else if (close) stack.push({ close, start: i, quoted: current?.quoted || quotes.includes(c + close) });
-    else if (closing.has(c)) return;
+    } else if (close) stack.push({ close, start: i, quoted: current?.quoted || grammar.quotes.includes(c + close) });
+    else if (grammar.closing.has(c)) return;
   }
   if (!stack.length) return outer.join('').split(/[,，]/u);
 }
 
-export const workTopic = /例子|方案|案例|示例|版本|章节|项目|计划日期|截止日期|评审|会议|写作|复盘|文章|任务|发布|文档|排期|需求|交付|线稿|example|chapter|project|writing|task|meeting|release|review|deadline|document/iu;
-const workNoun = new RegExp('^(?:' + workTopic.source + ')$', 'iu');
-
 function scheduleSubject(subject: string) {
   const [, determiner, modifier, noun] = /^(?:(the|an?|our) )?(?:(\p{L}[\p{L}-]*(?:\d+|['’]s?)?) )?(\p{L}+)$/iu.exec(subject) ?? [];
-  if (!noun || !workNoun.test(noun)) return false;
-  return !modifier || !!determiner || workNoun.test(modifier) || /(?:\d|['’]s?)$/iu.test(modifier);
+  if (!noun || !grammar.workNoun.test(noun)) return false;
+  return !modifier || !!determiner || grammar.workNoun.test(modifier) || /(?:\d|['’]s?)$/iu.test(modifier);
 }
 
 function independentDecision(clause: string) {
@@ -89,7 +93,7 @@ export function decisionSpans(text: string): DecisionSpan[] | undefined {
     const start = end - outer.length;
     const clause = text.slice(start, end);
     if (!clause) return;
-    const [verb, extra] = outer.matchAll(decisionVerb);
+    const [verb, extra] = outer.matchAll(grammar.decisionVerb);
     if (extra) return;
     const previous = spans.at(-1);
     const choice = /^(and )?(?:(?:(?:I|we) chose|use|choose|switch to) )?(?:an?|the) ([\p{L}'’-]+(?: [\p{L}'’-]+)*) (?:as (?:an?|the) (example)|for (chapter [\p{L}\d]+))$/iu.exec(outer);

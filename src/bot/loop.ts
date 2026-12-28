@@ -94,6 +94,7 @@ export interface LoopRequest {
   background?: boolean;
   confirmed?: readonly string[];
   taskData?: string;
+  onLongRules?(): void;
   onDecision?(clause: string): void;
   onAccess?(access: LookupAccess): void;
   authorized?(): boolean;
@@ -177,7 +178,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const access = new LookupAccess(input.vault, () => input.scope(), input.signal);
     input.onAccess?.(access);
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
-    let pending = await tools.initial(input.confirmed);
+    let pending = await tools.initial(input.confirmed, input.onLongRules);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
       + input.goal + '\n' + dataMessage(pending, input.locale) }];
