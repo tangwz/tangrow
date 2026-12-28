@@ -45,6 +45,7 @@ import { validateEndpoint } from './engine/providers/openai-compatible';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel, type ModelTier, type ProviderPresetId } from './engine/providers/presets';
 import type { Provider } from './engine/providers/types';
 import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
+import { projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
 import { taskReview } from './engine/task-review';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
@@ -562,6 +563,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
         return this.externalLinksReady || cache.resolved === true;
       };
+      const inspectNote = (path: string) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!file) return { file: null, note: null };
+        if (!(file instanceof TFile) || file.path !== path || file.extension !== 'md') return;
+        const cached = this.app.metadataCache.getFileCache(file);
+        if (!cached) return;
+        const revision = file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path);
+        return { file, note: { exclusions: this.engineExclusions(), revision, fields: cached.frontmatter } };
+      };
       let lastInput = 0;
       const settle = async () => {
         for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
@@ -668,6 +678,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }
         } : undefined,
         memory: {
+          inspect: inspectNote,
           path: day => {
             const root = this.settings.supportFolder + '/';
             const names = day ? ['Bot 日志/' + day + '.md', 'Bot log/' + day + '.md'] : ['Bot 记忆.md', 'Bot memory.md'];
@@ -687,12 +698,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             const state = await this.engineHost.readForWrite(path);
             if (state.fromEditor || state.content === null || !valid()) return false;
             const content = state.content;
-            const { fields } = this.engineHost.split(content);
-            if (fields?.tangrow_id !== undefined || !fields || exclusionReason(path, fields, this.engineExclusions())) return false;
-            const opening = /^---[ \t]*\r?\n/u.exec(content)?.[0];
-            if (!opening) return false;
-            const next = opening + 'tangrow_id: ' + id + (opening.endsWith('\r\n') ? '\r\n' : '\n') + content.slice(opening.length);
-            if (this.engineHost.split(next).fields?.tangrow_id !== id) return false;
+            const { fields, body } = this.engineHost.split(content);
+            if (exclusionReason(path, fields, this.engineExclusions()) || !fields && getFrontMatterInfo(content).exists) return false;
+            const next = projectNoteWithId(content, id, fields);
+            if (!next) return false;
+            const checked = this.engineHost.split(next);
+            if (checked.fields?.tangrow_id !== id || checked.body !== body) return false;
             if (!await this.engineHost.replace(path, content, next, () => valid() && this.app.vault.getAbstractFileByPath(path) === file)) return false;
             if (await this.app.vault.read(file) !== next) return 'check';
             for (let i = 0; i < 60 && this.alive; i++) {
@@ -914,14 +925,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
           };
         },
-        note: path => {
-          const file = this.app.vault.getAbstractFileByPath(path);
-          if (!botIndexReady() || !(file instanceof TFile) || file.path !== path || file.extension !== 'md') return null;
-          const cached = this.app.metadataCache.getFileCache(file);
-          if (!cached) return null;
-          return { exclusions: this.engineExclusions(), revision: file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path),
-            fields: cached.frontmatter };
-        },
+        note: path => botIndexReady() ? inspectNote(path)?.note ?? null : null,
         currentFields: async path => {
           const text = await this.engineHost.read(path);
           if (text === null) return null;

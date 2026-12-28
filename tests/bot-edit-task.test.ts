@@ -1,5 +1,8 @@
 import { planToday } from '../src/bot/task-approval';
-import type { BotHost, TaskEditRequest } from '../src/bot/host';
+import type { BotHost, TaskCards, TaskEditRequest } from '../src/bot/host';
+import { translator } from '../src/bot/view/labels';
+import { renderTaskCards } from '../src/bot/view/tasks';
+import { ViewElement } from './fixtures/bot-view';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EngineRuntime } from '../src/engine/runtime';
@@ -819,6 +822,121 @@ test('deferred task undo delivers its journal event after the engine queue, with
   runtime.load(runtime.toJSON());
   await runtime.recover();
   assert.deepEqual(sent, ['scheduled', 'taskUndo']);
+});
+
+async function conflictPage(count = 2, other = path) {
+  const { runtime, state, host } = fixture();
+  const header = '---\r\ntitle: Tasks\n---\r\n';
+  const input = Array.from({ length: count }, (_, index) => ({
+    path: index % 2 ? other : path, line: index + 3, status: ' ', label: 'Task ' + index, edit: plan
+  }));
+  const content = (suffix: string) => header + input.map(row => '- [ ] ' + row.label + suffix).join('\r\n');
+  const counts = { reads: 0, splits: 0 };
+  host.read = async () => { counts.reads++; return state.text; };
+  host.split = text => { counts.splits++; return { fields: {}, body: text.slice(header.length) }; };
+  state.text = content('');
+  const { proposal } = await runtime.submitBot(input);
+  state.text = content(' with Ana');
+  const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(change => change.id)));
+  assert.equal(result.summary.paused.length, count);
+  counts.reads = counts.splits = 0;
+  const cards = taskReview(runtime, host, () => state.allow);
+  const show = (root = new ViewElement()) => {
+    root.empty();
+    renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), cards as TaskCards);
+    return root;
+  };
+  const actions = (root: ViewElement, name: string) => root.all().filter(el => el.tag === 'button' && el.text === name);
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  return { counts, runtime, host, state, content, show, actions, settle };
+}
+
+test('one conflict render shares the current note and parsed positions across all 50 rows', async () => {
+  const { counts, state, content, show, actions, settle } = await conflictPage(50);
+  const root = show();
+  await settle();
+  assert.deepEqual(counts, { reads: 1, splits: 1 });
+  assert.equal(actions(root, 'Review current version').length, 50);
+  const rows = root.all().filter(el => el.tag === 'pre').map(el => el.text);
+  assert.deepEqual(rows.slice(0, 2), ['- [ ] Task 0', '- [ ] Task 0 with Ana']);
+  assert.deepEqual(rows.slice(-2), ['- [ ] Task 49', '- [ ] Task 49 with Ana']);
+  state.text = content(' with Bob');
+  show(root);
+  await settle();
+  assert.deepEqual(counts, { reads: 2, splits: 2 });
+  assert.match(root.text, /Task 49 with Bob/);
+  assert.doesNotMatch(root.text, /with Ana/);
+});
+
+test('each conflict target is read independently and a failed group can be rechecked', async () => {
+  const other = 'Work/Other.md';
+  const { counts, host, content, show, actions, settle } = await conflictPage(4, other);
+  const reads: string[] = [];
+  host.read = async file => {
+    reads.push(file);
+    if (file === other && reads.length <= 2) throw new Error('Unavailable');
+    return content(file === path ? ' with Ana' : ' with Bob');
+  };
+  const root = show();
+  await settle();
+  assert.deepEqual(reads, [path, other]);
+  assert.equal(counts.splits, 1);
+  assert.equal(actions(root, 'Check again').length, 2);
+  assert.equal(actions(root, 'Review current version').length, 2);
+  actions(root, 'Check again')[0]!.click();
+  await settle();
+  assert.deepEqual(reads, [path, other, other]);
+  assert.match(root.text, /Task 0 with Ana.*Task 1 with Bob.*Task 2 with Ana/s);
+  assert.doesNotMatch(root.text, /Task 1 with Ana|Task 3 with Bob/);
+});
+
+test('access revoked during a shared conflict read hides every current line', async () => {
+  const { counts, host, state, show, actions, settle } = await conflictPage();
+  const read = host.read;
+  host.read = async file => {
+    const content = await read(file);
+    state.allow = false;
+    return content;
+  };
+  const root = show();
+  await settle();
+  assert.deepEqual(counts, { reads: 1, splits: 0 });
+  assert.equal(actions(root, 'Check again').length, 2);
+  assert.doesNotMatch(root.text, /Current line|with Ana|Review current version/);
+});
+
+test('overlapping renders cannot share old reads and a replacement preview always checks again', async () => {
+  const { host, state, content, show, actions, settle, runtime } = await conflictPage();
+  let finish!: (text: string) => void;
+  const old = new Promise<string>(resolve => { finish = resolve; });
+  const read = host.read;
+  host.read = () => old;
+  const root = show();
+  host.read = read;
+  state.text = content(' with Bob');
+  show(root);
+  await settle();
+  assert.match(root.text, /Task 0 with Bob/);
+  finish(content(' with Ana'));
+  await settle();
+  assert.doesNotMatch(root.text, /with Ana/);
+  state.text = content(' updated');
+  actions(root, 'Review current version')[0]!.click();
+  await settle();
+  assert.equal(runtime.pendingCount(), 0);
+  actions(root, 'Check again')[0]!.click();
+  await settle();
+  assert.match(root.text, /Task 0 updated/);
+  actions(root, 'Review current version')[0]!.click();
+  await settle();
+  const pending = runtime.proposals()[0]!.proposal;
+  const row = pending.changes[0]!;
+  assert.ok(row.kind === 'edit-task');
+  assert.equal(row.original, '- [ ] Task 0 updated');
+  state.text = content(' newer');
+  const applied = await runtime.apply(pending.id, new Set([row.id]));
+  assert.equal(applied.summary.paused[0]?.reason, 'conflict');
+  assert.equal(state.text, content(' newer'));
 });
 
 test('a changed brief row gets its own exact preview, consent, approval and undo, and its siblings stay applied', async () => {

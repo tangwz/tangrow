@@ -67,6 +67,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   let busy = false;
   let mounted: MemoryPage | 'hidden' | undefined;
   let approval: HTMLElement | undefined;
+  let loadedFile: object | null | undefined;
   let loadedRevision: string | undefined;
   let reading = false;
   let generation = 0;
@@ -75,6 +76,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function hide() {
     const ticket = ++generation;
     mounted = 'hidden';
+    loadedFile = undefined;
     approval = undefined;
     reading = false;
     content.empty();
@@ -98,7 +100,10 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function access() {
     if (!body.isConnected) return;
     const state = scope?.inspect();
-    if (state && (!dayFilter || bot.grants?.log)) return state;
+    if (state && (!dayFilter || bot.grants?.log)) {
+      if (mounted && mounted !== 'hidden' && state.file !== loadedFile && (!busy || mounted.exists)) hide();
+      return state;
+    }
     if (mounted !== 'hidden' || reading) hide();
   }
   function idle() {
@@ -110,12 +115,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     if (!state) return false;
     if (!reading && !busy) {
       if (mounted === 'hidden') void refresh();
-      else if (state.revision !== undefined && state.revision !== loadedRevision && idle()) void refresh(undefined, true);
+      else if (state.revision !== loadedRevision && idle()) void refresh(undefined, true);
     }
     return true;
   }
   function current(page: MemoryPage) {
-    return mounted === page && !!access();
+    return !!access() && mounted === page;
   }
   function changed() {
     for (const control of cleanOnly) control.disabled = busy || dirty();
@@ -133,11 +138,14 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       const page = await bot.memory.page();
       if (ticket !== generation) return;
       const after = access();
-      if (!after || passive && !idle()) return;
+      if (!after) return;
+      if (before.file !== after.file) return refresh(focus);
+      if (passive && !idle()) return;
+      if (before.revision !== after.revision) return refresh(focus, passive);
       if (!page || page.path !== scope?.path) { hide(); return; }
-      if (after.revision && before.revision !== after.revision) return refresh(focus, passive);
       if (mounted === 'hidden') status.empty();
       mounted = page;
+      loadedFile = after.file;
       loadedRevision = after.revision;
       approval = undefined;
       content.empty();
@@ -146,6 +154,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       changed();
     } catch {
       if (ticket !== generation || !body.isConnected) return;
+      const after = access();
+      if (!after) return;
+      if (before.file !== after.file) return refresh(focus);
       hide();
       status.textContent = t('Check access and the current note. Nothing else was changed.');
     } finally {
@@ -227,10 +238,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         lock(true);
         try {
           const id = await plan.confirm();
-          if (!current(page)) return;
-          if (row) { edits.delete(row.key); recent.add(id); }
+          if (!body.isConnected || !scope?.active()) return;
+          if (row) edits.delete(row.key);
           else { pending = ''; done?.(); }
           seed = '';
+          if (!current(page)) { hide(); return; }
+          if (row) recent.add(id);
           status.textContent = t('Memory updated.');
           await refresh(id);
         } catch { warn(); }

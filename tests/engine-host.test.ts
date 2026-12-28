@@ -11,6 +11,7 @@ import type { EngineRuntime as RuntimeClass, EngineRuntimeDeps } from '../src/en
 import type { createEchoTask as CreateEchoTask, selectEchoContext as SelectEchoContext } from '../src/engine/tasks/dev-echo';
 import type { applyChangeSet as ApplyChangeSet, prepareChangeSet as PrepareChangeSet, undoChangeSet as UndoChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
+import { projectNoteWithId } from '../src/engine/project-note';
 import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
 import type { Provider } from '../src/engine/providers/types';
@@ -207,6 +208,37 @@ test('a guarded property write runs only while the whole note is still what was 
   assert.equal(await host.processFrontMatter('Inbox/E.md', (fields) => { fields.tangrow_processed_at = 'now'; }, same), true);
   assert.equal(view.saves, 1);
   assert.deepEqual(host.split(open.content).fields, { tangrow_kind: 'capture', tangrow_processed_at: 'now' });
+});
+
+test('adding a project id preserves plain Markdown, existing fields, comments and the original line endings', () => {
+  const id = '12345678-1234-4123-8123-123456789012';
+  for (const body of ['', '# Atlas', '# Atlas\n- Outline\n', 'Heading\n---\n\nText  ']) {
+    const next = projectNoteWithId(body, id, harness.splitNote(body).fields)!;
+    assert.equal(next, '---\ntangrow_id: ' + id + '\n---\n' + body);
+    assert.deepEqual(harness.splitNote(next), { fields: { tangrow_id: id }, body });
+  }
+  const markdown = '# Atlas\r\n- Outline  \n- Keep';
+  assert.equal(projectNoteWithId(markdown, id, null), '---\r\ntangrow_id: ' + id + '\r\n---\r\n' + markdown);
+  const yaml = '# Note\nstatus: open\n---\n# Atlas\n';
+  const original = '---\n' + yaml;
+  const next = projectNoteWithId(original, id, harness.splitNote(original).fields)!;
+  assert.equal(next, '---\ntangrow_id: ' + id + '\n' + yaml);
+  assert.deepEqual(harness.splitNote(next), { fields: { tangrow_id: id, status: 'open' }, body: '# Atlas\n' });
+  const crlf = '--- \t\r\nstatus: open\r\n---\r\n' + markdown;
+  assert.equal(projectNoteWithId(crlf, id, { status: 'open' }), crlf.replace('status:', 'tangrow_id: ' + id + '\r\nstatus:'));
+});
+
+test('id insertion refuses existing identities, ambiguous headers and unreadable properties', () => {
+  const id = '12345678-1234-4123-8123-123456789012';
+  for (const value of [id, null, '', 'legacy']) {
+    assert.equal(projectNoteWithId('---\ntangrow_id: ' + value + '\n---\n', id, { tangrow_id: value }), undefined);
+  }
+  for (const content of ['---', '---\nstatus: open', '---\ninvalid: [\n---\nText', ' \n---\nstatus: open\n---\n',
+    '\uFEFF---\nstatus: open\n---\n', '+++\nstatus = "open"\n+++\n', '%YAML 1.2\n---\n', 'a\rb', 'a\0b']) {
+    assert.equal(projectNoteWithId(content, id, null), undefined);
+  }
+  assert.equal(projectNoteWithId('Body', id, {}), undefined);
+  assert.equal(projectNoteWithId('Body', id + '\nstatus: open', null), undefined);
 });
 
 test('the host splits and serializes notes, trashes into the vault trash and creates missing folders', async () => {

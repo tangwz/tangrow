@@ -19,7 +19,7 @@ function taskSession(tasks: TaskCards) {
 }
 
 function renderConflict(parent: HTMLElement, t: Translate, tasks: TaskCards, id: string,
-  { change }: TaskCard['edits'][number], state: TaskCardState) {
+  { change }: TaskCard['edits'][number], state: TaskCardState, initial?: TaskCards['conflict']) {
   const key = JSON.stringify([id, change.id]);
   note(parent, taskPosition(change) + ' · ' + t('When approved'));
   parent.createEl('pre', { cls: 'tangrow-engine-diff', text: change.original });
@@ -39,10 +39,10 @@ function renderConflict(parent: HTMLElement, t: Translate, tasks: TaskCards, id:
     state.handled.set(key, 'skipped');
     handled();
   });
-  async function inspect() {
+  async function inspect(read?: TaskCards['conflict']) {
     current.empty();
     note(current, t('Checking the task line…')).setAttribute('role', 'status');
-    const live = await tasks.conflict(id, change.id).catch(() => undefined);
+    const live = await (read ? read(id, change.id) : tasks.conflict(id, change.id)).catch(() => undefined);
     if (row.isConnected === false || state.handled.has(key)) return;
     current.empty();
     if (!live) {
@@ -70,10 +70,11 @@ function renderConflict(parent: HTMLElement, t: Translate, tasks: TaskCards, id:
       } finally { row.inert = false; }
     });
   }
-  void inspect();
+  void inspect(initial);
 }
 
-function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState) {
+function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
+  read?: TaskCards['conflict']) {
   const { id, edits, undoable, reviewing, project } = entry;
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   const pending = entry.state === 'pending';
@@ -109,7 +110,7 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
     }
     if (entry.state === 'applied' && reason === 'conflict' && !change.relaySchedule
       && change.edit.kind === 'date' && change.edit.marker === '⏳' && change.edit.date) {
-      renderConflict(row, t, tasks, id, item, state);
+      renderConflict(row, t, tasks, id, item, state, read);
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
@@ -156,6 +157,7 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
 
 export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards,
   cards = tasks.list(), state = taskSession(tasks)) {
+  const read = tasks.conflictReader?.();
   const earlier = new Set(cards.filter(card => !card.project && !card.retryable
     && (card.state === 'applied' || card.state === 'undone')
     && card.edits.every(item => !item.paused && !item.skipped
@@ -167,11 +169,11 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
     const toggle = () => {
       state.earlier = details.open;
       if (!details.open) list.empty();
-      else if (!list.childElementCount) for (const card of earlier) renderCard(list, t, tasks, card, state);
+      else if (!list.childElementCount) for (const card of earlier) renderCard(list, t, tasks, card, state, read);
     };
     details.open = state.earlier;
     if (details.open) toggle();
     details.addEventListener('toggle', toggle);
   }
-  for (const card of cards) if (!earlier.has(card)) renderCard(parent, t, tasks, card, state);
+  for (const card of cards) if (!earlier.has(card)) renderCard(parent, t, tasks, card, state, read);
 }

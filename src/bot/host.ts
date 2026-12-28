@@ -49,6 +49,7 @@ export interface TaskCards {
   list(): import('../engine/task-review').TaskCard[];
   check(id: string, before: ReadonlySet<string>, selected: ReadonlySet<string>): boolean;
   conflict(id: string, changeId: string): Promise<import('../engine/task-review').PlanConflict | undefined>;
+  conflictReader?(): TaskCards['conflict'];
   retry(id: string): Promise<void>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;

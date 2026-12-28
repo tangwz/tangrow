@@ -11,6 +11,7 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
     assert.equal(bundle.includes('Recovered Bot lookup'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('Confirmed a work habit'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('tangrow_bot_log:v1:'), target === 'ownerBuildOptions');
+    assert.equal(bundle.includes('projectNoteWithId'), target === 'ownerBuildOptions');
     if (target === 'ownerBuildOptions') {
       assert.ok(inputs.includes('src/bot/entry.ts'));
       assert.ok(!inputs.includes('src/bot/absent.ts'));

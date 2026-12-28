@@ -42,21 +42,39 @@ function extendsTitle(title: string, original: string) {
   return title === original || /^[\s\p{P}\p{Ideographic}]/u.test(title.slice(original.length));
 }
 
-function matchesPlan(original: string, current: string, others: string[]) {
+function planNote(host: EngineHost, content: string) {
+  const { body } = host.split(content);
+  const rows = body.split(/\r?\n/u);
+  const lines = content.split('\n');
+  const offset = lines.length - rows.length;
+  const positions = new Set(taskLines(body).map(row => row.line - 1));
+  const copies = new Map<string, number>();
+  const identities = new Map<number, NonNullable<ReturnType<typeof identity>>>();
+  lines.forEach((raw, index) => {
+    const text = raw.replace(/\r$/u, '');
+    const label = TASK_LINE.exec(text)?.[4];
+    if (!label) return;
+    copies.set(text, (copies.get(text) ?? 0) + 1);
+    const task = index >= offset && identity(label);
+    if (task) identities.set(index - offset, task);
+  });
+  return { content, rows, offset, positions, copies, identities };
+}
+
+function matchesPlan(original: string, note: ReturnType<typeof planNote>, line: number) {
   const before = TASK_LINE.exec(original);
-  const now = TASK_LINE.exec(current);
+  const now = TASK_LINE.exec(note.rows[line]!);
   if (!before?.[4] || !now?.[4] || ![' ', '/'].includes(now[2]!) || now[2] !== before[2] || now[1] !== before[1]) return false;
   const old = identity(before[4]);
-  const live = identity(now[4]);
+  const live = note.identities.get(line);
   if (!old || !live || old.metadata !== live.metadata || old.block !== live.block) return false;
   if (!old.block && !extendsTitle(live.title, old.title)) return false;
-  return !others.some(line => {
-    const label = TASK_LINE.exec(line)?.[4];
-    if (!label) return false;
-    const other = identity(label);
-    if (old.block && other?.block === old.block) return true;
-    return other && (extendsTitle(other.title, old.title) || other.title === live.title);
-  });
+  for (const [index, other] of note.identities) {
+    if (index === line) continue;
+    if (old.block && other.block === old.block) return false;
+    if (extendsTitle(other.title, old.title) || other.title === live.title) return false;
+  }
+  return true;
 }
 
 export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (path: string) => boolean) {
@@ -74,20 +92,39 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     return change;
   }
 
-  async function inspect(id: string, changeId: string) {
+  async function readNote(path: string) {
+    const content = await host.read(path);
+    if (content === null || !canRead(path) || !host.allowTaskEdit?.(path, content)) return;
+    return planNote(host, content);
+  }
+
+  async function inspect(id: string, changeId: string, read = readNote) {
     const change = eligible(id, changeId);
     if (!change) return;
-    const content = await host.read(change.target);
-    if (content === null || eligible(id, changeId)?.target !== change.target || !host.allowTaskEdit?.(change.target, content)) return;
-    const { body } = host.split(content);
-    const rows = body.split(/\r?\n/u);
-    const line = change.line - (content.split('\n').length - rows.length);
-    const current = rows[line];
-    if (!current || !taskLines(body).some(row => row.line === line + 1)) return;
+    const note = await read(change.target);
+    if (!note || eligible(id, changeId)?.target !== change.target) return;
+    const line = change.line - note.offset;
+    const current = note.rows[line];
+    if (!current || !note.positions.has(line)) return;
     const patch = taskPatch(change.line, current, { ...change.edit, precise: true });
-    const canPreview = patch && matchesPlan(change.original, current, rows.filter((_, index) => index !== line))
-      && patchedContent(host, content, { ...change, ...patch }) !== null;
-    return { current, change, canPreview };
+    const canPreview = patch && note.copies.get(current) === 1 && !note.copies.has(patch.replacement)
+      && matchesPlan(change.original, note, line);
+    return { current, change, content: note.content, patch: canPreview ? patch : null };
+  }
+
+  async function conflict(id: string, changeId: string, read: typeof readNote): Promise<PlanConflict | undefined> {
+    const shown = await inspect(id, changeId, read);
+    if (!shown) return;
+    const { current, change } = shown;
+    if (!shown.patch) return { current };
+    return { current, preview: async () => {
+      const fresh = await inspect(id, changeId);
+      if (!fresh?.patch || fresh.current !== current || fresh.change.target !== change.target
+        || patchedContent(host, fresh.content, { ...change, ...fresh.patch }) === null) throw new Error('Review changed');
+      const match = TASK_LINE.exec(current)!;
+      await engine.submitBot([{ path: change.target, line: change.line, label: match[4]!, status: match[2]!,
+        original: current, edit: change.edit }], change.briefConsent);
+    } };
   }
 
   return {
@@ -135,18 +172,18 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       engine.check(id, selected);
       return true;
     },
-    async conflict(id: string, changeId: string): Promise<PlanConflict | undefined> {
-      const shown = await inspect(id, changeId);
-      if (!shown) return;
-      const { current, change } = shown;
-      if (!shown.canPreview) return { current };
-      return { current, preview: async () => {
-        const fresh = await inspect(id, changeId);
-        if (!fresh?.canPreview || fresh.current !== current || fresh.change.target !== change.target) throw new Error('Review changed');
-        const match = TASK_LINE.exec(current)!;
-        await engine.submitBot([{ path: change.target, line: change.line, label: match[4]!, status: match[2]!,
-          original: current, edit: change.edit }], change.briefConsent);
-      } };
+    conflict: (id: string, changeId: string) => conflict(id, changeId, readNote),
+    conflictReader() {
+      const pending = new Map<string, ReturnType<typeof readNote>>();
+      function read(path: string) {
+        let note = pending.get(path);
+        if (!note) {
+          note = readNote(path).finally(() => pending.delete(path));
+          pending.set(path, note);
+        }
+        return note;
+      }
+      return (id: string, changeId: string) => conflict(id, changeId, read);
     },
     async retry(id: string) {
       const entry = engine.changeSet(id);

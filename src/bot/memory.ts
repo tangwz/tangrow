@@ -16,6 +16,7 @@ export interface MemoryReceipt {
 
 export interface MemoryPort {
   path(day?: string): string;
+  inspect?(path: string): { file: object | null; note: ReturnType<BotHost['note']> } | undefined;
   read(path: string, grant: string): Promise<string | null>;
   log(row: import('../engine/journal').JournalEvent): Promise<void>;
   submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null): Promise<string>;
@@ -41,27 +42,34 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!port || !grant) return;
     const service = port;
     const path = port.path();
+    const active = () => access(false) === grant && path === service.path();
     const inspect = () => {
-      if (access(false) !== grant || path !== service.path()) return;
-      const note = host.note(path);
+      if (!active()) return;
+      const state = service.inspect ? service.inspect(path) : { file: undefined, note: host.note(path) };
+      if (!state || state.file && !state.note) return;
+      const { note } = state;
       if (note && (specialSource(path, note.exclusions)?.kind !== 'memory' ||
         exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined }))) return;
-      return { revision: note?.revision };
+      return { file: note ? state.file : null, revision: note?.revision };
     };
-    return { path, grant, inspect };
+    return { path, grant, active, inspect };
   }
   async function page() {
     const selection = scope();
-    if (!port || !selection?.inspect()) return;
+    const before = selection?.inspect();
+    if (!port || !selection || !before) return;
     const service = port;
     const { path, grant, inspect } = selection;
-    const authorized = () => !!inspect();
+    const authorized = () => {
+      const state = inspect();
+      return !!state && state.file === before.file;
+    };
     const current = await port.read(path, grant);
-    if (!authorized()) return;
+    if (!authorized() || service.inspect && (before.file === null) !== (current === null)) return;
     const content = current ?? template(path);
     const groups = sections(content);
-    const history = port.receipts(grant).map(({ id, time, edit }) => {
-      const visible = edit && current !== null && groups.some(group => group.title === edit.section);
+    const history = (current === null ? [] : port.receipts(grant)).map(({ id, time, edit }) => {
+      const visible = edit && groups.some(group => group.title === edit.section);
       return { id, time, edit: visible ? edit : undefined };
     });
     const receipts = history.map(item => item.id);

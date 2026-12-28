@@ -5,7 +5,10 @@ import { ReadTools, SearchCache } from '../src/bot/tools';
 import { review, specialPaths } from '../src/bot/setup';
 import { projectFingerprint, projectMarker } from '../src/bot/project-history';
 import { journalTag } from '../src/engine/journal';
-import { memoryContent, projectHeadingEdit } from '../src/engine/memory-patch';
+import { memoryContent, projectHeadingEdit, sections } from '../src/engine/memory-patch';
+import { projectRenames } from '../src/bot/project-rename';
+import { buildWorkbenchPara } from '../src/project-workbench-data';
+import { DEFAULT_SETTINGS } from '../src/types';
 import type { BotHost, BotIndex } from '../src/bot/host';
 
 const memory = 'Support/Bot memory.md';
@@ -61,6 +64,27 @@ function boundFixture() {
   f.files.set(log, f.files.get(log)!.replace(/^- .*Atlas: kept$/mu, bind));
   return { ...f, bind };
 }
+
+test('an open project can offer to identify its plain main note when a second canonical note supplies the status', () => {
+  const f = fixture();
+  const folder = DEFAULT_SETTINGS.projectFolder + '/Atlas';
+  const main = folder + '/Atlas.md';
+  const records = [
+    { path: main, name: 'Atlas', created: 1, modified: 1 },
+    { path: folder + '/index.md', name: 'index', created: 1, modified: 1, frontmatter: { status: 'open' } }
+  ];
+  f.files.set(main, '# Atlas');
+  f.index.notes = records.map(record => ({ ...record, fields: record.frontmatter }));
+  const unexpected = async () => assert.fail('Review must not touch project files');
+  f.host.memory = { path: () => memory, identify: unexpected, read: unexpected, log: unexpected,
+    submit: unexpected, undo: unexpected, folder: unexpected, receipts: () => [] };
+  const body = '## Project · Atlas\n- Review';
+  const review = () => projectRenames(f.host).review('grant', body, sections(body), () => true).get('Project · Atlas');
+  f.index.projects = buildWorkbenchPara(records.slice(0, 1), [], [folder], DEFAULT_SETTINGS).projects;
+  assert.equal(review(), undefined);
+  f.index.projects = buildWorkbenchPara(records, [], [folder], DEFAULT_SETTINGS).projects;
+  assert.equal(review()?.identify, main);
+});
 
 test('project sections and log renames require unambiguous open projects, including explicit reads', async () => {
   for (const mode of ['open', 'local only', 'closed', 'ambiguous', 'excluded', 'optout', 'archived on disk']) {

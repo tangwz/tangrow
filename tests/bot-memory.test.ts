@@ -631,8 +631,11 @@ async function memoryEditor() {
   const f = await fixture();
   const view = Object.assign(new ViewElement(), { isConnected: true,
     ownerDocument: { activeElement: null as ViewElement | null }, contains: (field: ViewElement) => view.all().includes(field) });
-  const scope = { excluded: false, path, vault: f.host.vaultId(), reads: 0, revision: 'original' };
+  const scope = { excluded: false, path, vault: f.host.vaultId(), reads: 0, revision: 'original', file: {}, cached: true };
   f.host.note = () => ({ revision: scope.revision, exclusions: { supportFolder: 'Support' }, fields: { tangrow_ai: !scope.excluded } });
+  const metadata = f.host.note;
+  f.host.memory!.inspect = file => !f.files.has(file) ? { file: null, note: null }
+    : scope.cached ? { file: scope.file, note: metadata(file) } : undefined;
   f.host.vaultId = () => scope.vault;
   f.host.memory!.path = date => date ? log(date) : scope.path;
   f.host.memory!.read = async file => { scope.reads++; return f.engine.read(file); };
@@ -757,6 +760,131 @@ test('a revoked grant cannot restore hidden memory drafts during or after a read
   assert.equal(editing(), true);
   get('Discard all unsaved edits')!.click();
   assert.equal(editing(), false);
+});
+
+test('deleting an open memory note clears its rows, history and undo actions before showing an empty template', async () => {
+  const { scope, inputs, view, bot, files, editing, get, state } = await memoryEditor();
+  await (await bot.memory.page())!.preview('Sensitive rule')!.confirm();
+  scope.revision = 'saved';
+  editing.checkAccess();
+  await waitForView(() => !!get('Undo latest memory change'));
+  const page = (await bot.memory.page())!;
+  const undo = get('Undo latest memory change')!;
+  const saves = state.saves;
+  files.delete(path);
+  editing.checkAccess();
+  assert.equal(inputs().length, 0);
+  assert.doesNotMatch(view.text, /Existing|Sensitive|Undo latest|Open memory note|Delete entry/);
+  assert.deepEqual(page.history(), []);
+  assert.equal(page.preview('Old preview'), undefined);
+  await waitForView(() => inputs().length === 1);
+  assert.deepEqual((await bot.memory.page())!.receipts, []);
+  assert.doesNotMatch(view.text, /Existing|Sensitive|Undo latest|Open memory note|Delete entry/);
+  const reads = scope.reads;
+  for (let i = 0; i < 5; i++) editing.checkAccess();
+  assert.equal(scope.reads, reads);
+  undo.click();
+  assert.equal(state.saves, saves);
+  assert.equal(files.has(path), false);
+});
+
+test('deletion during a memory read cannot publish stale content or discard input made during the read', async () => {
+  const { scope, inputs, view, host, files, editing, get, type } = await memoryEditor();
+  let release!: () => void;
+  const read = host.memory!.read;
+  host.memory!.read = async () => {
+    host.memory!.read = read;
+    await new Promise<void>(resolve => { release = resolve; });
+    return initial;
+  };
+  scope.revision = 'updated';
+  editing.checkAccess();
+  type(inputs()[0]!, 'New preference draft');
+  type(inputs()[1]!, '- Line draft');
+  get('Preview edit')!.click();
+  const stale = get('Confirm edit')!;
+  files.delete(path);
+  release();
+  await waitForView(() => inputs().length === 1);
+  assert.equal(inputs()[0]!.value, 'New preference draft');
+  assert.match(view.text, /original line changed.*Line draft/);
+  assert.doesNotMatch(view.text, /Existing|Fact|Confirm edit|Open memory note/);
+  files.set(path, initial);
+  scope.file = {};
+  editing.checkAccess();
+  await waitForView(() => inputs().length === 4);
+  assert.deepEqual(inputs().slice(0, 2).map(field => field.value), ['New preference draft', '- Line draft']);
+  stale.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(files.get(path), initial);
+});
+
+test('a failed read after deletion switches to an empty note and a confirmed creation survives delayed metadata', async () => {
+  const { scope, host, view, inputs, files, editing, get, type } = await memoryEditor();
+  const read = host.memory!.read;
+  host.memory!.read = async () => {
+    host.memory!.read = read;
+    files.delete(path);
+    throw Error('Deleted while reading');
+  };
+  scope.revision = 'changed';
+  editing.checkAccess();
+  await waitForView(() => inputs().length === 1);
+  type(inputs()[0]!, 'Create after deletion');
+  get('Preview preference')!.click();
+  const submit = host.memory!.submit;
+  host.memory!.submit = async (...args) => {
+    const result = await submit(...args);
+    scope.file = {};
+    scope.cached = false;
+    editing.checkAccess();
+    return result;
+  };
+  get('Remember')!.click();
+  await waitForView(() => !scope.cached && inputs().length === 0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(view.text, /Create after deletion/);
+  scope.cached = true;
+  editing.checkAccess();
+  await waitForView(() => inputs().length > 1);
+  assert.equal(inputs()[0]!.value, '');
+  assert.equal(editing(), false);
+  assert.match(files.get(path)!, /- Create after deletion/);
+});
+
+test('memory identity catches same-revision replacement and separates unavailable metadata from unrelated indexing', async () => {
+  const { bot, scope, inputs, view, host, files, editing, get, type } = await memoryEditor();
+  const row = inputs()[1]!;
+  type(row, '- Pending');
+  get('Preview edit')!.click();
+  const confirm = get('Confirm edit')!;
+  const plan = (await bot.memory.page())!.preview('Old approval')!;
+  const reads = scope.reads;
+  host.note = () => null;
+  for (let i = 0; i < 5; i++) editing.checkAccess();
+  assert.equal(inputs()[1], row);
+  assert.equal(scope.reads, reads);
+  scope.file = {};
+  editing.checkAccess();
+  assert.equal(inputs().length, 0);
+  await waitForView(() => inputs().length === 4);
+  assert.equal(inputs()[1]!.value, '- Pending');
+  assert.equal(get('Confirm edit'), undefined);
+  await assert.rejects(plan.confirm(), /Access changed/);
+  confirm.click();
+  assert.equal(files.get(path), initial);
+  scope.cached = false;
+  for (let i = 0; i < 5; i++) assert.equal(editing.checkAccess(), false);
+  assert.equal(inputs().length, 0);
+  assert.doesNotMatch(view.text, /Existing|Pending/);
+  scope.cached = true;
+  scope.excluded = true;
+  assert.equal(editing.checkAccess(), false);
+  assert.equal(scope.reads, reads + 1);
+  scope.excluded = false;
+  editing.checkAccess();
+  await waitForView(() => inputs().length === 4);
+  assert.equal(inputs()[1]!.value, '- Pending');
 });
 
 test('a new memory revision refreshes a clean project heading without replacing a focused field, preview or edit', async () => {

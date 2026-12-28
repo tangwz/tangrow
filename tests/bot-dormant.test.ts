@@ -79,6 +79,35 @@ test('local brief counts reuse a current Wiki count without scanning materials o
   });
 });
 
+test('the memory host distinguishes deletion, replacement and missing metadata while the global index is busy', async () => {
+  await boot(builds.ownerBuildOptions!, async ({ bot }, app) => {
+    const host = (bot.questions as unknown as { host: BotHost }).host;
+    const path = bot.memory.path()!;
+    const file = app.vault.seedFile(path, '## Your rules\n- Initial');
+    Object.assign(app.workspace, { layoutReady: true });
+    const cache = Object.assign(app.metadataCache, { inProgressTaskCount: 0 });
+    host.connections = () => [{ id: 'local', label: 'Fixture', model: 'fixture', recipient: 'local', isDefault: true }];
+    assert.ok(await bot.confirm(await bot.review(), { connection: 'local', folders: [], memory: true, log: false }));
+    const page = (await bot.memory.page())!;
+    assert.ok(page.exists);
+    cache.inProgressTaskCount = 1;
+    assert.equal(host.note(path), null);
+    assert.ok(page.authorized());
+    const get = cache.getFileCache;
+    Object.assign(cache, { getFileCache: () => null });
+    assert.equal(await bot.memory.page(), undefined);
+    Object.assign(cache, { getFileCache: get });
+    await app.vault.delete(file);
+    assert.equal(page.authorized(), false);
+    assert.equal((await bot.memory.page())?.exists, false);
+    app.vault.seedFile(path, '## Your rules\n- Initial');
+    assert.equal(page.authorized(), false);
+    assert.ok((await bot.memory.page())?.exists);
+    Object.assign(cache, { getFileCache: () => ({ frontmatter: { tangrow_ai: false } }) });
+    assert.equal(await bot.memory.page(), undefined);
+  });
+});
+
 test('Bot can start after the resolved event when layout and every note cache are ready, without enabling external proposals', async () => {
   await boot(builds.ownerBuildOptions!, async (plugin, app) => {
     const { bot } = plugin;
