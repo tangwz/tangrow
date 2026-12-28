@@ -81,12 +81,21 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
 
   const usage = row();
   const amount = note(usage, t('Daily usage'));
+  const details = usage.createDiv({ attr: { role: 'status' } });
   const select = usage.createEl('select', { attr: { 'aria-label': t('Daily background request limit') } });
   for (const limit of [20, 40, 60] as const) select.createEl('option', { text: String(limit), value: String(limit) });
   select.value = String(settings.limit);
   select.addEventListener('change', () => change({ limit: Number(select.value) as 20 | 40 | 60 }));
   void briefs.usage().then(result => {
     amount.textContent = t('Daily usage · {used} of {limit} background requests', { used: result.used, limit: settings.limit });
+    if (!result.used) return;
+    if (result.tokens === undefined) {
+      note(details, t('No token counts are available for today’s background requests.'));
+      return;
+    }
+    note(details, t('Background tokens reported today · {tokens}', { tokens: result.tokens }));
+    if (result.reported < result.used) note(details, t('Only reported tokens are included. Full counts are available for {reported} of {used} requests.',
+      { reported: result.reported, used: result.used }));
   }).catch(() => { amount.textContent = t('Usage unavailable'); });
   note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
 }

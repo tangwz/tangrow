@@ -12,6 +12,7 @@ import { AccessChanged, accessibleProject, LookupAccess, specialSource } from '.
 import { drafts, copySchedules, markOpened, persist, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop } from './loop';
+import { requestWithUsage } from './budget';
 import { connections, folderOptions, ordinaryNotes } from './setup';
 import { load, validFolder, type Authorization } from './store';
 
@@ -353,7 +354,7 @@ export class Delegate extends EventTarget {
       if (used || (question && resume && this.question(resume) !== question) || (resume && !this.list.includes(resume)) || !fresh() || !['lookup', 'once', 'always'].includes(mode)
         || (!auto && !chosen.length && !allowed.length) || chosen.some(path => !folders.some(f => f.path === path))) fail();
       used = true;
-      const request = host.request ?? fail();
+      const request = requestWithUsage(host) ?? fail();
       const selectedFolders = [...new Set([...grants.folders, ...chosen])];
       const scope = { channel: 'main' as const, memory: grants.memory, log: grants.log, folders: selectedFolders,
         memoryProject: grants.memory && project && selectedFolders.some(f => project.path === f || project.path.startsWith(f + '/'))

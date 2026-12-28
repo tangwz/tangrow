@@ -347,6 +347,21 @@ test('usage records only accounting fields and groups completed runs across loca
   assert.deepEqual(summary.byDay.map(({ key, runs }) => [key, runs]), [['2027-01-01', 2], ['2026-12-31', 1]]);
 });
 
+test('a background chat fills missing usage from the final reply without counting the callback twice', async () => {
+  const { host } = setup();
+  const { runtime } = runtimeFor(host);
+  const prompt = { system: 'Rank', messages: [], schema: {}, maxTokens: 32 };
+  const reply = await runtime.chat(prompt, {
+    id: 'openai-compatible', generate: async ({ onUsage }) => {
+      onUsage?.({ input: 12, output: 0, outputReported: false });
+      return { json: {}, usage: { input: 12, output: 8 } };
+    }
+  }, new AbortController().signal, undefined, 'bot', true);
+  await runtime.whenIdle();
+  assert.deepEqual(reply.usage, { input: 12, output: 8 });
+  assert.deepEqual(runtime.usage(), { runs: 1, input: 12, output: 8, costUsd: null, unknownRuns: 0 });
+});
+
 test('usage loads old aggregates without inventing run metadata and tolerates missing ledger fields', async () => {
   const { app, host } = setup();
   const { runtime } = runtimeFor(host);

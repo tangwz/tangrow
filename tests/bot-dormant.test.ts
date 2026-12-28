@@ -62,6 +62,23 @@ async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidi
   return { effects, reads, views, commands };
 }
 
+test('local brief counts reuse a current Wiki count without scanning materials on a cache miss', async () => {
+  await boot(builds.ownerBuildOptions!, async (plugin, app) => {
+    const owner = plugin as Owner & { settings: { resourcesFolder: string }; wikiPendingCount(): Promise<number> };
+    const host = (owner.bot.questions as unknown as { host: BotHost }).host;
+    owner.settings.aiEnabled = true;
+    const path = owner.settings.resourcesFolder + '/Research.md';
+    app.vault.seedFile(path, '# Research\n\nSource evidence.\n');
+    const allowed = new Map([[path, 1]]);
+    const materials = () => host.briefCounts!(allowed).materials;
+    assert.equal(materials(), undefined);
+    assert.equal(await owner.wikiPendingCount(), 1);
+    assert.equal(materials(), 1);
+    owner.settings.resourcesFolder = 'Other';
+    assert.equal(materials(), undefined);
+  });
+});
+
 test('Bot can start after the resolved event when layout and every note cache are ready, without enabling external proposals', async () => {
   await boot(builds.ownerBuildOptions!, async (plugin, app) => {
     const { bot } = plugin;

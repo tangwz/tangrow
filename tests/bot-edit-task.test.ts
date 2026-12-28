@@ -7,6 +7,7 @@ import { prepareExternalProposal } from '../src/engine/external-proposal';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { readChange } from '../src/engine/validate';
 import { taskPatch } from '../src/engine/task-patch';
+import { taskReview } from '../src/engine/task-review';
 import { taskDescription, type TaskEdit } from '../src/task-edit';
 import { defaultSelected } from '../src/engine/risk';
 import type { EngineHost } from '../src/engine/types';
@@ -818,4 +819,144 @@ test('deferred task undo delivers its journal event after the engine queue, with
   runtime.load(runtime.toJSON());
   await runtime.recover();
   assert.deepEqual(sent, ['scheduled', 'taskUndo']);
+});
+
+test('a changed brief row gets its own exact preview, consent, approval and undo, and its siblings stay applied', async () => {
+  const { runtime, state, host } = fixture();
+  const cards = taskReview(runtime, host, () => state.allow);
+  let consent = 'grant';
+  host.allowBriefPlan = (token, edit) => token === consent && edit.kind === 'date' && edit.date === plan.date;
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }], consent);
+  const edited = state.text = original.replace('Demo', 'My revised title');
+  const first = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const after = edited.replace('Other', 'Other ⏳ ' + plan.date);
+  assert.equal(state.text, after);
+  const id = first.summary.paused[0]!.id;
+  const conflict = await cards.conflict(first.changeSetId, id);
+  assert.equal(conflict?.current, after.split('\r\n')[1]);
+  assert.equal(await cards.conflict(first.changeSetId, first.summary.done[0]!), undefined);
+  assert.ok(conflict?.preview);
+  consent = 'other';
+  await assert.rejects(conflict.preview);
+  assert.equal(await cards.conflict(first.changeSetId, id), undefined);
+  consent = 'grant';
+  state.text = after.replace('My revised title', 'Newer edit');
+  await assert.rejects(conflict.preview);
+  assert.equal(runtime.pendingCount(), 0);
+  state.text = after;
+  await conflict.preview();
+  assert.equal(state.text, after);
+  const next = cards.list().find(card => card.state === 'pending')!;
+  assert.equal(next.edits.length, 1);
+  const row = next.edits[0]!.change;
+  assert.equal(row.briefConsent, 'grant');
+  assert.equal(row.original, conflict.current);
+  assert.equal(row.replacement, row.original.replace(' 📅', ' ⏳ ' + plan.date + ' 📅'));
+  consent = 'other';
+  await assert.rejects(runtime.apply(next.id, new Set([row.id])));
+  consent = 'grant';
+  const second = await runtime.apply(next.id, new Set([row.id]));
+  assert.equal(state.text, after.replace(row.original, row.replacement));
+  await runtime.undo(second.changeSetId);
+  assert.equal(state.text, after);
+  await runtime.undo(first.changeSetId);
+  assert.equal(state.text, edited);
+});
+
+test('a safe title extension is reviewable, unrelated or ambiguous rows and changed dates are not', async () => {
+  const { runtime, state, host } = fixture();
+  const cards = taskReview(runtime, host, () => state.allow);
+  const base = 'Send report ⏳ 2026-12-24 📅 2026-12-25';
+  const old = state.text = '- [ ] ' + base;
+  const { proposal } = await runtime.submitBot([{ ...request(), line: 0, label: base, status: ' ' }]);
+  const live = state.text = old.replace('report', 'report with Ana');
+  const id = proposal.changes[0]!.id;
+  const { changeSetId } = await runtime.apply(proposal.id, new Set([id]));
+  const read = () => cards.conflict(changeSetId, id);
+  assert.ok((await read())?.preview);
+  for (const text of [
+    live.replace('Send report with Ana', 'Other work'), live.replace('[ ]', '[/]'), live.replace('[ ]', '[x]'),
+    live.replace('12-25', '12-26'), live.replace('12-24', '12-22'), live + ' 📅 2026-12-22', live + ' ⏳ invalid',
+    live + '\n' + old, live + '\n' + live, live + '\n' + live.replace('Ana', 'Bob'), live + '\n' + live.replace('2026-12-24', plan.date),
+    live + '\n' + old.replace('12-25', '12-26'), '# Heading\n' + live
+  ]) {
+    state.text = text;
+    assert.equal((await read())?.preview, undefined, text);
+  }
+  state.text = live;
+  state.allow = false;
+  const load = host.read;
+  host.read = async () => assert.fail('Excluded task must not be read.');
+  assert.equal(await read(), undefined);
+  state.allow = true;
+  host.read = async file => {
+    state.allow = false;
+    return load(file);
+  };
+  assert.equal(await read(), undefined);
+  host.read = load;
+  state.allow = true;
+  host.taskReady = () => 'busy';
+  assert.equal(await read(), undefined);
+  host.taskReady = () => 'ready';
+  state.clock += week + 1;
+  assert.equal(await read(), undefined);
+  assert.equal(runtime.pendingCount(), 0);
+  assert.equal(state.text, live);
+});
+
+test('inline selection shares the review checks and rejects a stale toggle, draft, changed row id or expiry', async () => {
+  const { runtime, state, host } = fixture();
+  const cards = taskReview(runtime, host, () => state.allow);
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }]);
+  const all = new Set(proposal.changes.map(c => c.id));
+  const first = proposal.changes[0]!.id;
+  const subset = new Set([first]);
+  assert.equal(cards.check(proposal.id, all, subset), true);
+  assert.deepEqual(runtime.checkedItems(proposal.id), subset);
+  runtime.check(proposal.id, new Set());
+  assert.equal(cards.check(proposal.id, subset, all), false);
+  assert.equal(cards.list()[0]?.selected?.size, 0);
+  const draft = runtime.beginTaskEdit!(proposal.id, first)!;
+  assert.ok(cards.list()[0]?.reviewing);
+  assert.equal(cards.check(proposal.id, new Set(), all), false);
+  await draft.save(done);
+  assert.equal(cards.check(proposal.id, new Set(), subset), false);
+  const updated = cards.list()[0]!.edits[0]!.change;
+  assert.ok(updated.edit.kind === 'status');
+  state.clock += week + 1;
+  assert.equal(cards.list()[0]?.state, 'expired');
+  assert.equal(cards.check(proposal.id, new Set(), new Set([updated.id])), false);
+  assert.equal(state.text, original);
+});
+
+test('retry on this device reuses only failed writes, never completed tasks or scheduling conflicts', async () => {
+  const { runtime, state, host } = fixture();
+  state.text += '- [ ] Third\n';
+  const cards = taskReview(runtime, host, () => state.allow);
+  const { proposal } = await runtime.submitBot([request(), ...['Other', 'Third'].map((label, i) =>
+    ({ ...request(), line: 2 + i, label, status: ' ' }))]);
+  const edited = state.text = state.text.replace('Third', 'Third revised');
+  const replace = host.replace;
+  let writes = 0;
+  host.replace = async (...args) => {
+    if (++writes === 1) throw new Error('disk');
+    return replace(...args);
+  };
+  const { changeSetId } = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  const record = cards.list()[0]!;
+  assert.equal(record.retryable, true);
+  assert.deepEqual(record.edits.map(item => item.reason), ['error', undefined, 'conflict']);
+  const data = runtime.activeRuns();
+  runtime.load({ ...data, changeSets: data.changeSets.map(item => ({ ...item, device: 'another' })) });
+  assert.equal(cards.list().length, 0);
+  await assert.rejects(cards.retry(changeSetId));
+  runtime.load(data);
+  await cards.retry(changeSetId);
+  assert.equal(writes, 3);
+  assert.equal(state.text, edited.replace('Demo', 'Demo ⏳ ' + plan.date).replace('Other', 'Other ⏳ ' + plan.date));
+  assert.equal(cards.list()[0]!.retryable, false);
+  await assert.rejects(cards.retry(changeSetId));
+  await runtime.undo(changeSetId);
+  assert.equal(state.text, edited);
 });

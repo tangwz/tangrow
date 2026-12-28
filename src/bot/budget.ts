@@ -1,13 +1,16 @@
 import type { BotHost } from './host';
+import { providerUsage } from '../engine/providers/usage';
+import type { ProviderUsage } from '../engine/providers/types';
 import { withStore } from './threads';
 import { load } from './store';
 
 export type Limit = 20 | 40 | 60;
 export type Job = 'brief' | 'knowledge' | 'other';
-interface Usage { used: number; knowledge: number; brief: boolean; reservation?: string }
+interface Usage { used: number; knowledge: number; brief: boolean; reservation?: string; tokens?: number; reported?: number }
+interface Reservation { job: Job; reservation?: string; limit(): Limit; active(): boolean }
 
 function legacyUsage(value: unknown, usage: Usage) {
-  if (value === undefined) return { count: 0, brief: false };
+  if (value === undefined) return { count: 0, brief: false, tokens: 0, reported: 0 };
   if (!value || typeof value !== 'object') return null;
   const { count, tokens, reported, brief, mirrored = 0, ownerBrief } = value as Record<string, unknown>;
   if (typeof count !== 'number' || typeof tokens !== 'number' || typeof reported !== 'number'
@@ -18,7 +21,7 @@ function legacyUsage(value: unknown, usage: Usage) {
   const refunded = ownerBrief === true && !usage.brief;
   if (typeof mirrored !== 'number' || !Number.isSafeInteger(mirrored) || mirrored < 0 || mirrored > usage.used + Number(refunded)
     || mirrored > count - reported || (ownerBrief !== undefined && (ownerBrief !== true || !brief || !mirrored))) return null;
-  return { count: count - mirrored, brief: brief === true && !ownerBrief };
+  return { count: count - mirrored, brief: brief === true && !ownerBrief, tokens, reported };
 }
 
 // The earlier scheduler reads only the string key and preserves extra fields.
@@ -42,15 +45,13 @@ const unsent = new WeakMap<BotHost, { day: string; reservation: string; vault: s
 
 // Array keys cannot collide with string thread IDs. The transaction serializes
 // different windows, and removal deletes this ledger with the rest of Bot.
-export async function budget(host: BotHost, day: string, reserve?: {
-  job: Job; reservation?: string; limit(): Limit; active(): boolean;
-}) {
+async function ledger(host: BotHost, day: string, reserve?: Reservation) {
   const pending = unsent.get(host);
   if (pending && pending.day === day && pending.vault === host.vaultId()) {
     await releaseUnsent(host, day, pending.reservation, pending.vault);
   }
   let granted = false;
-  let previous = { count: 0, brief: false };
+  let previous = { count: 0, brief: false, tokens: 0, reported: 0 };
   let usage: Usage = { used: 0, knowledge: 0, brief: false };
   await withStore(host, 'readwrite', store => {
     const key = ['budget', day];
@@ -79,7 +80,96 @@ export async function budget(host: BotHost, day: string, reserve?: {
       granted = true;
     };
   }, 'strict');
+  return { usage, previous, granted };
+}
+
+export async function budget(host: BotHost, day: string, reserve?: Reservation) {
+  const { usage, previous, granted } = await ledger(host, day, reserve);
   return { used: usage.used + previous.count, knowledge: usage.knowledge, brief: usage.brief || previous.brief, granted };
+}
+
+function measured({ used, tokens, reported }: Usage) {
+  if (!Number.isSafeInteger(used) || used < 0) return;
+  if (tokens === undefined && reported === undefined) return { tokens: 0, reported: 0 };
+  if (tokens === undefined || reported === undefined || !Number.isSafeInteger(tokens) || tokens < 0
+    || !Number.isSafeInteger(reported) || reported < 0 || reported > used) return;
+  return { tokens, reported };
+}
+
+export async function dailyUsage(host: BotHost, day: string) {
+  const { usage, previous } = await ledger(host, day);
+  const current = measured(usage);
+  const used = usage.used + previous.count;
+  const tokens = previous.tokens + (current?.tokens ?? 0);
+  const reported = previous.reported + (current?.reported ?? 0);
+  const available = tokens > 0 || reported > 0 || (current && usage.tokens !== undefined);
+  return available && Number.isSafeInteger(tokens) ? { used, tokens, reported } : { used, tokens: undefined, reported: 0 };
+}
+
+async function recordUsage(host: BotHost, day: string, vault: string, consent: string,
+  added: { input?: number; output?: number }, progress: { partialStored: boolean }) {
+  const current = () => {
+    if (host.vaultId() !== vault) return false;
+    const auth = load(host);
+    return !!auth && auth !== 'removing' && auth.briefConsent === consent;
+  };
+  await withStore(host, 'readwrite', store => {
+    const key = ['budget', day];
+    const read: IDBRequest<Usage | undefined> = store.get(key);
+    read.onsuccess = () => {
+      const value = read.result;
+      if (!value || !current()) return;
+      const previous = measured(value);
+      if (!previous || previous.reported >= value.used) return;
+      const tokens = previous.tokens + (added.input ?? 0) + (added.output ?? 0);
+      if (!Number.isSafeInteger(tokens)) return;
+      const full = added.input !== undefined && added.output !== undefined;
+      value.tokens = tokens;
+      value.reported = previous.reported + Number(full || progress.partialStored);
+      store.put(value, key);
+      if (!full) store.transaction.addEventListener('complete', () => { progress.partialStored = true; });
+    };
+  }, 'strict', current);
+}
+
+export function requestWithUsage(host: BotHost): BotHost['request'] {
+  const send = host.request;
+  if (!send) return;
+  return async (connection, request, dispatch, background) => {
+    if (!background) return send.call(host, connection, request, dispatch, background);
+    const day = host.today();
+    const vault = host.vaultId();
+    const auth = load(host);
+    let dispatched = false;
+    let notified = false;
+    const progress = { inputSeen: false, outputSeen: false, partialStored: false };
+    function report(raw?: ProviderUsage) {
+      const usage = providerUsage(raw?.inputReported === false ? undefined : raw?.input,
+        raw?.outputReported === false ? undefined : raw?.output, raw?.costUsd);
+      if (!dispatched || !auth || auth === 'removing' || !auth.briefConsent) return usage;
+      const input = !progress.inputSeen && usage.inputReported !== false ? usage.input : undefined;
+      const output = !progress.outputSeen && usage.outputReported !== false ? usage.output : undefined;
+      if (input === undefined && output === undefined) return usage;
+      progress.inputSeen ||= input !== undefined;
+      progress.outputSeen ||= output !== undefined;
+      void recordUsage(host, day, vault, auth.briefConsent, { input, output }, progress).catch(() => {});
+      return usage;
+    }
+    const result = await send.call(host, connection, {
+      ...request, onUsage: raw => {
+        if (!dispatched || (progress.inputSeen && progress.outputSeen)) return;
+        const usage = report(raw);
+        if (notified) return;
+        notified = true;
+        request.onUsage?.(usage);
+      }
+    }, () => {
+      const handoff = dispatch();
+      void handoff.then(() => { dispatched = true; }, () => {});
+      return handoff;
+    }, true);
+    return { json: result.json, usage: report(result.usage) };
+  };
 }
 
 // Only the caller that observed a refusal before the provider handoff may

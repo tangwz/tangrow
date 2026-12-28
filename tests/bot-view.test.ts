@@ -71,6 +71,59 @@ test('plugin unload leaves workspace placement to Obsidian and ignores stale ope
   assert.deepEqual(calls, []);
 });
 
+test('the desktop menu opens pending assignments using only their current decision count', async () => {
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const bar = new ViewElement();
+  Object.assign(bar, { querySelector: (selector: string) => bar.querySelectorAll(selector)[0] });
+  const delegate = Object.assign(new EventTarget(), { count: 2, unread: 7 });
+  const briefs = Object.assign(new EventTarget(), { started: true, active: true, unread: true });
+  const bot = { established: true, delegate, briefs } as unknown as Bot;
+  const opened: string[] = [];
+  let items: Parameters<NonNullable<ViewHost['menu']>>[1] = [];
+  let view: unknown;
+  let language = 'en';
+  let changed: (() => void) | undefined;
+  const host = {
+    ItemView: class {}, registerIcon() {}, setIcon() {}, language: () => language,
+    subscribe(listener: () => void) { changed = listener; return () => { changed = undefined; }; },
+    registerView(_: string, create: () => object) {
+      view = Object.assign(create(), { panel: { openDecisions() { opened.push('assigned'); }, openResults() { opened.push('results'); } } });
+    },
+    leaves: () => [{ view }], reveal: async () => {},
+    status: () => bar, menu(_: unknown, actions: typeof items) { items = actions; }
+  } as unknown as ViewHost;
+  const tab = registerTab(host, bot);
+  briefs.dispatchEvent(new Event('change'));
+  const button = bar.querySelectorAll('button')[0]!;
+  const badge = bar.querySelectorAll('.tangrow-bot-decisions')[0]!;
+  assert.equal(badge.textContent, '2');
+  assert.equal(button.attributes['aria-label'], 'Open Bot · Waiting for my decision · 2');
+  language = 'zh-CN';
+  changed!();
+  assert.equal(button.attributes['aria-label'], translate('zh-CN', 'Open Bot') + ' · ' + translate('zh-CN', 'Waiting for my decision · {count}', { count: 2 }));
+  language = 'en';
+  changed!();
+  button.click();
+  assert.deepEqual(items.map(i => i.label), ['Waiting for my decision · 2', 'Open Bot', 'Results', 'Pause proactive help']);
+  const stale = items[0]!;
+  stale.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, ['assigned']);
+  delegate.count = 0;
+  briefs.active = false;
+  delegate.dispatchEvent(new Event('change'));
+  assert.equal(badge.textContent, '');
+  assert.equal(button.attributes['aria-label'], 'Open Bot');
+  button.click();
+  assert.deepEqual(items.map(i => i.label), ['Open Bot', 'Results', 'Resume proactive help']);
+  stale.run();
+  items[1]!.run();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(opened, ['assigned', 'results']);
+  tab.dispose();
+  assert.equal(changed, undefined);
+});
+
 test('status bar observation follows a migrated view until close, including a window with no bar', () => {
   let moved: (() => void) | undefined;
   const root = {

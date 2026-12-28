@@ -3,6 +3,7 @@ import { factNotice } from './fact';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
 import { suggestRule } from '../facts';
 import type { Bot } from '../entry';
+import { mainBrief, type BriefNavigation } from './brief';
 import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
@@ -14,7 +15,7 @@ import { renderSafeReply } from '../../ai-chat-view';
 import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
 import type { Thread, Turn } from '../threads';
-import { distinctFolders } from '../setup';
+import { distinctFolders, taskKey } from '../setup';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 
@@ -71,7 +72,8 @@ export class QuestionView {
   private highlighted = 0;
 
   constructor(body: HTMLElement, private host: ViewHost, private q: Questions, private t: Translate,
-    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string | undefined, target?: Row | Row[]) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot) {
+    private manage: () => void, private ordinary: () => void, private conversation?: Conversation, private brief?: () => void, private remember?: (seed: string, draft: string) => void, private delegate?: (goal: string, draft: string | undefined, target?: Row | Row[]) => void, private follow?: FollowUps, private relays?: Relays, private extra?: (parent: HTMLElement) => void, private settings?: import('../briefs').Briefs, private bot?: Bot,
+    private navigation?: BriefNavigation) {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
@@ -165,10 +167,14 @@ export class QuestionView {
   }
 
   private relaySlot?: HTMLElement;
+  private summary?: ReturnType<typeof mainBrief>;
   private relayCards = new Map<string, HTMLElement>();
   refreshRelay() {
-    if (!this.relaySlot || !this.relays || this.disposed) return;
-    const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed);
+    if (this.disposed) return;
+    const suggested = this.summary?.();
+    if (!this.relaySlot || !this.relays) return;
+    const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed
+      && !(suggested && taskKey(f.row) === suggested.key && f.row.original === suggested.raw));
     const drafts = this.conversation ? [] : this.relays.list.filter(d => d.relay && !d.relay.hidden && this.relays!.displayStep(d));
     const cards = new Map<string, (slot: HTMLElement) => void>();
     const service = this.relays;
@@ -237,13 +243,20 @@ export class QuestionView {
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
     this.taskRevision = tasks.revision();
+    const active = this.taskList.ownerDocument?.activeElement as HTMLElement | null;
+    const focused = active && this.taskList.contains(active) ? active.dataset?.tangrowTaskChange : undefined;
+    const scroll = this.feed.scrollTop;
+    const atEnd = scroll + this.feed.clientHeight >= this.feed.scrollHeight - 1;
     this.taskList.empty();
     this.clearTaskExpiry?.();
     const cards = tasks.list();
     renderTaskCards(this.taskList, this.t, tasks, cards);
     const win = this.taskList.ownerDocument?.defaultView;
     const now = Date.now();
-    const next = Math.min(...cards.flatMap(c => c.deadline && c.deadline > now ? [c.deadline] : []));
+    const brief = cards.some(card => card.edits.some(({ change, reason }) => change.briefConsent
+      && (card.state === 'pending' || reason === 'conflict')));
+    const midnight = brief ? new Date(now).setHours(24, 0, 0, 0) : Infinity;
+    const next = Math.min(midnight, ...cards.flatMap(c => c.deadline && c.deadline > now ? [c.deadline] : []));
     if (win && Number.isFinite(next)) {
       const timer = win.setTimeout(() => {
         if (this.disposed) return;
@@ -252,10 +265,20 @@ export class QuestionView {
       }, Math.min(next - now, 2147483647));
       this.clearTaskExpiry = () => win.clearTimeout(timer);
     }
-    this.scroll();
+    if (focused) {
+      this.feed.scrollTop = scroll;
+      Array.from(this.taskList.querySelectorAll<HTMLInputElement>('[data-tangrow-task-change]'))
+        .find(box => box.dataset.tangrowTaskChange === focused)?.focus({ preventScroll: true });
+    } else if (atEnd && !this.preview?.isConnected && !this.waiting && this.q.busy !== this.key) this.scroll();
+    else this.feed.scrollTop = scroll;
   }
 
-  private scroll() { this.feed.scrollTop = this.feed.scrollHeight; }
+  private latestAnswer?: HTMLElement;
+
+  private scroll(target?: HTMLElement) {
+    if (target?.scrollIntoView) target.scrollIntoView({ block: 'start', inline: 'nearest' });
+    else this.feed.scrollTop = this.feed.scrollHeight;
+  }
 
   private refresh() {
     if (this.disposed || !this.thread) return;
@@ -265,6 +288,7 @@ export class QuestionView {
     this.releaseReceipt?.();
     this.releaseReceipt = undefined;
     this.feed.empty();
+    this.latestAnswer = undefined;
     const title = this.feed.createDiv({ cls: 'tangrow-bot-thread-title' });
     title.createEl('strong', { text: conversation?.title || t('Main thread') });
     button(title, conversation ? t('Back to chat') : t('Ordinary conversations'), this.ordinary);
@@ -299,11 +323,12 @@ export class QuestionView {
     }
     for (const turn of this.thread.turns) this.renderTurn(turn);
     if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
+    if (!conversation && this.bot && this.navigation) this.summary = mainBrief(this.feed.createDiv(), this.bot, this.host, t, this.navigation);
     if ((!conversation || conversation.anchor) && this.host.tasks) {
       this.relaySlot = this.feed.createDiv();
       this.relayCards.clear();
-      this.refreshRelay();
     }
+    this.refreshRelay();
     if (!conversation && this.host.tasks) {
       this.followSlot = this.feed.createDiv();
       this.splitSlot = this.feed.createDiv();
@@ -330,7 +355,7 @@ export class QuestionView {
     this.chosen();
     this.icon(this.send, running ? 'square' : 'arrow-up', running ? t('Stop answering') : t('Send question'));
     this.sync();
-    this.scroll();
+    this.scroll(running || this.waiting ? this.latestAnswer : undefined);
   }
 
   private renderTurn(turn: Turn) {
@@ -348,6 +373,7 @@ export class QuestionView {
     if (turn.selected.length) note(this.feed, '@ ' + turn.selected.join(' · '));
     const outcome = turn.outcome;
     const bubble = this.feed.createDiv({ cls: 'tangrow-bot-bubble' });
+    this.latestAnswer = bubble;
     if (!outcome) {
       const progress = turn.progress;
       const step = progress?.step;
@@ -599,7 +625,7 @@ export class QuestionView {
       this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
       if (plan.kind === 'selected') this.confirmSources(this.preview, plan);
       else this.folders(this.preview, plan);
-      this.scroll();
+      this.scroll(this.preview);
       this.preview.focus({ preventScroll: true });
     } catch { if (!this.disposed) this.error(); }
     finally { this.waiting = false; this.sync(); }
@@ -638,7 +664,7 @@ export class QuestionView {
           button(offer, this.t('Preview preference'), () => this.remember?.(quote, ''));
           button(offer, this.t('No thanks'), () => offer.remove());
         }
-        this.scroll();
+        this.scroll(this.latestAnswer);
       }
       if (turn.outcome?.blocks.length && this.conversation) {
         this.conversation.sent(turn.question);
@@ -670,11 +696,17 @@ export class QuestionView {
 
   private folders(card: HTMLElement, plan: Plan) {
     const t = this.t;
-    note(card, t('I can’t read ordinary notes yet. Choose folders to search.'));
+    let folders: string[] = [];
+    const history = plan.history;
+    const limited = history && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
+      : history.memory ? 'Only check authorized Bot memory' : 'Only check authorized Bot logs'), () => {
+      if (this.preview === card && !folders.length) return this.run(plan, 'history');
+    });
+    if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
+    else note(card, t('I can’t read ordinary notes yet. Choose folders to search.'));
     card.createEl('h4', { text: t('Where should I look?') });
     const choices = card.createDiv({ cls: 'tangrow-bot-folders' });
     const inputs = new Map<string, HTMLInputElement>();
-    let folders: string[] = [];
     for (const item of plan.folders) {
       const label = t('{folder} · Notes ({count})', { folder: item.path, count: item.count });
       inputs.set(item.path, check(choices, label, false, on => {
@@ -689,12 +721,6 @@ export class QuestionView {
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
     const always = button(actions, t('Always allow'), () => this.run(plan, { folders, remember: true }));
     note(card, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
-    const history = plan.history;
-    const limited = history && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
-      : history.memory ? 'Only check authorized Bot memory' : 'Only check authorized Bot logs'), () => {
-      if (this.preview === card && !folders.length) return this.run(plan, 'history');
-    });
-    if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
     this.cancel(card);
     function refresh() {
       for (const [path, input] of inputs) {

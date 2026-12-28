@@ -68,8 +68,8 @@ test('only a user opening setup reads the current task index and cancellation ha
   assert.deepEqual(review.tasks.map(t => t.title), ['Atlas', 'Plan']);
   assert.deepEqual(review.projects.map(p => [p.name, p.open]), [['Atlas', 1]]);
   assert.deepEqual(review.folders.map(f => [f.path, f.count]), [['Projects', 2], ['Projects/Notes', 1]]);
-  assert.match(review.memory.join(' '), /My rule.*A fact.*A detail/);
-  assert.doesNotMatch(review.memory.join(' '), /Unrelated detail/);
+  assert.match(review.memory.join(' '), /My rule.*A fact/);
+  assert.doesNotMatch(review.memory.join(' '), /A detail|Unrelated detail/);
   assert.equal(review.log.length, 60);
   assert.equal(review.log.at(-1), '- fact 63');
   assert.deepEqual(reads.sort(), ['Helper/Bot 日志/2026-12-25.md', 'Helper/Bot 记忆.md'].sort());

@@ -215,13 +215,16 @@ export interface EngineHost {
   allowBriefPlan?(consent: string, edit: EditTaskChange['edit']): boolean;
   journal?(): import('./journal').JournalDelivery | undefined;
   memoryUndoGrant?(): string | undefined;
-  factUndo?(path: string, id: string, revision: string): Promise<{
+  factUndo?(path: string, id: string, revision: string, changed?: { content: string; edit: MemoryChange }): Promise<{
+    section?: string;
     valid(): boolean; committed(next: string, version: string): Promise<void>;
   } | undefined>;
   writeFact?(path: string, expected: string | null, next: string, valid: () => boolean,
     permitted: () => boolean): Promise<string | undefined>;
   factWritten?(id: string, version: string): void;
   allowFact?(edit: MemoryChange): boolean;
+  allowProjectRename?(edit: MemoryChange): boolean;
+  projectRenameWritten?(edit: MemoryChange, version: string): void;
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
   taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';

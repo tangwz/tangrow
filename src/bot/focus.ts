@@ -1,3 +1,4 @@
+import { openProjectFields } from './project-history';
 import { plainEntry } from '../engine/memory-patch';
 import type { BotHost } from './host';
 import { exclusionReason } from '../engine/context';
@@ -38,7 +39,7 @@ export function calibration(host: BotHost, access: Authorization) {
         if (project.notePath && host.currentFields) {
           const note = await briefFields(host, project.notePath);
           if (!note || exclusionReason(project.notePath, note.fields, live.index.exclusions)
-            || note.fields?.tangrow_status && note.fields.tangrow_status !== 'open') return false;
+            || !openProjectFields(note.fields)) return false;
         }
       }
       return true;

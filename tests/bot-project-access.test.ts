@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { AccessChanged, LookupAccess, specialSource, type LookupScope } from '../src/bot/access';
 import { ReadTools, SearchCache } from '../src/bot/tools';
 import { review, specialPaths } from '../src/bot/setup';
+import { projectMarker } from '../src/bot/project-history';
 import type { BotHost, BotIndex } from '../src/bot/host';
 
 const memory = 'Support/Bot memory.md';
@@ -17,7 +18,7 @@ function fixture() {
     [memory, ['# Bot memory', 'Introduction', '## About you', 'Weekly plan', '## Project · Atlas',
       'Current decision', '## 项目 · Willow', 'Archived decision', '~~~', '## Your rules', '~~~',
       'Archived example', '### Project · Atlas', 'Nested detail', '## Your rules', 'Public rule'].join('\n')],
-    [log, "## Today's events\n- Delivered\n## Recorded\n- Project · Atlas: kept\n- 项目 · Willow → 项目 · Atlas"],
+    [log, "## Today's events\n- Delivered\n## Recorded\n- 12:00:00.000 Project · Atlas: kept\n- 项目 · Willow → 项目 · Atlas"],
     [older, '## 今天发生的事\n- Delivered'],
     [invalid, '## 今天发生的事\n- Delivered']
   ]);
@@ -28,15 +29,17 @@ function fixture() {
     notes: [...files.keys()].map(path => ({ path, modified: path === older ? Date.now() : 1 }))
   };
   const reads: string[] = [];
+  const storage = new Map<string, unknown>();
   const fields: Record<string, unknown> = {};
   const host: BotHost = {
     today: () => '2026-03-03', vaultId: () => 'test', index: () => index, connections: () => [],
-    loadLocal() {}, saveLocal() {}, databases: () => undefined,
+    loadLocal: key => storage.get(key), saveLocal: (key, value) => { storage.set(key, value); }, databases: () => undefined,
     note: path => files.has(path) ? { exclusions: index.exclusions, revision: '1' } : null,
     currentFields: async path => ({ fields: path === page ? fields : {} }),
     read: async path => { reads.push(path); return { fields: { tags: 'internal' }, body: files.get(path)! }; }
   };
   const scope: LookupScope = { folders: [], historyFolder: 'Support', channel: 'main', memory: true, log: true };
+  assert.ok(projectMarker({ ...host, today: () => '2026-02-01' }, 'Atlas')?.release());
   const access = () => new LookupAccess(host, () => scope, new AbortController().signal);
   return { host, scope, access, index, fields, project, files, reads };
 }
@@ -64,6 +67,20 @@ test('project sections and log renames require unambiguous open projects, includ
   }
 });
 
+test('a project log label cannot authorize a longer name with a colon, a rename or a second project', async () => {
+  const f = fixture();
+  f.files.set(log, f.files.get(log)! + '\n' + [
+    'Atlas\uFF1AQ4: hidden',
+    'Atlas: Q4: hidden',
+    'Atlas \u2192 Willow: hidden',
+    'Atlas: Project · Willow: hidden',
+    'Atlas\uFF1A visible'
+  ].map(row => '- 13:00:00.000 Project · ' + row).join('\n'));
+  const daily = await f.access().require(log);
+  assert.doesNotMatch(daily.body, /hidden/);
+  assert.match(daily.body, /visible/);
+});
+
 test('archiving, changing live fields or disabling memory stops an assembled answer before dispatch', async () => {
   for (const mode of ['archive', 'optout', 'revoke']) {
     const f = fixture();
@@ -73,6 +90,58 @@ test('archiving, changing live fields or disabling memory stops an assembled ans
     if (mode === 'optout') f.fields.tangrow_ai = false;
     if (mode === 'revoke') f.scope.memory = false;
     await assert.rejects(access.verify(), AccessChanged);
+  }
+});
+
+test('a notes-only device excludes retired names using archive paths without reading archived files', async () => {
+  for (const archived of ['Archive/Atlas.md', 'Archive/Atlas/index.md', 'Archive/2026/Projects/ATLAS/Brief.md', 'Archives/Atlas.md']) {
+    const f = fixture();
+    f.index.exclusions.archiveFolder = '/Archive/';
+    f.index.projectFolder = 'Projects';
+    const before = f.access();
+    assert.match((await before.require(memory)).body, /Current decision/);
+    assert.match((await before.require(log)).body, /kept/);
+    f.index.notes = [...f.index.notes, { path: archived, modified: 0 }];
+    const blocked = archived.startsWith('Archive/');
+    if (blocked) assert.throws(() => before.verifyNow(), AccessChanged);
+    else before.verifyNow();
+    const second = f.access();
+    const note = await second.require(memory);
+    const journal = await second.require(log);
+    await second.verify();
+    assert.equal(note.body.includes('Current decision'), !blocked);
+    assert.equal(journal.body.includes('kept'), !blocked);
+    assert.equal((await review(f.host)).memory.some(line => line.includes('Atlas')), !blocked);
+    assert.match(note.body, /Public rule/);
+    assert.match(journal.body, /Delivered/);
+    assert.ok(!f.reads.includes(archived));
+  }
+});
+
+test('an archived project does not retire its attached notes or container names', async () => {
+  for (const name of ['Brief', '2026', 'Projects', 'Atlas']) {
+    const f = fixture();
+    f.index.exclusions.archiveFolder = 'Archive';
+    f.index.projectFolder = 'Projects';
+    f.index.notes = [...f.index.notes, { path: 'Archive/2026/Projects/Atlas/Brief.md', modified: 0 }];
+    f.project.name = name;
+    assert.ok(projectMarker(f.host, name)?.release());
+    f.files.set(memory, '## Project · ' + name + '\n- Current decision');
+    const note = await f.access().require(memory);
+    assert.equal(note.body.includes('Current decision'), name !== 'Atlas', name);
+  }
+});
+
+test('project logs cannot borrow a renamed, hidden or missing memory section on an independent device', async () => {
+  for (const heading of ['## Project · Harbor', '# Private\n## Project · Atlas', '## About you']) {
+    const f = fixture();
+    f.files.set(memory, '# Bot memory\n' + heading + '\n- Earlier decision');
+    f.files.set(log, '## Recorded\n- 11:00:00.000 Added memory · Project · Atlas: Old context · 00000001\n## Today\'s events\n- Delivered');
+    const second = f.access();
+    const entry = await second.require(log);
+    await second.verify();
+    assert.doesNotMatch(entry.body, /Atlas|Old context/);
+    assert.match(entry.body, /Delivered/);
   }
 });
 

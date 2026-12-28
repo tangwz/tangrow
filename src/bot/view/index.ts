@@ -37,6 +37,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     delegate(row: Row, kind?: 'relay' | 'proactive', goal?: string) { this.panel?.delegateTask(row, kind, goal); }
     settings() { this.panel?.openSettings(); }
     results() { this.panel?.openResults(); }
+    decisions() { this.panel?.openDecisions(); }
     showTasks() { this.panel?.showTasks(); }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
@@ -59,20 +60,42 @@ export function registerTab(host: ViewHost, bot: Bot) {
     const leaf = await reveal();
     if (!disposed && leaf.view instanceof BotView && bot.established) leaf.view.results();
   };
+  const openDecisions = async () => {
+    if (disposed || !bot.established || !bot.delegate?.count) return;
+    const leaf = await reveal();
+    if (!disposed && leaf.view instanceof BotView && bot.established && bot.delegate.count) leaf.view.decisions();
+  };
   let status: HTMLElement | undefined;
+  let control: HTMLButtonElement | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const updateLabel = () => {
+    if (!control) return;
+    const count = bot.delegate?.count;
+    const label = count ? t('Open Bot') + ' · ' + t('Waiting for my decision · {count}', { count }) : t('Open Bot');
+    if (control.title === label) return;
+    control.title = label;
+    control.setAttribute('aria-label', label);
+  };
   const sync = () => {
     if (disposed) return;
     if (!bot.established || !bot.briefs.started) {
       status?.remove();
       status = undefined;
+      control = undefined;
+      unsubscribe?.();
+      unsubscribe = undefined;
     } else if (host.status && !status) {
       status = host.status();
-      const control = status.createEl('button', { cls: 'clickable-icon', attr: { type: 'button', 'aria-label': t('Open Bot') } });
+      control = status.createEl('button', { cls: 'clickable-icon', attr: { type: 'button' } });
+      if (host.menu) control.setAttribute('aria-haspopup', 'menu');
+      unsubscribe = host.subscribe?.(updateLabel);
       host.setIcon(control, ICON);
       control.addEventListener('click', event => {
         if (!bot.established || disposed) return;
         if (!host.menu) { void openResults(); return; }
+        const count = bot.delegate?.count;
         host.menu(event, [
+          ...(count ? [{ label: t('Waiting for my decision · {count}', { count }), run: () => { void openDecisions(); } }] : []),
           { label: t('Open Bot'), run: () => { if (!disposed && bot.established) void reveal(); } },
           { label: t('Results'), run: () => { void openResults(); } },
           { label: bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'),
@@ -80,10 +103,12 @@ export function registerTab(host: ViewHost, bot: Bot) {
         ]);
       });
     }
-    if (status) {
+    if (status && control) {
+      const count = bot.delegate?.count;
+      updateLabel();
       let badge = status.querySelector<HTMLElement>('.tangrow-bot-decisions');
-      if (!badge) badge = status.createSpan({ cls: 'tangrow-bot-decisions' });
-      badge.textContent = bot.delegate?.count ? String(bot.delegate.count) : '';
+      if (!badge) badge = status.createSpan({ cls: 'tangrow-bot-decisions', attr: { 'aria-hidden': 'true' } });
+      badge.textContent = count ? String(count) : '';
     }
     host.refresh?.();
   };
@@ -152,6 +177,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
+      unsubscribe?.();
       bot.delegate?.removeEventListener('change', sync);
       bot.briefs?.removeEventListener('change', sync);
       status?.remove();

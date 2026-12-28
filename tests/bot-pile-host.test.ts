@@ -121,6 +121,7 @@ test('owner Bot requires independent consent, shares one budget and one decision
   const [a, b] = await Promise.all([f.start(), f.start()]);
   assert.equal(f.sent.length, 2);
   assert.equal((await budget(f.host, f.host.today())).knowledge, 2);
+  assert.deepEqual(await a.briefs.usage(), { used: 2, tokens: 4, reported: 2 });
   assert.doesNotMatch(f.sent.join(''), /Private|Sensitive/u);
   assert.equal(await f.engineHost.read('Cards/Alpha.md'), null);
   const [one, two] = [a, b].map(bot => bot.piles.screens[0]!.pile) as [import('../src/bot/pile').Pile, import('../src/bot/pile').Pile];

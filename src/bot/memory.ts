@@ -3,9 +3,16 @@ import { dateInputValue } from '../task-lists';
 import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
 import { specialSource } from './access';
+import type { projectRenames } from './project-rename';
 import type { BotHost } from './host';
 import { journal } from './journal-log';
 import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit } from '../engine/memory-patch';
+
+export interface MemoryReceipt {
+  id: string;
+  time: string;
+  edit?: Pick<MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
+}
 
 export interface MemoryPort {
   path(day?: string): string;
@@ -15,32 +22,52 @@ export interface MemoryPort {
   owned?(grant: string): import('./facts').Owned[];
   settle?(): Promise<void>;
   fileVersion?(path: string): string | undefined;
+  identify?(path: string, id: string, valid: () => boolean): Promise<boolean | 'check'>;
   device?(): string;
   persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
   sourceStamp?(path: string): string | undefined;
   source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
-  receipts(grant: string): string[];
-  receiptTime?(id: string): string | undefined;
+  receipts(grant: string): MemoryReceipt[];
   undo(id: string): Promise<boolean>;
   folder(path: string): Promise<void>;
 }
 
-export function memory(host: BotHost, access: (log: boolean) => string | undefined, canOpen: () => boolean) {
+export function memory(host: BotHost, access: (log: boolean) => string | undefined, canOpen: () => boolean,
+  renames: ReturnType<typeof projectRenames>) {
   const logs = journal(host, () => access(true));
   const port = host.memory;
-  async function page() {
-    const token = access(false);
-    if (!port || !token) return;
-    const grant = token;
+  function scope() {
+    const grant = access(false);
+    if (!port || !grant) return;
     const service = port;
     const path = port.path();
+    const inspect = () => {
+      if (access(false) !== grant || path !== service.path()) return;
+      const note = host.note(path);
+      if (note && (specialSource(path, note.exclusions)?.kind !== 'memory' ||
+        exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined }))) return;
+      return { revision: note?.revision };
+    };
+    return { path, grant, inspect };
+  }
+  async function page() {
+    const selection = scope();
+    if (!port || !selection?.inspect()) return;
+    const service = port;
+    const { path, grant, inspect } = selection;
+    const authorized = () => !!inspect();
     const current = await port.read(path, grant);
-    if (access(false) !== grant || path !== port.path()) return;
+    if (!authorized()) return;
     const content = current ?? template(path);
     const groups = sections(content);
-    const receipts = port.receipts(grant);
+    const history = port.receipts(grant).map(({ id, time, edit }) => {
+      const visible = edit && current !== null && groups.some(group => group.title === edit.section);
+      return { id, time, edit: visible ? edit : undefined };
+    });
+    const receipts = history.map(item => item.id);
+    const unconfirmed = renames.review(grant, content, groups, authorized);
     function preview(text: string | null, row?: { title: string; line: number }) {
-      if (text && isSetting(text)) return;
+      if (!authorized() || text && isSetting(text)) return;
       if (!row && text && /(?:简报.{0,6}(?:[0-9一二三四五六七八九十]+点|时间)|每天最多问|周末.{0,4}简报|brief.{0,5}\d{1,2}:\d{2})/iu.test(text)) return;
       const group = groups.find(g => row ? g.title === row.title : rules(g.title));
       if (!group || (!row && !text) || (text !== null && !plainEntry(text.trim()))) return;
@@ -56,18 +83,17 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (memoryContent(content, edit) === null) return;
       let consumed = false;
       return { path, section: group.title, original, replacement, confirm: async () => {
-        if (consumed || access(false) !== grant || path !== service.path()) throw new Error('Access changed');
+        if (consumed || !authorized()) throw new Error('Access changed');
         consumed = true;
         const id = await service.submit(path, grant, edit, current);
         return id;
       } };
     }
     async function undo(id: string) {
-      if (access(false) !== grant || !service.receipts(grant).includes(id) || !await service.undo(id)) return false;
+      if (!authorized() || !service.receipts(grant).some(item => item.id === id) || !await service.undo(id)) return false;
       return true;
     }
-    return { path, exists: current !== null, groups, receipts, preview, undo,
-      time: (id: string) => receipts.includes(id) && access(false) === grant ? service.receiptTime?.(id) : undefined };
+    return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo, unconfirmed, authorized };
   }
   function previousLog() {
     if (!port || !canOpen()) return;
@@ -105,7 +131,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
     return path;
   }
-  return { page, logs, logPath, previousLog, path: () => port?.path(), folder: async () => {
+  return { scope, page, logs, logPath, previousLog, path: () => port?.path(), folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');
     const path = port.path(host.today());
     await port.folder(path.slice(0, path.lastIndexOf('/')));

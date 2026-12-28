@@ -1,3 +1,5 @@
+import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId } from './project-history';
+import { projectReferences } from '../engine/memory-patch';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
 import { parseTaskDisplay } from '../task-display';
 import { indexedTaskLabel } from '../task-tools';
@@ -99,9 +101,20 @@ function* sectionRows(parsed: ReturnType<typeof markdownBlocks>) {
   }
 }
 
-export function memoryProjects(body: string) {
+function parentVisibility(line: ReturnType<typeof markdownBlocks>['lines'][number]) {
+  if (!line.container && line.kind === 'heading' && /^ {0,3}#[ \t]+/u.test(line.text)) {
+    return !line.hidden && /^ {0,3}#[ \t]+Bot (memory|记忆)\s*$/iu.test(line.text);
+  }
+}
+
+export function memoryProjects(body: string, visibleOnly = false) {
   const names = new Set<string>();
-  for (const { heading } of sectionRows(markdownBlocks(body, true))) {
+  const parsed = markdownBlocks(body, true);
+  let visible = true;
+  for (const { heading, row } of sectionRows(parsed)) {
+    if (heading === undefined) continue;
+    if (visibleOnly) visible = parentVisibility(parsed.lines[row]!) ?? visible;
+    if (!visible) continue;
     const name = heading && /^(?:项目|Project)\s*·\s*(.+)$/u.exec(heading)?.[1]?.trim();
     if (name) names.add(name);
   }
@@ -115,11 +128,11 @@ export function projectedRows(body: string, projects: Set<string>, relevant?: Se
   const parsed = markdownBlocks(body, true);
   let include = !relevant;
   let blockedParent = false;
-  for (const { row, text, kind, heading } of sectionRows(parsed)) {
+  for (const { row, kind, heading } of sectionRows(parsed)) {
     if (heading !== undefined) {
-      const line = parsed.lines[row]!;
-      if (!line.container && kind === 'heading' && /^ {0,3}#[ \t]+/u.test(text)) {
-        blockedParent = !!line.hidden || !/^ {0,3}#[ \t]+Bot (memory|记忆)\s*$/iu.test(text);
+      const visibility = parentVisibility(parsed.lines[row]!);
+      if (visibility !== undefined) {
+        blockedParent = !visibility;
         include = !blockedParent && !relevant;
       } else {
         const name = /^(?:项目|Project)\s*·\s*(.+)$/u.exec(heading)?.[1]?.trim();
@@ -189,12 +202,16 @@ async function readAllowed(host: BotHost, rules: ContextExclusions, path?: strin
 }
 
 export async function filterLog(links: VaultLinks, path: string, body: string, allowed: (target: string) => Promise<boolean>, includeMemory = false,
-  project?: (name: string) => Promise<boolean>) {
+  project?: (name: string, text: string) => Promise<boolean>) {
   const parsed = markdownBlocks(body, true);
   const rows: number[] = [];
   for (const { text, row } of logFactLines(body, includeMemory, parsed)) {
-    const names = [...text.matchAll(/(?:项目|Project)\s*·\s*([^：:→]+)(?=[:：→]|$)/gu)].map(m => m[1]!.trim());
-    if (!names.length || project && (await Promise.all(names.map(project))).every(Boolean)) rows.push(row);
+    const parts = text.split(/(?:项目|Project)\s*·\s*/iu);
+    if (parts.length === 1) rows.push(row);
+    else if (parts.length === 2 && project) {
+      const name = /^([^:\uFF1A\u2192]+)[:\uFF1A]\s+[^:\uFF1A\u2192]+$/u.exec(parts[1]!)?.[1]?.trim();
+      if (name && await project(name, text)) rows.push(row);
+    }
   }
   return { ...await links.filter(path, body, allowed, rows, parsed), rows };
 }
@@ -235,19 +252,24 @@ async function specialSources(host: BotHost, index: BotIndex, today: string, rel
     readAllowed(host, rules, memoryPath), readAllowed(host, rules, logPath)
   ]);
   const active = new Set<string>();
-  const referenced = content && memoryProjects(content);
+  const owners = projectReferences(content ?? '');
+  const referenced = memoryProjects(owners.body);
+  const archived = archivedProjectNames(index);
   const count = new Map<string, number>();
   for (const { name } of index.projects) count.set(name, (count.get(name) ?? 0) + 1);
   for (const project of projects) {
-    if (!referenced || !referenced.has(project.name) || count.get(project.name) !== 1) continue;
+    const reference = owners.refs.get(project.name);
+    if (!referenced.has(project.name) || count.get(project.name) !== 1 || owners.ambiguous.has(project.name.normalize().toLowerCase())
+      || !reference && archived(project.name) || !historyBoundary(host, index, project.name, reference)) continue;
     if (project.notePath && host.currentFields) {
       const current = await briefFields(host, project.notePath);
       if (!current || exclusionReason(project.notePath, current.fields, index.exclusions)
-        || current.fields?.tangrow_status && current.fields.tangrow_status !== 'open') continue;
+        || !openProjectFields(current.fields)
+        || !sameProjectId(current.fields, index.notes.find(n => n.path === project.notePath)?.fields)) continue;
     }
     active.add(project.name);
   }
-  const memory = memoryPath && content ? await filter(memoryPath, content, projectedRows(content, active, relevant)) : '';
+  const memory = memoryPath && content ? await filter(memoryPath, owners.body, projectedRows(owners.body, active, relevant)) : '';
   const facts = log && logPath ? await filter(logPath, log, logFactLines(log).slice(-60).map(line => line.row)) : '';
   return {
     memory: memoryPreview(memory, relevant), memoryPath: content === null ? undefined : memoryPath,

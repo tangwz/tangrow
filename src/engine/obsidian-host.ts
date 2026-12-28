@@ -58,6 +58,8 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   declare factWritten?: EngineHost['factWritten'];
   declare writeFact?: EngineHost['writeFact'];
   declare allowFact?: EngineHost['allowFact'];
+  declare allowProjectRename?: EngineHost['allowProjectRename'];
+  declare projectRenameWritten?: EngineHost['projectRenameWritten'];
   allowMemory?: EngineHost['allowMemory'];
   declare saveTaskEdit?: EngineHost['saveTaskEdit'];
   declare taskReady?: EngineHost['taskReady'];

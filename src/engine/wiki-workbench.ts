@@ -93,7 +93,7 @@ export interface WikiRunOutcome {
 /** Coordinates the vault queue and one explicitly started compile across all Tangrow views. */
 export class WikiWorkbench {
   private revision = 0;
-  private count?: { key: string; value: Promise<number> };
+  private count?: { key: string; value: Promise<number>; known?: number };
   private countNotes?: WikiCountNotes;
   private controller?: AbortController;
   private dialog?: Modal;
@@ -123,12 +123,24 @@ export class WikiWorkbench {
 
   private paths(): string[] { return this.deps.app.vault.getMarkdownFiles().map((file) => file.path); }
 
+  private countKey(settings: Settings, exclusions: ContextExclusions, state: ReturnType<EngineRuntime['wikiState']>): string {
+    return JSON.stringify([this.revision, this.contextKey(settings, exclusions), state.materials]);
+  }
+
+  knownPendingCount(): number | undefined {
+    if (this.disposed || !this.count || this.count.known === undefined) return;
+    const settings = this.deps.settings();
+    if (!settings.aiEnabled) return;
+    const key = this.countKey(settings, this.deps.exclusions(), this.deps.engine.wikiState());
+    return this.count.key === key ? this.count.known : undefined;
+  }
+
   pendingCount(): Promise<number> {
     const settings = this.deps.settings();
     if (!settings.aiEnabled || this.disposed) return Promise.resolve(0);
     const exclusions = this.deps.exclusions();
     const state = this.deps.engine.wikiState();
-    const key = JSON.stringify([this.revision, this.contextKey(settings, exclusions), state.materials]);
+    const key = this.countKey(settings, exclusions, state);
     if (this.count?.key === key) return this.count.value;
     const notes = this.countNotes ??= new WikiCountNotes(this.deps.host);
     // One count at a time: a request made while one runs waits for it, and is skipped (keeping the last count) if
@@ -136,7 +148,10 @@ export class WikiWorkbench {
     const previous = this.count?.value.catch(() => 0) ?? Promise.resolve(0);
     const value = previous.then((before) => this.count?.key !== key ? before : scanWikiQueue(this.paths(), { ...settings }, {
       loader: notes, index: this.deps.index(), exclusions
-    }, state).then((queue) => queue.count)).catch((error: unknown) => {
+    }, state).then((queue) => {
+      if (this.count?.key === key) this.count.known = queue.count;
+      return queue.count;
+    })).catch((error: unknown) => {
       if (this.count?.key === key) this.count = undefined;
       throw error;
     });

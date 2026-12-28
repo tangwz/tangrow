@@ -2,11 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
+import type { Draft } from '../src/bot/drafts';
 import type { BotHost } from '../src/bot/host';
 import { Scheduler } from '../src/bot/scheduler';
-import { budget, releaseUnsent } from '../src/bot/budget';
+import { budget, dailyUsage, releaseUnsent, requestWithUsage } from '../src/bot/budget';
+import { trialSettings } from '../src/bot/view/trial';
+import { translator } from '../src/bot/view/labels';
+import type { ProviderUsage } from '../src/engine/providers/types';
+import { ViewElement } from './fixtures/bot-view';
 import { withStore } from '../src/bot/threads';
-import { briefPage, prepareBrief, suggestions } from '../src/bot/brief';
+import { briefPage, prepareBrief, suggestions, type BriefStart } from '../src/bot/brief';
+import { mainBrief, results, startBriefTask } from '../src/bot/view/brief';
+import { QuestionView } from '../src/bot/view/question';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
 
@@ -55,6 +62,246 @@ async function fixture(allow = false) {
   const tick = (s = scheduler) => s.tick('brief', permit => prepareBrief(host, permit));
   return { host, files, state, reads, sent, tasks, restart, scheduler, tick, confirm, bot, exclusions };
 }
+
+async function usageSettings(bot: NonNullable<ReturnType<typeof createBot>>) {
+  const root = new ViewElement();
+  trialSettings(root as unknown as HTMLElement, bot, translator(() => 'en'), {
+    consent() {}, memory() {}, reload() {}, failure() {}
+  });
+  for (let i = 0; i < 100 && !root.text.includes('background requests'); i++) await new Promise(resolve => setImmediate(resolve));
+  return root.text;
+}
+
+test('one automatic dispatch counts its provider callback once, even with a reply and a manual refresh', async () => {
+  const { bot, host, tick, sent } = await fixture();
+  const request = host.request!;
+  host.request = async (...args) => {
+    args[1].onUsage?.({ input: 500, output: 600 });
+    const result = await request(...args);
+    args[1].onUsage?.({ input: 42, output: 8, costUsd: 2 });
+    args[1].onUsage?.({ input: 500, output: 600 });
+    return result;
+  };
+  assert.ok(await tick());
+  await bot.briefs.refresh();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, reported: 1, tokens: 50 });
+  const text = await usageSettings(bot);
+  assert.match(text, /Background tokens reported today · 50/);
+  assert.doesNotMatch(text, /Full counts|USD|\$/);
+});
+
+test('partial background reports count each side once across callbacks and the final reply', async () => {
+  const input = { input: 12, output: 999, outputReported: false } as const;
+  const output = { input: 999, inputReported: false, output: 8 } as const;
+  const full = { input: 12, output: 8 };
+  const missing = { input: 0, output: 0, inputReported: false, outputReported: false } as const;
+  for (const [callbacks, reply, tokens, reported] of [
+    [[input], full, 20, 1],
+    [[output], full, 20, 1],
+    [[input, input, full], full, 20, 1],
+    [[output, input, full], missing, 20, 1],
+    [[input, { input: 888, output: 8 }], missing, 20, 1],
+    [[input], output, 20, 1],
+    [[missing, { input: -1, output: 8 }], input, 20, 1],
+    [[input, input], missing, 12, 0],
+    [[input], { input: 12, output: 0 }, 12, 1],
+    [[missing], missing, undefined, 0]
+  ] as const) {
+    const { bot, host, tick } = await fixture();
+    const send = host.request!;
+    host.request = async (...args) => {
+      const result = await send(...args);
+      for (const usage of callbacks) args[1].onUsage?.(usage);
+      return { json: result.json, usage: reply };
+    };
+    assert.ok(await tick());
+    assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens, reported });
+  }
+});
+
+test('supplemental usage neither repeats caller notifications nor replaces the normalized reply', async () => {
+  const { host, bot, restart } = await fixture();
+  const notifications: ProviderUsage[] = [];
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    req.onUsage?.({ input: 12, output: -1, costUsd: 1 });
+    req.onUsage?.({ input: 12, output: 8, costUsd: 2 });
+    return { json: 'ok', usage: { input: -1, output: 8, costUsd: 2 } };
+  };
+  const result = await restart().tick('other', permit => requestWithUsage(host)!(host.connections()[0]!, {
+    signal: permit.signal, schema: {}, messages: [], system: '', maxTokens: 20, onUsage: usage => notifications.push(usage)
+  }, permit.step!, true));
+  assert.deepEqual(notifications, [{ input: 12, output: 0, outputReported: false, costUsd: 1 }]);
+  assert.deepEqual(result, { json: 'ok', usage: { input: 0, inputReported: false, output: 8, costUsd: 2 } });
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens: 20, reported: 1 });
+});
+
+test('a failed reply retains partial counts and accepts the missing side once after dispatch', async () => {
+  const { bot, host, tick } = await fixture();
+  let completion!: (value: ProviderUsage) => void;
+  host.request = async (_, req, dispatch) => {
+    await dispatch();
+    completion = req.onUsage!;
+    completion({ input: 12, output: 0, outputReported: false });
+    throw Error('invalid reply');
+  };
+  await assert.rejects(tick(), /invalid reply/);
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens: 12, reported: 0 });
+  completion({ input: 12, output: 8 });
+  completion({ input: 99, output: 99 });
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens: 20, reported: 1 });
+});
+
+test('partial, missing and invalid token counts preserve the reply and never turn placeholders into usage', async () => {
+  for (const [usage, tokens, reported] of [
+    [{ input: 20, output: 999, outputReported: false }, 20, 0],
+    [{ input: -1, output: 11 }, 11, 0],
+    [{ input: 0, output: 0 }, 0, 1],
+    [{ input: 0, output: 0, inputReported: false }, 0, 0],
+    [{ input: Number.MAX_SAFE_INTEGER, output: 2 }, undefined, 0],
+    [{ input: Infinity, output: 0.5 }, undefined, 0],
+    [undefined, undefined, 0]
+  ] as const) {
+    const { bot, host, tick } = await fixture();
+    const request = host.request!;
+    host.request = async (...args) => ({ ...await request(...args), usage: usage as ProviderUsage });
+    assert.ok(await tick());
+    assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens, reported });
+    const text = await usageSettings(bot);
+    if (tokens !== undefined) assert.ok(text.includes('Background tokens reported today · ' + tokens));
+    else assert.match(text, /No token counts are available/);
+    if (tokens !== undefined && !reported) assert.match(text, /Full counts are available for 0 of 1 requests/);
+  }
+});
+
+test('provider usage belongs to the dispatch day even when the reply cannot be delivered after midnight', async () => {
+  const { bot, host, tick, state } = await fixture();
+  const request = host.request!;
+  const day = host.today();
+  host.request = async (...args) => {
+    const result = await request(...args);
+    state.date.setDate(26);
+    return result;
+  };
+  await assert.rejects(tick(), AccessChanged);
+  assert.deepEqual(await dailyUsage(host, day), { used: 1, tokens: 2, reported: 1 });
+  assert.deepEqual(await bot.briefs.usage(), { used: 0, tokens: undefined, reported: 0 });
+});
+
+test('usage storage failure cannot reject a reply or change the reservation, grant or automatic retry decision', async () => {
+  const { bot, host, tick, sent } = await fixture();
+  const auth = bot.grants;
+  const request = host.request!;
+  const factory = host.databases;
+  host.request = async (...args) => {
+    const result = await request(...args);
+    host.databases = () => undefined;
+    args[1].onUsage?.(result.usage);
+    host.databases = factory;
+    return result;
+  };
+  assert.ok(await tick());
+  assert.equal(await tick(), undefined);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(bot.grants, auth);
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens: undefined, reported: 0 });
+});
+
+test('a lost partial write does not turn the remaining token count into a complete report', async () => {
+  const { host, bot, tick } = await fixture();
+  const send = host.request!;
+  const databases = host.databases;
+  host.request = async (...args) => {
+    const result = await send(...args);
+    host.databases = () => undefined;
+    args[1].onUsage?.({ input: 12, output: 0, outputReported: false });
+    host.databases = databases;
+    return { json: result.json, usage: { input: 12, output: 8 } };
+  };
+  assert.ok(await tick());
+  assert.deepEqual(await bot.briefs.usage(), { used: 1, tokens: 8, reported: 0 });
+});
+
+test('incomplete or corrupt optional metrics do not change old totals, budget admission or grants', async () => {
+  for (const metrics of [{ tokens: 100 }, { reported: 1 }, { tokens: -10, reported: 1 }, { tokens: 10, reported: Infinity }]) {
+    const { host, tick, bot } = await fixture();
+    const auth = bot.grants;
+    const day = host.today();
+    await withStore(host, 'readwrite', store => {
+      store.put({ count: 2, tokens: 10, reported: 1, mirrored: 1 }, 'usage/' + day);
+      store.put({ used: 1, knowledge: 1, brief: false, ...metrics }, ['budget', day]);
+    });
+    assert.ok(await tick());
+    assert.deepEqual(await budget(host, day), { used: 3, knowledge: 1, brief: true, granted: false });
+    assert.deepEqual(await bot.briefs.usage(), { used: 3, tokens: 10, reported: 1 });
+    assert.deepEqual(bot.grants, auth);
+  }
+});
+
+test('late provider reports survive failed replies, but cannot cross removal, renewed consent or vault changes', async () => {
+  for (const mode of ['valid', 'removed', 'renewed', 'switched']) {
+    const { bot, host, tick, confirm } = await fixture();
+    let completion!: (value: ProviderUsage) => void;
+    host.request = async (_, req, dispatch) => {
+      await dispatch();
+      completion = req.onUsage!;
+      throw Error('invalid reply');
+    };
+    await assert.rejects(tick(), /invalid reply/);
+    if (mode === 'removed') await bot.remove();
+    if (mode === 'renewed') await confirm(true);
+    const vault = host.vaultId;
+    if (mode === 'switched') host.vaultId = () => 'elsewhere';
+    completion({ input: 3, output: 2 });
+    host.vaultId = vault;
+    const result = await bot.briefs.usage();
+    assert.equal(result.used, mode === 'removed' ? 0 : 1);
+    assert.equal(result.tokens, mode === 'valid' ? 5 : undefined);
+    assert.equal(result.reported, mode === 'valid' ? 1 : 0);
+  }
+});
+
+test('token reporting remains separate from mirrors and survives a matching refund in another window', async () => {
+  const { host, restart, bot } = await fixture();
+  const day = host.today();
+  await withStore(host, 'readwrite', store => {
+    store.put({ count: 2, tokens: 10, reported: 2 }, 'usage/' + day);
+  });
+  await restart().tick('other', permit => requestWithUsage(host)!(host.connections()[0]!, {
+    signal: permit.signal, schema: {}, messages: [{ role: 'user', content: 'test' }], system: '', maxTokens: 20
+  }, permit.step!, true));
+  const other = { ...host };
+  await budget(other, day, { job: 'brief', reservation: 'unsent', limit: () => 20, active: () => true });
+  await releaseUnsent(other, day, 'unsent', host.vaultId());
+  assert.deepEqual(await bot.briefs.usage(), { used: 3, tokens: 12, reported: 3 });
+  let earlier!: IDBRequest;
+  await withStore(host, 'readonly', store => { earlier = store.get('usage/' + day); });
+  assert.deepEqual(earlier.result, { count: 3, tokens: 10, reported: 2, mirrored: 1 });
+});
+
+test('concurrent reports keep earlier tokens and reservations separate from the mirrored quota', async () => {
+  const { bot, host, restart } = await fixture();
+  const day = host.today();
+  const earlier = { count: 2, tokens: 91, reported: 1, brief: true, reservation: 'earlier' };
+  await withStore(host, 'readwrite', store => { store.put(earlier, 'usage/' + day); });
+  const send = host.request!;
+  host.request = async (...args) => {
+    const reply = await send(...args);
+    args[1].onUsage?.({ input: reply.usage.input, output: 0, outputReported: false });
+    return reply;
+  };
+  await Promise.all(Array.from({ length: 8 }, () => restart().tick('other', permit =>
+    requestWithUsage(host)!(host.connections()[0]!, {
+      signal: permit.signal, schema: {}, messages: [{ role: 'user', content: 'test' }], system: '', maxTokens: 20
+    }, permit.step!, true))));
+  assert.deepEqual(await bot.briefs.usage(), { used: 10, reported: 9, tokens: 107 });
+  assert.deepEqual(await createBot(host)!.briefs.usage(), { used: 10, reported: 9, tokens: 107 });
+  let old!: IDBRequest;
+  await withStore(host, 'readonly', store => { old = store.get('usage/' + day); });
+  assert.deepEqual(old.result, earlier);
+  assert.deepEqual(await budget(host, day), { used: 10, knowledge: 0, brief: true, granted: false });
+});
 
 test('an earlier automatic brief stays charged across windows, refunds and restarts without rewriting the old ledger', async () => {
   const { host, tick, restart, sent } = await fixture();
@@ -597,6 +844,232 @@ test('already scheduled rows stay visible without a redundant review action', as
   const page = bot.briefs.page(true)!;
   assert.deepEqual(page.planToday, []);
   assert.equal(page.visible.find(t => t.raw.includes('Already planned'))?.planToday, false);
+});
+
+const english = translator(() => 'en');
+
+function resultView() {
+  const ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+  });
+  const root = Object.assign(new ViewElement(), { ownerDocument });
+  return { root, el: root as unknown as HTMLElement };
+}
+
+function preparedDraft(id: string, row: { path: string; line: number; text: string }): Draft {
+  const original = '- [ ] ' + row.text;
+  return {
+    id, goal: id, at: 0, changes: [], state: 'returned', preparation: { day: '2026-12-25', source: 'today' },
+    patch: { path: row.path, line: row.line, original, after: original, tag: 'bot', unchanged: true }
+  };
+}
+
+function draftLabels(root: ViewElement) {
+  const label = 'Draft ready · Please review';
+  const suffix = ' · ' + label;
+  const lines = root.querySelectorAll('p').map(row => row.text);
+  return {
+    inline: lines.filter(text => text === label).length,
+    separate: lines.filter(text => text.endsWith(suffix)).map(text => text.slice(0, -suffix.length))
+  };
+}
+
+test('prepared drafts stay visible after manual rescheduling, replacement or moving a task', async () => {
+  const { bot, tasks, sent, reads } = await fixture();
+  const approved = preparedDraft('Approved schedule', tasks[3]!);
+  const moved = preparedDraft('Moved', tasks[2]!);
+  Object.defineProperty(bot.delegate, 'list', { value: [
+    preparedDraft('Manual schedule', tasks[0]!), preparedDraft('Replaced', tasks[1]!), moved, approved
+  ] });
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, true);
+  await until(() => root.text.includes('Refresh brief'));
+  assert.deepEqual(draftLabels(root), { inline: 4, separate: [] });
+  tasks[0]!.text = tasks[0]!.text.replace('2027-01-08', '2026-12-25');
+  tasks[1]!.text = 'Unrelated task 📅 2026-12-24';
+  tasks[2]!.line = 20;
+  tasks[3]!.text = tasks[3]!.text.replace('2027-01-08', '2026-12-25');
+  approved.scheduled = '- [ ] ' + tasks[3]!.text;
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.match(root.text, /Unrelated task/);
+  assert.deepEqual(draftLabels(root), { inline: 1, separate: ['Manual schedule', 'Replaced', 'Moved'] });
+  moved.patch.line = tasks[2]!.line;
+  bot.delegate.dispatchEvent(new Event('change'));
+  assert.deepEqual(draftLabels(root), { inline: 2, separate: ['Manual schedule', 'Replaced'] });
+  assert.deepEqual(reads, []);
+  assert.equal(sent.length, 2);
+  view.destroy();
+});
+
+test('prepared drafts share one inline label per visible task and keep older and collapsed drafts listed', async () => {
+  const { bot, tasks, sent, reads } = await fixture();
+  Object.defineProperty(bot.delegate, 'list', { value: [
+    preparedDraft('Current', tasks[0]!), preparedDraft('Duplicate', tasks[0]!),
+    preparedDraft('Former', { ...tasks[0]!, text: 'Former task' }), preparedDraft('Folded', tasks[6]!)
+  ] });
+  const { root, el } = resultView();
+  const toggle = () => root.querySelectorAll('button').find(button => 'aria-expanded' in button.attributes)!;
+  Object.assign(root, { querySelector: toggle });
+  const view = results(el, bot, english, assert.fail, true);
+  await until(() => root.text.includes('Refresh brief'));
+  const collapsed = { inline: 1, separate: ['Duplicate', 'Former', 'Folded'] };
+  assert.deepEqual(draftLabels(root), collapsed);
+  toggle().click();
+  assert.deepEqual(draftLabels(root), { inline: 2, separate: ['Duplicate', 'Former'] });
+  toggle().click();
+  assert.deepEqual(draftLabels(root), collapsed);
+  assert.deepEqual(reads, []);
+  assert.equal(sent.length, 1);
+  view.destroy();
+});
+
+test('the main brief suggests one actionable task without a model step and Start only previews the exact row', async () => {
+  const { host, tasks, bot, sent, confirm } = await fixture();
+  const submitted: unknown[] = [];
+  const opened: unknown[] = [];
+  host.ui = {
+    tasks: { submitBatch: async (...args: unknown[]) => { submitted.push(args); return 'proposal'; } },
+    language: () => 'en', setIcon() {}, revealSource: async (...args: unknown[]) => { opened.push(args); }
+  } as unknown as BotHost['ui'];
+  tasks[0]!.text = tasks[1]!.text;
+  tasks[2]!.text = 'Draft the outline #work 📅 2026-12-24 ^chapter';
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  assert.equal(bot.briefs.first.list.length, 0);
+  const { root, el } = resultView();
+  let selected: BriefStart | undefined;
+  let views = 0;
+  const see = () => { views++; };
+  const refresh = mainBrief(el, bot, host.ui!, english, { see, start: row => { selected = row; }, pile: assert.fail });
+  refresh();
+  refresh();
+  assert.match(root.text, /Morning. You have 7 important items today./);
+  assert.match(root.text, /Start with Draft the outline/);
+  assert.match(root.text, /Due 2026-12-24 · Overdue/);
+  assert.doesNotMatch(root.text, /#work|\^chapter|\[ \]/);
+  const buttons = root.querySelectorAll('button');
+  assert.deepEqual(buttons.map(el => el.text), ['See brief', 'Start']);
+  buttons[0]!.click();
+  assert.equal(views, 1);
+  assert.equal(selected, undefined);
+  buttons[1]!.click();
+  const target = selected as BriefStart | undefined;
+  assert.ok(target);
+  const raw = '- [ ] ' + tasks[2]!.text;
+  assert.equal(target.raw, raw);
+  const render = startBriefTask(el, bot, english, target, see);
+  render();
+  assert.deepEqual(root.querySelectorAll('pre').map(row => row.text), [raw]);
+  assert.deepEqual(root.querySelectorAll('button').map(row => row.text), ['Draft the outline', 'Plan for today', 'See brief']);
+  root.querySelectorAll('button')[0]!.click();
+  assert.deepEqual(opened, [['Work/List.md', raw, 3]]);
+  assert.deepEqual(submitted, []);
+  const plan = Object.assign(root.querySelectorAll('button')[1]!, { isConnected: true });
+  plan.click();
+  plan.click();
+  assert.deepEqual(submitted, [[[{
+    path: 'Work/List.md', line: 2, status: ' ', original: raw, label: tasks[2]!.text,
+    edit: { kind: 'date', marker: '⏳', date: host.today() }
+  }], target.consent]]);
+  assert.equal(await bot.planSuggested({ ...target, preparedAt: 0 }), null);
+  assert.equal(await bot.planSuggested({ ...target, ...bot.briefs.page(true)!.planToday[0]! }), null);
+  tasks[2]!.done = true;
+  render();
+  assert.match(root.text, /no longer available/);
+  assert.equal(await bot.planSuggested(target), null);
+  tasks[2]!.done = false;
+  await confirm(true);
+  assert.equal(await bot.planSuggested(target), null);
+  assert.equal(submitted.length, 1);
+  assert.equal(sent.length, 1);
+});
+
+test('the optional first step lives in the matching Start detail while the pile remains reachable from the main thread', async () => {
+  const { bot, host, sent } = await fixture();
+  const request = host.request!;
+  host.request = async (...args) => {
+    const reply = await request(...args);
+    Object.assign(reply.json as object, { firstTask: 1, firstStep: 'Read the table' });
+    return reply;
+  };
+  host.ui = { language: () => 'en', setIcon() {}, tasks: { list: () => [], revision: () => 1 } } as unknown as BotHost['ui'];
+  await bot.briefs.refresh(true);
+  Object.defineProperty(bot.piles, 'screens', { value: [{ pile: { available: true } }] });
+  const { root, el } = resultView();
+  let selected: BriefStart | undefined;
+  let pile = false;
+  const view = new QuestionView(el, host.ui!, bot.questions, english, () => {}, () => {}, undefined, undefined,
+    undefined, undefined, bot.followUps, bot.relays, undefined, bot.briefs, bot, {
+      see: assert.fail, start: item => { selected = item; }, pile: () => { pile = true; }
+    });
+  await bot.questions.load('main');
+  view.refreshRelay();
+  assert.equal(root.querySelectorAll('button').filter(el => el.text === 'Start').length, 1);
+  assert.doesNotMatch(root.text, /First step for/);
+  root.querySelectorAll('button').find(btn => btn.text === 'Go through yesterday’s notes')!.click();
+  assert.equal(pile, true);
+  root.querySelectorAll('button').find(btn => btn.text === 'Start')!.click();
+  view.destroy();
+  assert.ok(selected);
+  startBriefTask(el, bot, english, selected, assert.fail)();
+  assert.match(root.text, /Read the table/);
+  assert.match(root.text, /Replace next step/);
+  assert.equal(sent.length, 1);
+});
+
+test('a brief with only later tasks offers the full brief without a Start shortcut', async () => {
+  const { bot, tasks } = await fixture();
+  tasks.splice(1);
+  tasks[0]!.text = 'Upcoming 📅 2026-12-28';
+  await bot.briefs.refresh(true);
+  const { root, el } = resultView();
+  const ui = { language: () => 'en', setIcon() {} } as unknown as NonNullable<BotHost['ui']>;
+  mainBrief(el, bot, ui, english, { see: assert.fail, start: () => assert.fail(), pile: assert.fail })();
+  assert.deepEqual(root.querySelectorAll('button').map(row => row.text), ['See brief']);
+});
+
+test('an empty manual brief explains the scope and shows current permitted local signals without sending', async () => {
+  const { host, bot, state, tasks, sent, reads } = await fixture();
+  tasks.splice(1);
+  tasks[0]!.text = 'Someday';
+  const index = host.index;
+  const original = index().projects[0]!;
+  const empty = { ...original, path: 'Empty', name: 'Waiting project', tasks: [] };
+  const hidden = { ...empty, name: 'Secret', path: 'Private/Hidden' };
+  const excludedTask = { ...empty, name: 'Invisible', path: 'Blocked', tasks: [{ ...tasks[0]!, path: 'Private/No.md' }] };
+  let idle = 14;
+  host.index = () => ({
+    ...index(), projects: [original, empty, hidden, excludedTask, { ...empty, name: 'Closed', path: 'Done', status: 'done' }],
+    notes: index().notes.map(note => ({ ...note, modified: state.date.getTime() - idle * 86400000 }))
+  });
+  host.briefCounts = allowed => {
+    assert.equal(allowed.has('Private/No.md'), false);
+    return { captures: 2, cards: 0, proposals: 3, materials: 4 };
+  };
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, true);
+  await until(() => root.text.includes('Nothing was sent.'));
+  assert.doesNotMatch(root.text, /No results yet|Could not prepare|Secret|Invisible|Closed|Cards to connect/);
+  assert.match(root.text, /Waiting project · No next task/);
+  assert.match(root.text, /Project · No changes for 14 days/);
+  assert.match(root.text, /Captures to process · 2/);
+  assert.match(root.text, /Proposals to review · 3/);
+  assert.match(root.text, /Materials to compile · 4/);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(sent, []);
+  assert.equal(bot.briefs.unread, false);
+  idle = 13;
+  Object.defineProperty(bot.followUps, 'projects', { value: [{ name: empty.name, path: empty.path, blocked: 'missing' }] });
+  view.render();
+  assert.doesNotMatch(root.text, /No next task|No changes for 14 days/);
+  assert.equal(root.text.split(empty.name).length, 2);
+  tasks[0]!.text = 'Updated 📅 2026-12-25';
+  host.request = async () => { throw Error('offline'); };
+  root.querySelectorAll('button').find(b => b.text === 'Prepare today’s brief')!.click();
+  await until(() => root.text.includes('Could not prepare'));
+  assert.doesNotMatch(root.text, /Nothing was sent/);
+  view.destroy();
+  state.ready = false;
+  assert.equal(await bot.briefs.refresh(true), undefined);
 });
 
 test('a failed proposal cleanup blocks re-establishment until removal is retried', async () => {

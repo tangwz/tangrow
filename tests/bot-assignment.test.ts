@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
+import { projectMarker } from '../src/bot/project-history';
 import type { BotHost } from '../src/bot/host';
 import { applyAssignment } from '../src/engine/assignment';
 import type { EngineHost } from '../src/engine/types';
@@ -1014,6 +1015,7 @@ test('only an authorized task project contributes its memory section, without ad
   let prompt = '';
   host.request = async (c, r, d) => { prompt = r.messages[0]!.content; return request(c, r, d); };
   await bot.confirm(await bot.review(), { ...grants, memory: true });
+  assert.ok(projectMarker(host, 'Example')?.release());
   await (await delegate.preview('outline', row)).decide('lookup', ['Extra']);
   assert.doesNotMatch(prompt, /ProjectFact/);
   await (await delegate.preview('outline', row)).decide('lookup', ['Work']);

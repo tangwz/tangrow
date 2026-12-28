@@ -467,6 +467,7 @@ test('main history choice is explicit, single-use, and limits real tool messages
   await nextFrame();
   const limited = root.all().find(el => el.textContent === 'Only check authorized Bot memory and logs')!;
   assert.ok(limited);
+  assert.equal(limited.parent?.scrolled?.block, 'start');
   assert.equal(root.all().find(el => el.textContent === 'Just this once')?.disabled, true);
   assert.equal(root.all().find(el => el.textContent === 'Always allow')?.disabled, true);
   assert.deepEqual([requests, reads], [[], []]);
@@ -484,9 +485,52 @@ test('main history choice is explicit, single-use, and limits real tool messages
   assert.match(requests[2]![4]!, /Handoff recorded[\s\S]*Saved preference/);
   assert.doesNotMatch(JSON.stringify(requests), /ORDINARY|SECRET|HIDDEN|Hidden preference|elsewhere|Projects\/|Work\//);
   assert.deepEqual(new Set(reads), new Set([log, memory]));
+  assert.ok(root.all().some(el => el.scrolled?.block === 'start' && el.text.includes('Answer')));
   assert.deepEqual(thread.turns[0]?.outcome?.read.map(p => [p.path,p.date]), [[memory,undefined],[log,'2026-12-12']]);
   assert.deepEqual(bot.grants?.folders, []);
   assert.equal((await q.prepare(prior)).kind, 'folders');
+  view.destroy();
+});
+
+test('a question about a past decision offers one-turn history before folders and never defaults to it', async () => {
+  const { bot, sent } = await setup();
+  const q = bot.questions;
+  const goal = '\u6628\u5929\u6211\u4eec\u51b3\u5b9a\u4e86\u4ec0\u4e48\uff1f';
+  const plan = await q.prepare({ ...prompt, goal: 'What did we decide yesterday?' });
+  assert.equal(plan.kind, 'folders');
+  assert.ok(plan.history);
+  await assert.rejects(q.send(plan));
+  for (const question of [{ ...prompt, goal: 'What should we decide tomorrow?' }, { ...prompt, goal, thread: 'chat/A' },
+    { ...prompt, goal, selected: [path] }]) assert.equal((await q.prepare(question)).history, undefined);
+  const { root, view, input } = await mount(q);
+  input.value = goal;
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  await nextFrame();
+  const labels = root.all().map(e => e.textContent);
+  const option = labels.indexOf('Only check authorized Bot memory and logs');
+  assert.ok(option >= 0 && option < labels.indexOf('Where should I look?'));
+  assert.equal(sent.length, 0);
+  assert.deepEqual(bot.grants?.folders, []);
+  view.destroy();
+});
+
+test('a later task revision does not scroll a reader past the answer or permission prompt', async () => {
+  const { bot } = await setup();
+  let revision = 0;
+  const root = new ViewElement();
+  const host = { setIcon() {}, language: () => 'en', tasks: { list: () => [], revision: () => revision } } as unknown as ViewHost;
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, key => key, () => {}, () => {});
+  await bot.questions.load('main');
+  await nextFrame();
+  const feed = Object.assign(root.querySelectorAll('.tangrow-bot-feed')[0]!, { scrollTop: 300, scrollHeight: 1500, clientHeight: 450 });
+  revision++;
+  view.refreshTasks();
+  assert.equal(feed.scrollTop, 300);
+  feed.scrollTop = 1050;
+  revision++;
+  view.refreshTasks();
+  assert.equal(feed.scrollTop, 1500);
   view.destroy();
 });
 

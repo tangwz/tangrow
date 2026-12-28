@@ -18,7 +18,7 @@ import {
 import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
-import { CHAT_USAGE_ID, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
+import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
 import { reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
@@ -569,7 +569,10 @@ export class EngineRuntime {
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
     const onUsage = (usage: ProviderUsage): void => {
-      if (report) return;
+      if (report) {
+        if (background && !rejected) report.usage = completeUsage(report.usage, readProposalUsage(usage));
+        return;
+      }
       report = { at: this.deps.now(), usage: readProposalUsage(usage) };
       if (rejected) void saveRejectedUsage(report.at, report.usage);
     };
@@ -595,7 +598,9 @@ export class EngineRuntime {
       if (background) this.background = false;
       else { this.running--; this.changed(); }
     }
-    const { at, usage } = report ?? { at: this.deps.now(), usage: readProposalUsage(result.usage) };
+    const at = report?.at ?? this.deps.now();
+    const usage = !report ? readProposalUsage(result.usage)
+      : background ? completeUsage(report.usage, readProposalUsage(result.usage)) : report.usage;
     return { json: result.json, at, usage };
   }
 

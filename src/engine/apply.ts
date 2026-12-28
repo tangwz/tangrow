@@ -2,7 +2,7 @@
 // Every write is registered in the change set record before it touches a file, so an interrupted run
 // resumes from fixed content without calling the model again.
 
-import { checkedMemory, memoryContent } from './memory-patch';
+import { checkedMemory, factInSection, memoryContent, projectMove } from './memory-patch';
 import { patchedContent } from './task-patch';
 import { appendLine, appendToSection, changeMarker, connectionLine, markedFragment } from './markdown-edit';
 import { formatManagedBlock, managedContentRevision, readManagedBlock, validManagedContent } from './managed-block';
@@ -144,18 +144,20 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
+      const move = projectMove(change);
       const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
-        && (!change.fact || !!host.allowFact?.(change));
+        && (!change.fact || !!host.allowFact?.(change)) && (!move || !!host.allowProjectRename?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
       if (next === null) throw new WriteConflict();
       return { predicted: revisionOf(host, next), run: async () => {
         if (!allowed()) throw new WriteConflict();
-        if (change.fact) {
+        if (change.fact || move) {
           const version = await host.writeFact?.(change.target, current, next, allowed,
             () => !!host.allowMemory?.(change.target, next, change.grant, false)).catch(() => undefined);
           if (!version) throw new WriteConflict();
-          host.factWritten?.(change.fact.id, version);
+          if (change.fact) host.factWritten?.(change.fact.id, version);
+          else host.projectRenameWritten?.(change, version);
         } else if (current === null) await host.create(change.target, next, allowed);
         else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
       } };
@@ -348,7 +350,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
         await confirmTask(host, change.target, current, true);
       }
       if (item.predicted !== undefined && revision === item.predicted) {
-        ownerBot: if (change.kind === 'update-bot-memory' && change.fact
+        ownerBot: if (change.kind === 'update-bot-memory' && (change.fact || projectMove(change))
           && (await host.readForWrite?.(change.target))?.fromEditor) {
           await pause('conflict');
           continue;
@@ -461,6 +463,7 @@ export function taskWindowOpen(record: ChangeSetRecord, now: number) {
 }
 
 export function canUndo(record: ChangeSetRecord, now: number): boolean {
+  ownerBot: if (record.changes.some(change => change.kind === 'update-bot-memory' && projectMove(change))) return false;
   if (record.state === 'undoing') return true;
   if (record.state !== 'applied') return false;
   const applied = Date.parse(record.appliedAt);
@@ -570,12 +573,16 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
           }
           if (item.undoMemory?.from !== from) { await skip(); continue; }
         }
-        const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from) : undefined;
+        const changed = change.fact && item.after && item.after !== from && item.after === item.predicted
+          && record.chain[change.target] === item.after && !record.broken.includes(change.target)
+          ? { content: current, edit: change } : undefined;
+        const proof = change.fact ? await host.factUndo?.(change.target, change.fact.id, from, changed) : undefined;
         const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
           && (!change.fact || !!proof?.valid());
         // Even a byte-identical handwritten copy can have a different file version.
-        const next = allowed() && ((!change.fact && change.original === null) || item.after === from)
-          ? memoryContent(current, change, true) : null;
+        const edit = (!change.fact && change.original === null) || item.after === from ? change
+          : changed && proof?.section ? factInSection(change, proof.section, current) : undefined;
+        const next = edit && allowed() ? memoryContent(current, edit, true) : null;
         if (next === null) { await skip(); continue; }
         item.undoMemory = { from, to: revisionOf(host, next)! };
         run = async () => {

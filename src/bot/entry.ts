@@ -8,6 +8,7 @@ import { Relays } from './relay';
 import { Briefs } from './briefs';
 import { facts } from './facts';
 import { memory } from './memory';
+import { projectRenames } from './project-rename';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost } from './host';
@@ -16,6 +17,7 @@ import { calibration, saveFocus } from './focus';
 import { rules } from '../engine/memory-patch';
 import { clear, load, save, type Authorization, type Grants } from './store';
 import { planToday, type BriefTaskRow } from './task-approval';
+import { currentSuggestion, type BriefStart } from './brief';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
@@ -77,7 +79,8 @@ function controller(host: BotHost) {
   const proactive = new Proactive(host, briefs, delegate, piles);
   const splits = new Splits(host, delegate, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
   const followUps = new FollowUps(host, briefs, splits, () => notes.logs.capture());
-  const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved));
+  const renames = projectRenames(host);
+  const notes = memory(host, access, () => !!saved?.log && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved), renames);
   const learned = facts(host, () => saved?.autoMemory && access(false) && access(true) ? saved.briefConsent : undefined,
     () => access(false), () => notes.logs.capture());
   let initialFocus: ReturnType<typeof calibration> | undefined;
@@ -121,7 +124,16 @@ function controller(host: BotHost) {
     questions, briefs, proactive, piles, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, briefs.first, () => authorized() && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved)),
     start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
-    memory: notes, facts: learned, focus,
+    memory: notes, facts: learned, focus, renames,
+    projectDeleted(root: string, path: string, folder: boolean) {
+      if (saved && !removal && !stopped && vault === host.vaultId()) renames.deleted(root, path, folder);
+    },
+    async projectRenamed(root: string, oldPath: string, path: string, folder: boolean, sameItem: () => boolean) {
+      if (!saved || removal || stopped || vault !== host.vaultId()) return;
+      const expected = saved;
+      await renames.rename(() => saved === expected && saved?.autoMemory && access(true) ? access(false) : undefined,
+        root, oldPath, path, folder, sameItem);
+    },
     async openLog(previous?: { date: string; path: string }) {
       if (previous && notes.previousLog()?.path !== previous.path) return false;
       const path = await notes.logPath(previous?.date);
@@ -152,6 +164,12 @@ function controller(host: BotHost) {
       if (!page || !authorized() || briefs.busy || day !== page.day || !rows.length
         || JSON.stringify(rows) !== JSON.stringify(page.planToday)) return null;
       return planToday(host, day, rows, page.consent);
+    },
+    async planSuggested(selected: BriefStart) {
+      if (!authorized() || briefs.busy) return null;
+      const task = currentSuggestion(briefs.page(false), selected);
+      if (!task || task.planned === selected.day) return null;
+      return planToday(host, selected.day, [task], selected.consent);
     },
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
@@ -190,6 +208,7 @@ function controller(host: BotHost) {
       const previousAccess = saved;
       initialFocus = undefined;
       saved = save(host, connection, grants, true, undefined, automatic, follow, options.pile === true, options);
+      notes.logs.accessChanged();
       if (options.calibrate && !previousAccess && saved.memoryGrant) initialFocus = calibration(host, saved);
       splits.ensure(); briefs.invalidate(); piles.invalidate(); proactive.invalidate();
       questions.reset('reload');
@@ -200,6 +219,7 @@ function controller(host: BotHost) {
       if (stopped || vault !== host.vaultId() || (!active() && removal !== 'retry')) return;
       cancel();
       saved = null;
+      notes.logs.accessChanged();
       removal = 'pending';
       splits.cancel(true);
       delegate.cancel(true);
@@ -213,7 +233,12 @@ function controller(host: BotHost) {
         throw error;
       }
     },
-    stop() { splits.cancel(true); delegate.cancel(); proactive.stop(); piles.stop(); briefs.stop(); questions.stop(); stopped = true; cancel(); }
+    stop() {
+      splits.cancel(true); delegate.cancel(); proactive.stop(); piles.stop(); briefs.stop(); questions.stop();
+      stopped = true;
+      notes.logs.accessChanged();
+      cancel();
+    }
   };
 }
 

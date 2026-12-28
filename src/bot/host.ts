@@ -15,6 +15,8 @@ export interface Connection {
 
 export interface BotIndex {
   ready: boolean;
+  projectFolder?: string;
+  projectObject?(path: string): object | null;
   laterTag: string;
   tasks: readonly TaskSummary[];
   original(task: TaskSummary): string | undefined;
@@ -26,7 +28,7 @@ export interface BotIndex {
     tasks: readonly (TaskSummary & { sourceKind?: 'folder' | 'linked' | 'overview' })[];
     notes: readonly { path: string }[];
   }[];
-  notes: readonly { path: string; modified: number; referenceLinks?: readonly { id: string; link: string }[]; fields?: Record<string, unknown> | null }[];
+  notes: readonly { path: string; modified: number; created?: number; referenceLinks?: readonly { id: string; link: string }[]; fields?: Record<string, unknown> | null }[];
   exclusions: ContextExclusions;
 }
 
@@ -39,21 +41,15 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 export interface TaskCards {
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
-  manualRows?(): Array<Omit<TaskEditRequest, 'edit'>>;
-  manualBatch?(requests: readonly TaskEditRequest[]): Promise<void>;
+  manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
+  manualBatch(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
   revision(): number;
-  list(): Array<{
-    id: string;
-    deadline?: number;
-    appliedAt?: number;
-    state: 'pending' | 'applied' | 'undoing' | 'undone' | 'expired';
-    edits: Array<{ change: import('../engine/types').EditTaskChange; restored?: boolean; paused: boolean; skipped: boolean }>;
-    undoable: boolean;
-    reviewing?: boolean;
-    project?: { target: string; changeId: string; paused: boolean; skipped: boolean };
-  }>;
+  list(): import('../engine/task-review').TaskCard[];
+  check(id: string, before: ReadonlySet<string>, selected: ReadonlySet<string>): boolean;
+  conflict(id: string, changeId: string): Promise<import('../engine/task-review').PlanConflict | undefined>;
+  retry(id: string): Promise<void>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
   apply(id: string, selected: Set<string>): Promise<unknown>;
@@ -133,6 +129,7 @@ export interface BotHost {
   vaultId(): string;
   databases(): IDBFactory | undefined;
   today(): string;
+  briefCounts?(allowed: ReadonlyMap<string, number>): { captures: number; proposals: number; cards: number; materials?: number };
   yesterdayJournal?(day: string): string;
   currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
   index(): BotIndex;
