@@ -26,6 +26,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       for (const { path, quote, line } of block.evidence)
         button(parent, path, () => host.revealSource(path, quote, line));
     }
+    if (result.state === 'step-limit') {
+      note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
+        steps: result.requests, count: new Set(result.read.map(part => part.path)).size
+      }));
+      if (!result.missing) note(parent, t(result.blocks.length
+        ? 'The draft is incomplete. No remaining steps were specified.'
+        : 'No draft was returned. Review the scope before another round.'));
+    }
     if (result.missing) note(parent, result.missing);
     disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
     const sources = new Map(result.read.map(part => [part.path, part.how]));
@@ -314,7 +322,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
     }
     const field = input('');
-    button(parent, t('Continue with fresh access'), () => proceed(typedReply(field.value)));
+    const next = item.outcome?.state === 'step-limit' ? 'Review access for another round' : 'Continue with fresh access';
+    button(parent, t(next), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });
