@@ -63,8 +63,11 @@ export interface ChatRecord {
 }
 
 export interface ChatStore {
-  /** Every record of this vault; records that cannot be read are counted, not returned (and left in place). */
-  load(): Promise<{ records: ChatRecord[]; skipped: number; savedParents?: string[] }>;
+  /**
+   * Every record of this vault; records that cannot be read are counted, not returned (and left in place).
+   * `unreadable` names them, so they can be deleted once the user agrees to that.
+   */
+  load(): Promise<{ records: ChatRecord[]; skipped: number; unreadable?: string[]; savedParents?: string[] }>;
   put(record: ChatRecord, rememberParent?: boolean): Promise<void>;
   protectParent?(id: string): Promise<boolean>;
   forgetParent?(id: string): Promise<void>;
@@ -232,6 +235,7 @@ export function indexedDbChatStore(factory: IDBFactory, vault: string, options: 
       const values = await run('readonly', (store) => request(store.getAll()));
       const records: ChatRecord[] = [];
       const savedParents: string[] = [];
+      const unreadable: string[] = [];
       let skipped = 0;
       for (const value of values) {
         if (Array.isArray(value?.id) && value.id.length === 2 && value.id[0] === 'saved-parent' && typeof value.id[1] === 'string') {
@@ -239,9 +243,13 @@ export function indexedDbChatStore(factory: IDBFactory, vault: string, options: 
           continue;
         }
         const record = readChatRecord(value);
-        if (record) records.push(record); else skipped++;
+        if (record) records.push(record);
+        else {
+          skipped++;
+          if (typeof value?.id === 'string') unreadable.push(value.id);
+        }
       }
-      return { records, skipped, ...(savedParents.length ? { savedParents } : {}) };
+      return { records, skipped, ...(unreadable.length ? { unreadable } : {}), ...(savedParents.length ? { savedParents } : {}) };
     },
     put: (record, rememberParent) => run('readwrite', store => {
       store.put(record);

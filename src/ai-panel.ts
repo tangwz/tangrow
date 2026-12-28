@@ -118,7 +118,7 @@ export class AiPanel {
   private list: { open: boolean; query: string; note: string | null } = { open: false, query: '', note: null };
   private renaming = false;
   private renameInput?: HTMLInputElement;
-  private confirmingClear?: { titles: Map<string, string>; changed: boolean; busy: boolean };
+  private confirmingClear?: { titles: Map<string, string>; unreadable: ReadonlySet<string>; changed: boolean; busy: boolean };
   private unsubscribe?: () => void;
   /** Evidence lists the user opened, per conversation, so they stay open when the feed is drawn again. */
   private readonly openEvidence = new Map<string, Set<string>>();
@@ -302,7 +302,7 @@ export class AiPanel {
     const menu = new Menu();
     menu.addItem((item) => item.setTitle(this.t('Run records')).setIcon('history').onClick(() => { void this.host.openEngineReview(); }));
     if (session.stored) menu.addItem((item) => item.setTitle(this.t('Delete this conversation')).setIcon('trash-2').onClick(() => { void this.deleteSession(session); }));
-    if (this.sessions.list().length && !this.confirmingClear?.busy) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
+    if ((this.sessions.list().length || this.sessions.unreadable.size) && !this.confirmingClear?.busy) menu.addItem((item) => item.setTitle(this.t('Clear all conversations')).setIcon('trash').onClick(() => this.confirmClear()));
     menu.showAtMouseEvent(event);
   }
 
@@ -490,7 +490,8 @@ export class AiPanel {
 
   private confirmClear(changed = false): void {
     const titles = new Map(orderSessions(this.sessions.list(), null).map(session => [session.id, this.sessionTitle(session)]));
-    this.confirmingClear = titles.size ? { titles, changed, busy: false } : undefined;
+    const { unreadable } = this.sessions;
+    this.confirmingClear = titles.size || unreadable.size ? { titles, unreadable, changed, busy: false } : undefined;
     this.renderFeed();
     if (this.feed) this.feed.scrollTop = 0;
   }
@@ -498,10 +499,12 @@ export class AiPanel {
   /** "Clear all conversations" asks once more, saying how many go and that notes and proposals stay. */
   private renderClearConfirmation(feed: HTMLElement): void {
     const confirmation = this.confirmingClear!;
-    const count = confirmation.titles.size;
+    const hidden = confirmation.unreadable.size;
+    const count = confirmation.titles.size + hidden;
     const box = feed.createDiv({ cls: 'tangrow-ai-confirm', attr: { role: 'alertdialog', 'aria-label': this.t('Clear all conversations') } });
     if (confirmation.changed) box.createEl('p', { text: this.t('The conversation list changed. Review the updated list before deleting.') });
     box.createEl('p', { text: this.t('Delete all {count} conversations on this device? This cannot be undone. Notes, proposals and change records are not affected.', { count }) });
+    if (hidden) box.createEl('p', { text: this.t('This includes saved conversations that this version cannot read and does not list: {count}.', { count: hidden }) });
     const list = box.createEl('ul', { cls: 'tangrow-ai-clear-list' });
     for (const title of confirmation.titles.values()) list.createEl('li', { text: title });
     const actions = box.createDiv({ cls: 'tangrow-ai-proposal-actions' });
@@ -509,7 +512,7 @@ export class AiPanel {
       if (this.confirmingClear !== confirmation || confirmation.busy) return;
       confirmation.busy = true;
       this.renderFeed();
-      const removed = new Set(confirmation.titles.keys());
+      const removed = new Set([...confirmation.titles.keys(), ...confirmation.unreadable]);
       // Conversations not yet stored stay, with their unsent text.
       try {
         if (await this.sessions.clear(removed) === 'changed') {

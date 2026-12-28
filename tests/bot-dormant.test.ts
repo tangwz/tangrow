@@ -1383,3 +1383,103 @@ test('authorization loss during coordinated deletion restores the parent and ret
     assert.deepEqual(plugin.chatSessions.list(), []);
   });
 });
+
+for (const kind of ['chat', 'organizing'] as const) test('a lookup waits for other foreground ' + kind + ' work between its requests, and stopping ends the wait', async () => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  await boot(builds.ownerBuildOptions!, async (plugin, app) => {
+    const { bot } = plugin;
+    app.vault.seedFile('Work/Target.md', 'text');
+    Object.assign(app.workspace, { layoutReady: true });
+    Object.assign(app.metadataCache, { inProgressTaskCount: 0 });
+    plugin.settings.aiEnabled = true;
+    const engine = (plugin as unknown as { engine: { running: number } }).engine;
+    const occupy = (busy: boolean) => {
+      if (kind === 'chat') Object.assign(plugin, { chatInFlight: busy });
+      else engine.running = busy ? 1 : 0;
+    };
+    let calls = 0;
+    let waited = 0;
+    Object.assign(plugin, {
+      connectionList: () => [{ id: 'codex', state: 'ready', isDefault: true }],
+      aiProviderConfig: () => ({ agent: 'codex', model: 'fixture' }),
+      providerFactory: () => ({ id: 'codex', generate: async () => {
+        const looking = calls++ % 2 === 0;
+        const json = looking ? { action: 'look', calls: [{ tool: 'search', query: 'text' }] }
+          : { action: 'finish', complete: true, blocks: [{ text: 'answer' }] };
+        // Work that starts before the next request of this lookup.
+        if (looking) setTimeout(() => { occupy(true); waited = calls; blocked(); }, 0);
+        return { json, usage: { input: 1, output: 1 } };
+      } })
+    });
+    let blocked = () => {};
+    const host = (bot.questions as unknown as { host: BotHost }).host;
+    const read = host.read;
+    host.read = async path => { await new Promise(resolve => setTimeout(resolve, 5)); return read(path); };
+    assert.equal(await bot.confirm(await bot.review(), { connection: 'codex', folders: ['Work'], memory: false, log: false }), true);
+    const q = bot.questions;
+    const ask = async () => q.send(await q.prepare({ thread: 'main', goal: 'query', selected: ['Work/Target.md'] }));
+
+    let busy = new Promise<void>(resolve => { blocked = resolve; });
+    const first = ask();
+    await busy;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(calls, waited, 'nothing goes out while other work runs');
+    occupy(false);
+    const { outcome } = await first;
+    assert.deepEqual([outcome?.state, outcome?.requests, outcome?.error], ['done', 2, undefined]);
+
+    busy = new Promise<void>(resolve => { blocked = resolve; });
+    const second = ask();
+    await busy;
+    await new Promise(resolve => setTimeout(resolve, 60));
+    q.stop();
+    assert.equal((await second).outcome?.state, 'stopped');
+    assert.equal(calls, 3);
+    occupy(false);
+  }, device);
+});
+
+for (const release of [false, true]) test('clearing every conversation deletes a record that cannot be read once that is confirmed, release build ' + release, async () => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const options = release ? builds.buildOptions! : builds.ownerBuildOptions!;
+  const seed = async (plugin: Owner) => {
+    const { chatSessions } = plugin;
+    await chatSessions.load();
+    const session = chatSessions.create();
+    session.stored = true;
+    chatSessions.rename(session, 'Readable');
+    await chatSessions.flush();
+  };
+  await boot(options, seed, device);
+  const name = (await device.db.databases()).find(db => db.name?.startsWith('tangrow:chat:'))!.name!;
+  const open = async (mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = device.db.open(name);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const request = run(db.transaction('sessions', mode).objectStore('sessions'));
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+    return result;
+  };
+  await open('readwrite', store => store.put({ id: 'damaged', v: 99 }));
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    await boot(options, async ({ chatSessions }) => {
+      await chatSessions.load();
+      const listed = chatSessions.list().map(session => session.id);
+      assert.equal(listed.length, 1);
+      assert.equal(await chatSessions.clear(new Set(listed)), 'changed', 'the user has not agreed to delete it yet');
+      assert.deepEqual([...chatSessions.unreadable], ['damaged']);
+      assert.equal(chatSessions.list().length, 1);
+      assert.equal(await chatSessions.clear(new Set([...listed, 'damaged'])), 'deleted');
+      assert.equal(chatSessions.problem, null);
+    }, device);
+  } finally { console.warn = warn; }
+  assert.deepEqual(await open('readonly', store => store.getAllKeys()), []);
+});

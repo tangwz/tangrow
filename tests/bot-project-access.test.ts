@@ -243,3 +243,20 @@ test('a recorded event requires its memory dependency through the final synchron
   f.host.note = path => path === memory ? { ...lookup(path)!, revision: '2' } : lookup(path);
   assert.throws(() => access.verifyNow(), AccessChanged);
 });
+
+test('a search checks each project once, however many log lines name it, and the next verification checks it again', async () => {
+  const f = boundFixture();
+  const lines = Array.from({ length: 40 }, (_, i) => f.bind('- 12:00:' + String(i).padStart(2, '0') + '.000 Project · Atlas: kept ' + i));
+  f.files.set(log, "## Today's events\n" + lines.join('\n'));
+  let indexed = 0;
+  const { index } = f.host;
+  f.host.index = () => { indexed++; return index(); };
+  const access = f.access();
+  indexed = 0;
+  const source = await access.require(log);
+  assert.equal(source.body.match(/kept/gu)?.length, 40);
+  assert.ok(indexed <= 2, 'index reads: ' + indexed);
+  await access.verify();
+  f.fields.tangrow_ai = false;
+  await assert.rejects(access.verify(), AccessChanged);
+});

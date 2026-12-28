@@ -37,6 +37,12 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
 
 function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row, rows: Row[], later: string) {
   const selected = new Map([[position(first), first]]);
+  const lines = new Map<string, Set<number>>();
+  for (const { path, line, original } of tasks.taskLines?.() ?? []) {
+    const key = JSON.stringify([path, original]);
+    lines.set(key, (lines.get(key) ?? new Set()).add(line));
+  }
+  const repeated = (row: Row, text: string) => [...lines.get(JSON.stringify([row.path, text])) ?? []].some(line => line !== row.line);
   const more = form.createEl('details');
   more.createEl('summary', { text: t('Include other tasks (up to 50)') });
   let loaded = false;
@@ -139,6 +145,12 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
       if (!patch) {
         note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
         note(box, t('No change for this task. Choose another date, action or task.'));
+        continue;
+      }
+      // The engine refuses these, because an undo could not tell the lines apart.
+      if (repeated(row, row.original) || repeated(row, patch.replacement)) {
+        note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
+        note(box, t('The same line appears elsewhere in this note. Make the lines distinct first, or leave this task out.'));
         continue;
       }
       const result = { ...patch, target: row.path };

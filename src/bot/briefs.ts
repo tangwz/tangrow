@@ -27,6 +27,7 @@ export class Briefs extends EventTarget {
   private wake?: () => void;
   private polling = false;
   private autoDispatched = false;
+  private missed?: string;
 
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
@@ -55,6 +56,8 @@ export class Briefs extends EventTarget {
   }
 
   get busy() { return !!this.request || this.autoDispatched; }
+  /** Today's automatic brief was sent, but no result is stored: interrupted, failed or prepared for earlier access. */
+  get unfinished() { return this.approved && !this.busy && !this.current && this.missed === this.host.today(); }
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
@@ -169,7 +172,14 @@ export class Briefs extends EventTarget {
           };
           await verifyDelivery();
         }
-      }));
+      }), async () => {
+        // Another window may have delivered it since this one last looked.
+        this.loaded = undefined;
+        await this.restore();
+        if (!valid() || this.busy) return;
+        if (this.current) this.changed();
+        else if (this.missed !== day) { this.missed = day; this.changed(); }
+      });
       if (!result || !valid() || !verifyDelivery) return;
       if (this.host.automatic?.quiet()) await verifyDelivery();
       if (!valid() || !briefPage(result, this.host)) return;
@@ -227,7 +237,7 @@ export class Briefs extends EventTarget {
     this.request?.abort();
     this.request = undefined;
     this.first.clear();
-    this.current = this.loaded = undefined;
+    this.current = this.loaded = this.missed = undefined;
     this.restart();
     this.changed();
   }

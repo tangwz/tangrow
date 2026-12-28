@@ -6,7 +6,7 @@ import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
 import type { LoopOutcome } from '../loop';
-import { button, check, disclosure, note } from './controls';
+import { button, check, disclosure, note, accessEffects } from './controls';
 import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
@@ -121,6 +121,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         label.createSpan({ text });
       }
       note(term, t('Always allow changes read access for future questions, briefs and organizing. You can change it back.'));
+      accessEffects(term, bot, t);
       let includeDraft = false;
       if (plan.priorText) {
         disclosure(parent, t('Previous draft and sources'), [plan.priorText, ...plan.priorPaths], '');
