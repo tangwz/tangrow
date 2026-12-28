@@ -1,4 +1,4 @@
-import { taskPatch } from '../../engine/task-patch';
+import { taskPreview } from '../../engine/task-patch';
 import { dayKey } from '../../model';
 import { parseTaskDisplay } from '../../task-display';
 import type { TaskEdit, TaskLineRef } from '../../task-edit';
@@ -26,7 +26,7 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
       && row.label === item.label && row.status === item.status);
     form.empty();
     if (!first) {
-      note(form, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
+      note(form, t('Cannot preview this change. Check the task and access.')).setAttribute('role', 'alert');
       return;
     }
     initialized = true;
@@ -111,7 +111,7 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     if (submit.disabled) return;
     form.inert = true;
     try { await tasks.manualBatch(requests); }
-    catch { error.textContent = t('No change prepared. Check the task, date and access.'); }
+    catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
     finally { form.inert = false; }
   });
 
@@ -138,13 +138,16 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     submit.textContent = t('Review task changes · {count}', { count: selected.size });
     const requests: TaskEditRequest[] = [];
     const patches = [];
+    let current: Map<string, string> | undefined;
     for (const row of selected.values()) {
       if (!change) break;
       const box = preview.createDiv({ cls: 'tangrow-bot-task-row' });
-      const patch = taskPatch(row.line, row.original, { ...change, precise: true });
-      if (!patch) {
-        note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
-        note(box, t('No change for this task. Choose another date, action or task.'));
+      const patch = taskPreview(row.line, row.original, change);
+      if (!patch || typeof patch === 'string') {
+        current ??= new Map(tasks.manualRows().map(item => [position(item), item.original]));
+        const live = current.get(position(row)) === row.original;
+        if (live) note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
+        note(box, t(live && patch ? patch : 'Cannot preview this change. Check the task and access.'));
         continue;
       }
       // The engine refuses these, because an undo could not tell the lines apart.

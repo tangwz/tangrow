@@ -833,6 +833,7 @@ test('only live, authorized suggestions from the displayed brief reach task revi
   await bot.briefs.refresh();
   const page = bot.briefs.page(false)!;
   assert.equal(await bot.planToday(page.day, page.planToday), 'proposal');
+  assert.ok(bot.taskBrief?.proposals.has('proposal'));
   assert.deepEqual(pending, [{ requests: [{ path: tasks[8]!.path, line: 8, original: page.planToday[0]!.raw,
     status: ' ', label: tasks[8]!.text, edit: { kind: 'date', marker: '⏳', date: page.day } }], token: page.consent }]);
   assert.ok(bot.allowsPlan(page.day, page.consent));
@@ -843,7 +844,11 @@ test('only live, authorized suggestions from the displayed brief reach task revi
   state.date.setDate(state.date.getDate() + 1);
   assert.equal(await bot.planToday(page.day, page.planToday), null);
   assert.equal(bot.allowsPlan(page.day, page.consent), false);
+  assert.equal(bot.taskBrief, undefined);
   state.date.setDate(state.date.getDate() - 1);
+  assert.ok(bot.taskBrief);
+  await bot.briefs.refresh(true);
+  assert.equal(bot.taskBrief, undefined);
   await confirm(true);
   assert.equal(bot.allowsPlan(page.day, page.consent), false);
   assert.equal(await bot.planToday(page.day, page.planToday), null);

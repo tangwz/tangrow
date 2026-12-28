@@ -10,6 +10,8 @@ import { prepareExternalProposal } from '../src/engine/external-proposal';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { readChange } from '../src/engine/validate';
 import { taskPatch } from '../src/engine/task-patch';
+import { editTaskDialog } from '../src/engine/task-dialog';
+import * as dates from '../src/task-lists';
 import { taskReview } from '../src/engine/task-review';
 import { taskDescription, type TaskEdit } from '../src/task-edit';
 import { defaultSelected } from '../src/engine/risk';
@@ -212,6 +214,7 @@ test('brief planToday resolves original rows, requires approval and only schedul
   const before = state.text = original.replace('Demo', 'Changed');
   const result = await runtime.apply(id, new Set(runtime.proposal(id)!.proposal.changes.map(c => c.id)));
   assert.equal(result.summary.paused.length, 1);
+  assert.equal(taskReview(runtime, engine, () => true).list()[0]?.proposalId, id);
   assert.equal(state.text, before.replace('Other', 'Other ⏳ ' + day));
   today = '2026-12-27';
   runtime.load(runtime.toJSON());
@@ -602,6 +605,64 @@ test('task apply and undo keep writing receipts until disk confirmation, recover
 
 const week = 604800000;
 const done = { kind: 'status', done: true } as const;
+
+test('E distinguishes an unchanged or missing date from stale access and keeps edits after a save failure', async () => {
+  const { runtime, host, state } = fixture();
+  runtime.taskScope = taskReview(runtime, host, () => state.allow);
+  const { proposal } = await runtime.submitBot([request({ ...plan, marker: '📅', date: null })]);
+  const change = proposal.changes[0]!;
+  assert.ok(change.kind === 'edit-task');
+  const root = Object.assign(new ViewElement(), { isConnected: true });
+  const notices: string[] = [];
+  class Modal {
+    contentEl = root;
+    setTitle() {}
+    open() {}
+    close() { root.isConnected = false; }
+  }
+  class Notice { constructor(text: string) { notices.push(text); } }
+  editTaskDialog(Modal as unknown as typeof import('obsidian').Modal, Notice as unknown as typeof import('obsidian').Notice,
+    dates, {} as import('obsidian').App, runtime, proposal.id, change, 'later', key => key);
+  const action = root.children.find(el => el.tag === 'select') as unknown as HTMLSelectElement;
+  const date = root.children.find(el => el.tag === 'input') as unknown as HTMLInputElement;
+  const save = root.children.find(el => el.tag === 'button') as unknown as HTMLButtonElement;
+  const info = () => root.children.find(el => el.tag === 'p')!.text;
+  const select = async (value: string, day = '') => {
+    action.value = value;
+    date.value = day;
+    action.onchange!(new Event('change'));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  assert.equal(action.value, 'clear-due');
+  assert.ok(!save.disabled);
+  await select('clear-plan');
+  assert.match(info(), /There is no planned date to clear/);
+  assert.ok(save.disabled);
+  await select('📅', '2026-12-21');
+  assert.match(info(), /The deadline is the same as the original/);
+  assert.ok(save.disabled);
+  state.text = original.replace('Demo', 'Changed');
+  await select('📅', '2026-12-21');
+  assert.match(info(), /Cannot preview/);
+  state.text = original;
+  state.allow = false;
+  await select('📅', '2026-12-21');
+  assert.match(info(), /Cannot preview/);
+  state.allow = true;
+  await select('⏳', '2026-02-30');
+  assert.match(info(), /Choose a valid date/);
+  await select('⏳', '2026-12-24');
+  assert.ok(!save.disabled);
+  state.fail = true;
+  await save.onclick!(new Event('click') as PointerEvent);
+  assert.match(notices[0]!, /Could not save/);
+  assert.ok(!save.disabled && root.isConnected);
+  state.fail = false;
+  await save.onclick!(new Event('click') as PointerEvent);
+  assert.ok(!root.isConnected);
+  assert.match((runtime.proposal(proposal.id)!.proposal.changes[0] as typeof change).replacement, /⏳ 2026-12-24/);
+  assert.equal(state.text, original);
+});
 
 test('manual task review locks approval, rolls back failed edits, and invalidates stale actions after save', async () => {
   const { runtime, state } = fixture();

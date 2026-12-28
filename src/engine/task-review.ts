@@ -10,6 +10,7 @@ import type { Change, ChangeSetRecord, EditTaskChange, EngineHost, PauseReason }
 
 export interface TaskCard {
   id: string;
+  proposalId?: string;
   deadline?: number;
   appliedAt?: number;
   state: 'pending' | 'applied' | 'undoing' | 'undone' | 'expired';
@@ -230,7 +231,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
           paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
         const appliedAt = Date.parse(record.appliedAt);
         cards.push({ id: record.id, deadline: record.state === 'undoing' ? undefined : appliedAt + UNDO_WINDOW_MS + 1,
-          appliedAt, state: record.state, edits, project, undoable: engine.undoable(entry),
+          appliedAt, proposalId: entry.proposalId, state: record.state, edits, project, undoable: engine.undoable(entry),
           retryable: record.taskId === 'edit-task' && engine.retryable(entry) });
       }
       for (const entry of engine.proposals()) {

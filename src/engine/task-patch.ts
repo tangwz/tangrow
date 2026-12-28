@@ -5,6 +5,22 @@ import type { EditTaskChange, EngineHost } from './types';
 
 /** Recompute on load too. Neither a stored replacement nor a model can supply arbitrary prose. */
 export function taskPatch(line: unknown, original: unknown, input: unknown) {
+  const patch = taskUpdate(line, original, input);
+  return patch && patch.replacement !== patch.original ? patch : null;
+}
+
+export function taskPreview(line: number, original: string, edit: TaskEdit) {
+  const patch = taskUpdate(line, original, { ...edit, precise: true });
+  if (!patch) return null;
+  if (patch.original !== patch.replacement) return patch;
+  if (edit.kind !== 'date') return 'No change for this task. Choose another date, action or task.';
+  if (edit.date !== null) return edit.marker === '⏳'
+    ? 'The planned date is the same as the original.' : 'The deadline is the same as the original.';
+  if (original.includes(edit.marker)) return null;
+  return edit.marker === '⏳' ? 'There is no planned date to clear.' : 'There is no deadline to clear.';
+}
+
+function taskUpdate(line: unknown, original: unknown, input: unknown) {
   if (typeof line !== 'number' || !Number.isSafeInteger(line) || line < 0 ||
     typeof original !== 'string' || /[\r\n]/u.test(original) || !input || typeof input !== 'object') return null;
   const match = TASK_LINE.exec(original);
@@ -25,7 +41,7 @@ export function taskPatch(line: unknown, original: unknown, input: unknown) {
     ownerBot: if (value.precise === true && (edit.kind === 'date' || edit.kind === 'tag')) edit.precise = true;
     const ref = { line: 0, status: match[2]!, label: match[4] ?? '' };
     const replacement = editTaskLine(original, ref, edit).content;
-    if (original === replacement || !TASK_LINE.exec(replacement)?.[4]?.trim()) return null;
+    if (!TASK_LINE.exec(replacement)?.[4]?.trim()) return null;
     return { line, original, edit, replacement };
   } catch { return null; }
 }
