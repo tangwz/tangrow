@@ -1,0 +1,41 @@
+name: 提出改进建议
+description: 描述现有操作哪里不便，以及希望如何改进。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **这份表单会公开。** 安全问题请阅读[安全报告指南](https://github.com/tangwz/tangrow/security/policy)，不要在这里描述细节。
+        请用虚构内容举例，不要粘贴笔记内容、密钥、兑换码、授权令牌或完整日志。截图请先遮住个人信息。
+  - type: input
+    id: tangrow-version
+    attributes:
+      label: Tangrow 插件版本
+      description: 在 Obsidian 的「设置 → 第三方插件」中查看。自行构建请附提交号。
+    validations:
+      required: true
+  - type: input
+    id: obsidian-version
+    attributes:
+      label: Obsidian 版本
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: 操作系统和版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 当前操作和复现步骤
+      description: 你想完成什么，在哪一步遇到限制？如果还没有对应功能，请举例说明现在是怎么做的。
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: 希望的改进
+      description: 怎样的结果能解决你的问题？
+    validations:
+      required: true
