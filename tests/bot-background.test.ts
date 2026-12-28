@@ -961,3 +961,23 @@ test('an existing current-day charge becomes visible to older windows without ch
   assert.deepEqual(read.result, { count: 6, tokens: 90, reported: 1, brief: true, ownerBrief: true, mirrored: 4 });
   assert.equal((await budget(host, '2026-12-26')).used, 0);
 });
+
+test('a refund from an existing array-only window repairs its mirror even at zero', async () => {
+  const { host } = await fixture();
+  const day = host.today();
+  for (const other of [0, 3]) {
+    const key = ['budget', day];
+    await withStore(host, 'readwrite', store => {
+      store.put({ used: 1, knowledge: 0, brief: true, reservation: 'before-upgrade' }, key);
+    });
+    assert.equal((await budget(host, day)).used, 1);
+    await withStore(host, 'readwrite', store => {
+      store.put({ used: other, knowledge: 0, brief: false }, key);
+    });
+    assert.deepEqual(await budget({ ...host }, day), { used: other, knowledge: 0, brief: false, granted: false });
+    let read!: IDBRequest;
+    await withStore(host, 'readonly', store => { read = store.get('usage/' + day); });
+    assert.equal(read.result.count, other);
+    assert.equal(read.result.brief, undefined);
+  }
+});

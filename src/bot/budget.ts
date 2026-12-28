@@ -13,8 +13,11 @@ function legacyUsage(value: unknown, usage: Usage) {
   if (typeof count !== 'number' || typeof tokens !== 'number' || typeof reported !== 'number'
     || ![count, tokens, reported].every(n => Number.isSafeInteger(n) && n >= 0)
     || count > 60 || reported > count || brief !== undefined && brief !== true) return null;
-  if (typeof mirrored !== 'number' || !Number.isSafeInteger(mirrored) || mirrored < 0 || mirrored > usage.used
-    || mirrored > count - reported || (ownerBrief !== undefined && (ownerBrief !== true || !brief || !usage.brief))) return null;
+  // An array-only window can refund its brief without touching this copy.
+  // It can release just one slot. Other decreases remain invalid.
+  const refunded = ownerBrief === true && !usage.brief;
+  if (typeof mirrored !== 'number' || !Number.isSafeInteger(mirrored) || mirrored < 0 || mirrored > usage.used + Number(refunded)
+    || mirrored > count - reported || (ownerBrief !== undefined && (ownerBrief !== true || !brief || !mirrored))) return null;
   return { count: count - mirrored, brief: brief === true && !ownerBrief };
 }
 
@@ -59,7 +62,7 @@ export async function budget(host: BotHost, day: string, reserve?: {
       if (!prior) { store.transaction.abort(); return; }
       previous = prior;
       // A day started before this upgrade may have only the array ledger.
-      if (usage.used > 0 && !prior.brief && (legacy.result?.mirrored !== usage.used
+      if ((usage.used > 0 || legacy.result?.ownerBrief) && !prior.brief && (legacy.result?.mirrored !== usage.used
         || !!legacy.result?.ownerBrief !== usage.brief)) mirror(store, day, legacy, usage, prior);
       if (!reserve || !reserve.active() || !(usage.used + previous.count < reserve.limit())) return;
       if (reserve.job === 'brief' && (usage.brief || previous.brief)) return;
