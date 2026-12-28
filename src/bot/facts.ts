@@ -3,7 +3,7 @@ import { revisionOfParts } from '../engine/revision';
 import { statement, fromEntry, decisionText } from '../engine/memory-fact';
 import { events, type JournalEvent } from '../engine/journal';
 import { memoryContent, sections, template, type MemoryEdit } from '../engine/memory-patch';
-import { decisionSpans, revisedDecision } from './decision';
+import { decisionSpans, revisedDecision } from '../engine/decision';
 import { decision } from './intent';
 import { accessibleProject } from './access';
 import type { Brief } from './brief';

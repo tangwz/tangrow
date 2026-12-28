@@ -1,3 +1,4 @@
+import { decisionSpans } from './decision';
 import { decisionText, journalValue } from './memory-fact';
 import type { ChangeSetRecord, EngineHost } from './types';
 import { WriteConflict } from './apply';
@@ -131,7 +132,10 @@ export function* completionEvents(record: ChangeSetRecord, previous: ChangeSetRe
         // Keep the original stored edit format, including for resumed writes.
         const old = change.fact?.action === 'corrected' && change.original && decisionText(change.original);
         const next = old && change.replacement && decisionText(change.replacement);
-        if (old && next && (next.startsWith(old + '，') || next.startsWith(old + ', '))) yield 'merged';
+        // A comma followed by a room or time only refines the same decision.
+        const prior = old && decisionSpans(old);
+        if (prior && next && (next.startsWith(old + '，') || next.startsWith(old + ', '))
+          && (decisionSpans(next)?.length ?? 0) > prior.length) yield 'merged';
         else yield change.fact?.action ?? (!change.original ? 'added' : !change.replacement ? 'removed' : 'edited');
       } else if (change.kind === 'edit-task') {
         const edit = change.edit;
