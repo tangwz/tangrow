@@ -282,6 +282,7 @@ export class EngineRuntime {
    */
   pendingCount(): number { return this.runs.proposals.filter((entry) => !this.expired(entry) && proposalActionable(entry)).length; }
   expired(entry: StoredProposal): boolean {
+    ownerBot: if (entry.proposal.taskId === 'edit-task' && this.taskScope && !this.taskScope.visible(entry.proposal.changes, true)) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.relaySchedule
       && !this.deps.host.allowRelaySchedule?.(change.original))) return true;
     ownerBot: if (entry.proposal.changes.some(change => change.kind === 'edit-task' && change.briefConsent
@@ -643,6 +644,7 @@ export class EngineRuntime {
   declare wakeTasks?: () => void;
   declare deferTask?: (id: string) => void;
   declare taskDraft?: string;
+  declare taskScope?: Pick<ReturnType<typeof import('./task-review').taskReview>, 'visible' | 'changed' | 'revision'>;
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
@@ -950,6 +952,8 @@ export class EngineRuntime {
       if (!this.ownDevice(entry)) throw new Error('Only the device that applied these changes can undo them.');
       if (!canUndo(entry.record, this.deps.now())) throw new Error('These changes can no longer be undone.');
       const undo = clone(entry.record);
+      ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
+        throw new Error(ACCESS_REQUIRED);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
@@ -967,7 +971,10 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
-    ownerBot: if (entry.record.taskId === 'edit-task' && !taskWindowOpen(entry.record, this.deps.now())) return false;
+    ownerBot: if (entry.record.taskId === 'edit-task' && (!taskWindowOpen(entry.record, this.deps.now())
+      || this.taskScope && !this.taskScope.visible(entry.record.changes)
+      || entry.record.changes.some(c => c.kind === 'edit-task' && entry.record.items[c.id]?.pause === 'error'
+        && c.briefConsent && !this.deps.host.allowBriefPlan?.(c.briefConsent, c.edit)))) return false;
     ownerBot: if (entry.source === 'bot' && ['para-file', 'distill-cards'].includes(entry.record.taskId)) return false;
     return this.ownDevice(entry) && entry.record.state === 'applied'
       && Object.values(entry.record.items).some((item) => item.status === 'paused' && item.pause === 'error');

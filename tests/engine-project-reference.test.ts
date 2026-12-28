@@ -95,6 +95,20 @@ test('unlink is an explicit metadata transition, never a rename or an automatic 
   assert.equal(memoryContent(old, link), null);
 });
 
+test('one project fingerprint cannot authorize two names, even with different binding times', () => {
+  const first = atlas + mark(reference);
+  const second = '## ' + localized + ' · Harbor';
+  const third = '## Project · Birch' + mark(other);
+  const body = [first, second + mark(updated), third].join('\n');
+  const owners = projectReferences(body);
+  assert.deepEqual(owners.ambiguous, new Set(['atlas', 'harbor']));
+  assert.deepEqual(owners.refs, new Map([['Birch', other]]));
+  assert.deepEqual(sections(body).map(s => s.title), ['Project · Birch']);
+  assert.equal(projectHeadingEdit(body, 'Harbor', 'Bay'), null);
+  assert.equal(projectHeadingEdit(first + '\n' + second, 'Harbor', 'Harbor', updated), null);
+  assert.ok(projectHeadingEdit(first + '\n' + second, 'Harbor', 'Harbor', other));
+});
+
 test('binding, refreshing and renaming a project are exact heading edits without standalone undo', () => {
   const body = before + '## ' + localized + ' · Atlas \t\r\n- Keep Atlas';
   const bound = body.replace('Atlas', 'Atlas' + mark(reference));

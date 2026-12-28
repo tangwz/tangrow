@@ -840,7 +840,8 @@ async function conflictPage(count = 2, other = path) {
   const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(change => change.id)));
   assert.equal(result.summary.paused.length, count);
   counts.reads = counts.splits = 0;
-  const cards = taskReview(runtime, host, () => state.allow);
+  const cards: Pick<TaskCards, 'list' | 'check' | 'conflict' | 'conflictReader' | 'retry' | 'revision'> =
+    taskReview(runtime, host, () => state.allow);
   const show = (root = new ViewElement()) => {
     root.empty();
     renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), cards as TaskCards);
@@ -1021,6 +1022,85 @@ test('a safe title extension is reviewable, unrelated or ambiguous rows and chan
   assert.equal(await read(), undefined);
   assert.equal(runtime.pendingCount(), 0);
   assert.equal(state.text, live);
+});
+
+test('the current task scope hides a group across panes, checked links, reload and undo without changing the ledger', async () => {
+  const { host, runtime, state } = fixture();
+  const denied = new Set<string>();
+  const cards = taskReview(runtime, host, target => !denied.has(target));
+  runtime.taskScope = cards;
+  const link = 'Results/Done.md';
+  const { proposal } = await runtime.submitBot([request(),
+    { ...request({ kind: 'link', path: link }), line: 2, label: 'Other', status: ' ' }]);
+  const ids = new Set(proposal.changes.map(c => c.id));
+  const initial = cards.revision();
+  assert.equal(cards.list()[0]?.edits.length, 2);
+  const data = runtime.toJSON();
+  const fixed = runtime.revision;
+  denied.add(link);
+  assert.equal(cards.changed('Other.md'), false);
+  assert.equal(cards.changed(link), true);
+  assert.equal(runtime.revision, fixed);
+  assert.notEqual(cards.revision(), initial);
+  assert.deepEqual(cards.list(), []);
+  assert.equal(cards.check(proposal.id, ids, new Set()), false);
+  await assert.rejects(runtime.apply(proposal.id, ids));
+  assert.deepEqual(runtime.toJSON(), data);
+  runtime.load(data);
+  assert.deepEqual(cards.list(), []);
+  denied.clear();
+  const current = cards.revision();
+  assert.equal(cards.list()[0]?.edits.length, 2);
+  assert.equal(cards.revision(), current);
+  assert.equal(state.text, original);
+  const { changeSetId } = await runtime.apply(proposal.id, ids);
+  const written = state.text;
+  assert.notEqual(written, original);
+  denied.add(path);
+  assert.deepEqual(cards.list(), []);
+  await assert.rejects(runtime.undo(changeSetId));
+  assert.equal(state.text, written);
+  denied.clear();
+  assert.ok(cards.list()[0]?.undoable);
+  await runtime.undo(changeSetId);
+  assert.equal(state.text, original);
+});
+
+test('write errors and conflicts are hidden on exclusion and cannot be retried under a replacement brief grant', async () => {
+  const { host, runtime, state } = fixture();
+  let grant = 'first';
+  let readable = true;
+  const cards = taskReview(runtime, host, (_, consent) => readable && (!consent || consent === grant));
+  runtime.taskScope = cards;
+  host.allowBriefPlan = token => token === grant;
+  const { proposal } = await runtime.submitBot([request(), { ...request(), line: 2, label: 'Other', status: ' ' }], grant);
+  grant = 'second';
+  assert.deepEqual(cards.list(), []);
+  grant = 'first';
+  const edited = state.text = original.replace('Other', 'Other revised');
+  const replace = host.replace;
+  host.replace = async () => { throw new Error('disk'); };
+  const { changeSetId } = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+  host.replace = replace;
+  const record = cards.list()[0]!;
+  const changed = record.edits[1]!.change;
+  assert.equal(record.retryable, true);
+  assert.equal(record.edits[0]?.reason, 'error');
+  const conflict = await cards.conflict(changeSetId, changed.id);
+  assert.ok(conflict?.preview);
+  readable = false;
+  assert.deepEqual(cards.list(), []);
+  assert.equal(await cards.conflict(changeSetId, changed.id), undefined);
+  await assert.rejects(conflict.preview);
+  await assert.rejects(cards.retry(changeSetId));
+  await assert.rejects(runtime.retry(changeSetId));
+  readable = true;
+  assert.ok(cards.list()[0]?.retryable);
+  grant = 'second';
+  assert.deepEqual(cards.list(), []);
+  await assert.rejects(runtime.retry(changeSetId));
+  assert.equal(state.text, edited);
+  assert.equal(runtime.pendingCount(), 0);
 });
 
 test('inline selection shares the review checks and rejects a stale toggle, draft, changed row id or expiry', async () => {

@@ -108,20 +108,42 @@ async function renameProject(host: BotHost, pending: Set<Permit>, consent: () =>
     if (!project) return;
     const note = project.notePath;
     const revision = note && host.note(note)?.revision;
-    const fingerprint = projectFingerprint(host.index(), note);
-    const valid = () => current()?.notePath === note && projectFingerprint(host.index(), note) === fingerprint
-      && (!note || !!revision && host.note(note)?.revision === revision);
-    if (note) {
-      const fields = await host.currentFields?.(note);
-      if (!fields || !valid() || exclusionReason(note, fields.fields, host.index().exclusions)
-        || fields.fields?.tangrow_id !== undefined && !fingerprint
-        || !sameProjectId(fields.fields, host.index().notes.find(n => n.path === note)?.fields)
-        || !openProjectFields(fields.fields, project.former)) return;
-    }
+    const index = host.index();
+    const fingerprint = projectFingerprint(index, note);
+    const file = project.former && note && revision && fingerprint
+      && fold(note) === fold(path + '/' + from + '.md') && index.projectObject?.(note);
+    const version = file && port.fileVersion?.(note);
+    const canonical = path + '/' + to + '.md';
+    let movedRevision: string | undefined;
+    const valid = () => {
+      const live = current();
+      if (!live) return false;
+      const next = live.notePath;
+      const latest = host.index();
+      if (projectFingerprint(latest, next) !== fingerprint) return false;
+      if (file && (!next || latest.projectObject?.(next) !== file)) return false;
+      if (next === note) return !note || !!revision && host.note(note)?.revision === revision;
+      if (!file || !version || live.former || next !== canonical || port.fileVersion?.(next) !== version) return false;
+      const currentRevision = host.note(next)?.revision;
+      movedRevision ??= currentRevision;
+      return !!currentRevision && currentRevision === movedRevision;
+    };
+    const open = async (p: string, former: boolean) => {
+      const fields = await host.currentFields?.(p).catch(() => null);
+      if (file) await port.settle?.();
+      const latest = host.index();
+      return !!fields && !exclusionReason(p, fields.fields, latest.exclusions)
+        && (fields.fields?.tangrow_id === undefined || !!fingerprint)
+        && sameProjectId(fields.fields, latest.notes.find(n => n.path === p)?.fields)
+        && openProjectFields(fields.fields, former);
+    };
+    if (note && !await open(note, project.former) && !(file && current()?.notePath === canonical)) return;
     if (!valid()) return;
     const guard = headingGuard(host, grant, valid);
     const body = await port.read(target, grant);
+    if (file) await port.settle?.();
     if (!body || !guard.valid()) return;
+    if (file && current()?.notePath === canonical && (!await open(canonical, false) || !guard.valid())) return;
     const owners = projectReferences(body);
     const headings = memoryProjects(owners.body);
     if (owners.ambiguous.has(fold(from)) || owners.ambiguous.has(fold(to))
@@ -194,11 +216,7 @@ function disconnectAction(review: BindingReview, name: string, linked: boolean,
       } catch { return 'check' as const; }
       expected = next;
     }
-    if (!restore) return true;
-    if (!removeId) {
-      assignments.delete(restore.path);
-      return true;
-    }
+    if (!restore || !removeId) return true;
     const version = port.fileVersion?.(target);
     const ready = () => {
       const latest = host.index();
@@ -229,6 +247,7 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
   if (!port || !index.ready) return actions;
   const target = port.path();
   const owners = projectReferences(body);
+  const bound = new Set([...owners.refs.values()].map(ref => ref.slice(0, 64)));
   const archived = archivedProjectNames(index);
   const review = { host, pending, assignments, grant, target, body, authorized };
   const memoryFile = port.inspect?.(target)?.file;
@@ -250,6 +269,7 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
     if (linked || local || restore) disconnects.set(title, disconnectAction(review, name, linked, local, restore));
     if (linked || !project || !allowed || !marker) continue;
     const note = project.notePath;
+    if (marker.fingerprint && bound.has(marker.fingerprint)) continue;
     const initial = note ? index.notes.find(n => n.path === note)?.fields : undefined;
     const identify = note && !marker.fingerprint && port.identify ? note : undefined;
     const synced = !!(identify || marker.fingerprint);

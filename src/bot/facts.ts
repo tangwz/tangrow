@@ -168,7 +168,7 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
     ending: old ? old.endsWith('\r\n') ? '\r\n' : old.endsWith('\n') ? '\n' : ''
       : prefix ? '' : content.includes('\r\n') ? '\r\n' : '\n',
     fact: { day: source.day, action, id: source.id, heading } };
-  if (memoryContent(content, edit) !== null) return edit;
+  return edit;
 }
 
 const key = ['memory', 'facts-v1'];
@@ -308,6 +308,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     else if (edit.fact && logReference) edit.fact.logReference = logReference;
     const row: JournalEvent = { ...source, grant: log.token, path: port.path(source.day) };
     const expected = '- ' + row.time + ' ' + events[row.event][row.path.includes('/Bot log/') ? 0 : 1] + ' · ' + row.id;
+    if (memoryContent(content, edit) === null) return;
     const note = await port.source?.(row);
     if (!note || !logFactLines(note).some(l => l.text === expected) || !valid()) return;
     const permitted = () => valid() && log.token === journal()?.token && row.path === port.path(source.day);

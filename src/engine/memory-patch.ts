@@ -57,6 +57,7 @@ function projectIndex(content: string) {
   const names = new Set<string>();
   const ambiguous = new Set<string>();
   const refs = new Map<string, string>();
+  const owners = new Map<string, string>();
   const body = content.split('\n').map(row => {
     const raw = row.replace(/\r$/u, '');
     const title = /^ {0,3}##[ \t]+(?:\u9879\u76ee|Project)[ \t]*·[ \t]*(.+)$/u.exec(raw)?.[1];
@@ -68,6 +69,15 @@ function projectIndex(content: string) {
     if (names.has(key) || (!heading && /<|tangrow_bot_project:/iu.test(title))) ambiguous.add(key);
     names.add(key);
     if (!heading?.reference) return row;
+    if (validReference(heading.reference)) {
+      const fingerprint = heading.reference.slice(0, 64);
+      const previous = owners.get(fingerprint);
+      if (previous) {
+        ambiguous.add(previous);
+        ambiguous.add(key);
+      }
+      owners.set(fingerprint, key);
+    }
     refs.set(name, heading.reference);
     return '## ' + heading.prefix + name + heading.suffix + row.slice(raw.length);
   }).join('\n');
@@ -77,7 +87,7 @@ function projectIndex(content: string) {
     if (unsafe) ambiguous.add(key);
     if (ambiguous.has(key)) refs.delete(name);
   }
-  return { body: unsafe ? content : body, refs, ambiguous, names, unsafe };
+  return { body: unsafe ? content : body, refs, ambiguous, names, owners, unsafe };
 }
 
 export function projectReferences(content: string) {
@@ -174,6 +184,8 @@ const ruleLimit = 2000;
 export function projectHeadingEdit(content: string, from: string, to: string, reference?: string): MemoryEdit | null {
   if (reference !== undefined && reference !== unlinkedProject && !validReference(reference)) return null;
   const projects = projectIndex(content);
+  const owner = reference && projects.owners.get(reference.slice(0, 64));
+  if (owner && owner !== fold(from)) return null;
   if (fold(from) !== fold(to) && projects.names.has(fold(to))) return null;
   for (const { rows, start } of sectionGroups(content, projects)) {
     const line = start - 1;

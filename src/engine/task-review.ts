@@ -5,7 +5,7 @@ import { taskLines } from './context-rules';
 import { PROPOSAL_TTL_MS } from './runs';
 import type { EngineRuntime } from './runtime';
 import { patchedContent, taskPatch } from './task-patch';
-import type { EditTaskChange, EngineHost, PauseReason } from './types';
+import type { Change, EditTaskChange, EngineHost, PauseReason } from './types';
 
 export interface TaskCard {
   id: string;
@@ -77,7 +77,35 @@ function matchesPlan(original: string, note: ReturnType<typeof planNote>, line: 
   return true;
 }
 
-export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (path: string) => boolean) {
+export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (path: string, consent?: string) => boolean) {
+  const watched = new Map<string, { path: string; consent?: string; allowed: boolean }>();
+  let last = engine.revision;
+  let revision = 0;
+  function allowed(path: string, consent?: string) {
+    const key = JSON.stringify([path, consent]);
+    const current = canRead(path, consent);
+    if (!watched.has(key)) watched.set(key, { path, consent, allowed: current });
+    return current;
+  }
+  function visible(changes: readonly Change[], proposal = false) {
+    return changes.every(c => c.kind !== 'edit-task' || (allowed(c.target, proposal ? c.briefConsent : undefined)
+      && (c.edit.kind !== 'link' || allowed(c.edit.path))));
+  }
+  function changed(path?: string) {
+    for (const item of watched.values()) {
+      if ((!path || path === item.path) && item.allowed !== canRead(item.path, item.consent)) return true;
+    }
+    return false;
+  }
+  function version() {
+    if (last !== engine.revision || changed()) {
+      last = engine.revision;
+      watched.clear();
+      revision++;
+    }
+    return revision;
+  }
+
   function eligible(id: string, changeId: string) {
     const entry = engine.changeSet(id);
     if (!entry || entry.source !== 'bot' || !engine.ownDevice(entry)) return;
@@ -87,7 +115,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     if (record.state !== 'applied' || record.taskId !== 'edit-task' || !host.taskNow || !taskWindowOpen(record, host.taskNow())
       || item?.status !== 'paused' || item.pause !== 'conflict' || change?.kind !== 'edit-task' || change.relaySchedule
       || change.edit.kind !== 'date' || change.edit.marker !== '⏳' || !change.edit.date
-      || record.renamedFrom?.[change.target] || !canRead(change.target) || (host.taskReady && host.taskReady(change) !== 'ready')
+      || record.renamedFrom?.[change.target] || !visible(record.changes) || !canRead(change.target, change.briefConsent) || (host.taskReady && host.taskReady(change) !== 'ready')
       || (change.briefConsent && !host.allowBriefPlan?.(change.briefConsent, change.edit))) return;
     return change;
   }
@@ -128,18 +156,21 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
   }
 
   return {
+    visible, changed, revision: version,
     list(): TaskCard[] {
       const cards: TaskCard[] = [];
       for (const entry of engine.changeSets().reverse()) {
         const { record } = entry;
         if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !engine.ownDevice(entry)
-          || record.state === 'applying' || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
+          || !visible(record.changes) || record.state === 'applying' || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
         const edits = record.changes.flatMap(change => {
           if (change.kind !== 'edit-task') return [];
           const item = record.items[change.id];
+          if (item?.status === 'paused' && change.briefConsent && !allowed(change.target, change.briefConsent)) return [];
           return [{ change, restored: item?.undo === 'done', paused: item?.status !== 'done',
             skipped: item?.undo === 'skipped', reason: item?.status === 'paused' ? item.pause : undefined }];
         });
+        if (record.taskId === 'edit-task' && !edits.length) continue;
         const change = record.changes[0];
         const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
           paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
@@ -150,7 +181,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       }
       for (const entry of engine.proposals()) {
         const { proposal } = entry;
-        if (proposal.source !== 'bot' || !['edit-task', 'complete-project'].includes(proposal.taskId)) continue;
+        if (proposal.source !== 'bot' || !['edit-task', 'complete-project'].includes(proposal.taskId) || !visible(proposal.changes, true)) continue;
         const project = proposal.taskId === 'complete-project' ? { target: proposal.changes[0]!.target,
           changeId: proposal.changes[0]!.id, paused: false, skipped: false } : undefined;
         const selected = engine.checkedItems(proposal.id);
@@ -164,7 +195,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     check(id: string, before: ReadonlySet<string>, selected: ReadonlySet<string>) {
       const entry = engine.proposal(id);
       if (!entry || entry.proposal.source !== 'bot' || entry.proposal.taskId !== 'edit-task'
-        || engine.expired(entry) || engine.taskDraft === id) return false;
+        || !visible(entry.proposal.changes, true) || engine.expired(entry) || engine.taskDraft === id) return false;
       const ids = new Set(entry.proposal.changes.map(change => change.id));
       const current = engine.checkedItems(id) ?? ids;
       if (current.size !== before.size || [...before].some(key => !current.has(key))
@@ -187,7 +218,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     },
     async retry(id: string) {
       const entry = engine.changeSet(id);
-      if (entry?.source !== 'bot' || entry.record.taskId !== 'edit-task' || !engine.retryable(entry)) throw new Error('Retry unavailable');
+      if (entry?.source !== 'bot' || entry.record.taskId !== 'edit-task' || !visible(entry.record.changes) || !engine.retryable(entry)) throw new Error('Retry unavailable');
       await engine.retry(id);
     }
   };

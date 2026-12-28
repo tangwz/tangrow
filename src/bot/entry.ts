@@ -151,7 +151,8 @@ function controller(host: BotHost) {
       return { connection, folders: [...folders], memory, log, ...(saved.autoMemory ? { autoMemory: true } : {}), ...(saved.journal ? { journal: true } : {}) };
     },
     authorized,
-    taskAccess: () => questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
+    taskAccess: (consent?: string) => (!consent || saved?.briefConsent === consent)
+      && questions.ready() && JSON.stringify(load(host)) === JSON.stringify(saved),
     allowsCompletion(path: string, consent: string, fields?: Record<string, unknown> | null) {
       return !!host.automatic && !!saved && briefs.approved && saved.briefConsent === consent
         && authorized() && JSON.stringify(load(host)) === JSON.stringify(saved)

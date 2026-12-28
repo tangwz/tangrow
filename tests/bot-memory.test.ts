@@ -1496,6 +1496,16 @@ test('unlink can undo only this session’s exact ID addition, including after a
     assert.equal(f.files.get(note), mode === 'later edit' ? '# Hand edited' : '# Atlas');
     if (mode === 'blocked') assert.match(await f.read(), /Review the outline/);
     else assert.doesNotMatch(await f.read(), /Review the outline/);
+    if (mode === 'keep') {
+      const recovery = (await bot.memory.page())!.disconnects.get('Project · Atlas')!;
+      assert.equal(recovery.linked, false);
+      assert.equal(recovery.restore, note);
+      assert.equal(await recovery.disconnect(false), false);
+      assert.equal(await recovery.disconnect(true), true);
+      assert.equal(f.ids.has(note), false);
+      assert.equal((await bot.memory.page())!.disconnects.has('Project · Atlas'), false);
+      assert.doesNotMatch(await f.read(), /Review the outline/);
+    }
   }
 });
 
@@ -1543,6 +1553,79 @@ test('a verified project binding follows the same note across devices and a roun
     assert.match(await f.read(), /Atlas.*Review the outline/s);
     assert.deepEqual((await f.bot.memory.page())!.receipts, []);
   }
+});
+
+test('a folder rename can finish through the same canonical file moving during validation or write', async () => {
+  for (const stage of ['fields', 'missing', 'read', 'write', 'replaced', 'new id', 'edited', 'excluded', 'ambiguous', 'paused']) {
+    const f = await syncedProject();
+    assert.ok(await (await f.confirm()).confirm());
+    const { host, bot, files, ids } = f;
+    const before = files.get(path)!;
+    const project = f.projects[0]!;
+    const id = ids.get(project.path)!;
+    const former = 'Work/Harbor/Atlas.md';
+    const next = 'Work/Harbor/Harbor.md';
+    const move = (from: string, to: string, value: string) => {
+      files.set(to, files.get(from)!);
+      files.delete(from);
+      ids.delete(from);
+      ids.set(to, value);
+    };
+    move(project.path, former, id);
+    Object.assign(project, { name: 'Harbor', path: 'Work/Harbor', notePath: former, status: 'unknown' });
+    const file = {};
+    const index = host.index;
+    let ready = true;
+    host.index = () => ({ ...index(), ready, projectObject: p => p === next && stage === 'replaced' ? {} : file });
+    const port = host.memory!;
+    port.settle = async () => { ready = true; };
+    port.fileVersion = p => p === next && stage === 'edited' ? 'changed' : 'same-stat';
+    const finish = () => {
+      move(former, next, stage === 'new id' ? crypto.randomUUID() : id);
+      Object.assign(project, { notePath: next, status: 'open' });
+      if (stage === 'ambiguous') f.add('ATLAS', crypto.randomUUID());
+      if (stage === 'paused') f.storage.set('tangrow-bot-schedule-v1',
+        { active: false, brief: true, time: '08:30', limit: 40, weekends: false });
+    };
+    const fields = host.currentFields!;
+    host.currentFields = async p => {
+      if (p === former && stage === 'missing') { finish(); ready = false; throw new Error('old path gone'); }
+      if (p === former && (stage === 'fields' || stage === 'excluded')) { finish(); return null; }
+      if (p === next && stage === 'excluded') return { fields: { tangrow_id: id, tangrow_ai: false } };
+      return fields(p);
+    };
+    const read = port.read;
+    port.read = async (...args) => {
+      if (files.has(former) && stage !== 'write') { finish(); ready = false; }
+      return read(...args);
+    };
+    const write = f.engine.writeFact!;
+    f.engine.writeFact = async (...args) => {
+      if (stage === 'write') finish();
+      return write(...args);
+    };
+    await bot.projectRenamed('Work', 'Work/Atlas', 'Work/Harbor', true, () => true);
+    const moved = ['fields', 'missing', 'read', 'write'].includes(stage);
+    if (moved) assert.equal(projectReferences(files.get(path)!).body, f.body.replace('Atlas', 'Harbor'), stage);
+    else assert.equal(files.get(path), before, stage);
+    assert.equal((await f.read()).includes('Review the outline'), moved, stage);
+  }
+});
+
+test('a late old heading cannot be rebound or duplicated by a decision under the current project name', async () => {
+  const f = await syncedProject();
+  assert.ok(await (await f.confirm()).confirm());
+  const original = f.files.get(path)!;
+  await f.move('Harbor');
+  const current = f.files.get(path)!;
+  f.files.set(path, original);
+  assert.equal(await decide(f.bot, 'Harbor', 'boat'), undefined);
+  assert.equal(f.files.get(path), original);
+  f.files.set(path, original + '## Project · Harbor\r\n- Later line\r\n');
+  assert.equal((await f.bot.memory.page())!.unconfirmed.get('Project · Harbor'), undefined);
+  f.files.set(path, original + current.slice(f.before.length).replace('Review the outline', 'Later line'));
+  assert.doesNotMatch(await f.read(), /Review the outline|Later line/);
+  assert.equal(await decide(f.bot, 'Harbor', 'boat'), undefined);
 });
 
 test('the old name cannot authorize a new project when paused, deleted, copied or synced out of order', async () => {
