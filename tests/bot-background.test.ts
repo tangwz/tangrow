@@ -53,8 +53,10 @@ async function fixture(allow = false) {
     }
   };
   const bot = createBot(host)!;
-  const confirm = async (allowed: boolean) => assert.ok(await bot.confirm(await bot.review(),
-    { connection: 'custom', folders: allowed ? ['Journal'] : [], memory: allowed, log: allowed }));
+  const confirm = async (allowed: boolean) => {
+    const access = { connection: 'custom', folders: allowed ? ['Journal'] : [], memory: allowed, log: allowed };
+    assert.ok(await bot.confirm(await bot.review(access), access));
+  };
   await confirm(allow);
   reads.length = 0;
   const restart = () => new Scheduler(host, clock);
@@ -564,7 +566,8 @@ test('log-only grant and missing memory still send the last 60 facts without mem
     if (memory) files.delete('Helper/Bot 记忆.md');
     const path = 'Helper/Bot 日志/2026-12-24.md';
     files.set(path, files.get(path) + '\n- 记忆 hidden\n## 记下的\n- hidden');
-    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory, log: true }));
+    const access = { connection: 'custom', folders: [], memory, log: true };
+    assert.ok(await bot.confirm(await bot.review(access), access));
     await tick();
     assert.equal(JSON.parse(sent[0]!).facts.length, 60);
     assert.doesNotMatch(sent[0]!, /hidden|preference/);
@@ -750,7 +753,8 @@ test('an isolated task row cannot disclose unresolved reference labels or split 
 
 test('quiet beginning in final source verification still delivers once on wake without another provider call', async () => {
   const { bot, host, sent, state, pulse } = await isolated();
-  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, log: true }, true));
+  const access = { ...bot.grants!, log: true };
+  assert.ok(await bot.confirm(await bot.review(access), access, true));
   const read = host.read;
   let delayed = false;
   host.read = async path => {
@@ -1099,7 +1103,8 @@ test('brief logs only a delivered result with separate logging permission, indep
   };
   const bot = createBot(host)!;
   for (const journal of [true, false]) {
-    assert.ok(await bot.confirm(await bot.review(), { connection: 'custom', folders: [], memory: false, log: !journal, journal }));
+    const access = { connection: 'custom', folders: [], memory: false, log: !journal, journal };
+    assert.ok(await bot.confirm(await bot.review(access), access));
     await bot.briefs.refresh();
     const data = JSON.parse(sent.at(-1)!);
     assert.deepEqual(data.memory, []);

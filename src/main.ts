@@ -360,6 +360,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   });
   declare editTaskDialog?: (id: string, change: import('./engine/types').EditTaskChange) => void;
   declare memoryEdited?: (path: string) => void;
+  declare private botIndexRevision?: number;
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
@@ -920,6 +921,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
+        indexRevision: () => JSON.stringify([this.botIndexRevision, this.settings.projectFolder, this.engineExclusions()]),
         index: () => {
           let ready = botIndexReady();
           const notes = this.app.vault.getMarkdownFiles().map(file => {
@@ -2919,6 +2921,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private invalidateNoteData(path?: string): void {
     ownerBot: {
+      this.botIndexRevision = (this.botIndexRevision ?? 0) + 1;
       this.bot?.questions.invalidate(path);
       this.bot?.followUps?.invalidate();
     }

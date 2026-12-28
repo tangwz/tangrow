@@ -84,7 +84,7 @@ async function fixture() {
     today: () => state.day,
     index: () => ({ ready: true, tasks: [], original: () => undefined, laterTag: '', projects: [],
       notes: [...files.keys()].map(path => ({ path, modified: 0 })), exclusions: { supportFolder: 'Support' } }),
-    note: () => null,
+    note: file => files.has(file) ? { exclusions: host.index().exclusions } : null,
     read: async file => files.has(file) ? engine.split(files.get(file)!) : null,
     request: async () => assert.fail('no model request'),
     memory: {
@@ -209,7 +209,8 @@ test('memory preview cannot inject headings, links, comments or unbounded rules'
   f.files.delete(path);
   const fresh = (await f.bot.memory.page())!;
   const id = await fresh.preview('Rule')!.confirm();
-  assert.ok(await fresh.undo(id));
+  assert.equal(await fresh.undo(id), false);
+  assert.ok(await (await f.bot.memory.page())!.undo(id));
   assert.equal(f.files.get(path), template(path));
 });
 
@@ -416,7 +417,7 @@ test('disabling and re-enabling memory invalidates previous approvals, logs can 
   const old = (await f.bot.memory.page())!.preview('Rule')!;
   await f.bot.confirm(await f.bot.review(), { ...choice, memory: false, journal: false });
   assert.equal(await f.bot.memory.page(), undefined);
-  await f.bot.confirm(await f.bot.review(), { ...choice, journal: false });
+  assert.ok(await f.bot.confirm(await f.bot.review(choice), { ...choice, journal: false }));
   await assert.rejects(old.confirm());
   await (await f.bot.memory.page())!.preview('Another rule')!.confirm();
   assert.equal(f.files.size, 1);
@@ -605,7 +606,7 @@ test('memory history displays verified sections and diffs, and drops private det
   assert.deepEqual(page.history(), []);
   assert.equal(editing.checkAccess(), false);
   assert.doesNotMatch(view.text, /About you|Fact|Updated fact|Project|Test/);
-  assert.ok(await bot.confirm(await bot.review(), choice));
+  assert.ok(await bot.confirm(await bot.review(choice), choice));
   const fresh = (await bot.memory.page())!;
   assert.ok(fresh.receipts.includes(first));
   assert.ok(fresh.history().every(item => !item.edit));
@@ -748,7 +749,7 @@ test('a revoked grant cannot restore hidden memory drafts during or after a read
   const grant = bot.access(false);
   assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: false }));
   assert.equal(editing.checkAccess(), false);
-  assert.ok(await bot.confirm(await bot.review(), choice));
+  assert.ok(await bot.confirm(await bot.review(choice), choice));
   assert.notEqual(bot.access(false), grant);
   finish();
   await new Promise(resolve => setImmediate(resolve));
@@ -1030,7 +1031,7 @@ test('daily review keeps the selected entry and undo available after deletion, t
   assert.equal(editing.checkAccess(), false);
   assert.equal(view.querySelectorAll('input').length, 0);
   assert.doesNotMatch(view.text, /Selected|Unfinished|2026-12-26/);
-  assert.ok(await f.bot.confirm(await f.bot.review(), choice));
+  assert.ok(await f.bot.confirm(await f.bot.review(choice), choice));
   editing.checkAccess();
   await waitForView(() => !!get('Looks good'));
   assert.equal(view.querySelectorAll('input')[0]!.value, 'Unfinished');
@@ -1097,7 +1098,7 @@ test('explicit undo under fresh memory permission works without reviving stale a
   const id = await page.preview('Skip this area')!.confirm();
   await f.bot.confirm(await f.bot.review(), { ...choice, memory: false });
   assert.equal(await page.undo(id), false);
-  await f.bot.confirm(await f.bot.review(), choice);
+  assert.ok(await f.bot.confirm(await f.bot.review(choice), choice));
   assert.equal(await page.undo(id), false);
   assert.ok(await (await f.bot.memory.page())!.undo(id));
   assert.equal(f.files.get(path), initial);
@@ -1468,6 +1469,32 @@ test('unlinking keeps the visible section and does not reopen receipts even on a
   assert.doesNotMatch(await f.read(log(day)), /Old detail/);
 });
 
+test('a pending unlink cannot follow a moved or replaced project while its memory is unchanged', async () => {
+  const f = await syncedProject();
+  const index = f.host.index;
+  const note = f.projects[0]!.path;
+  let instance: object | null = {};
+  f.host.index = () => ({ ...index(), projectObject: file => file === note ? instance : null });
+  assert.equal(await (await f.confirm()).confirm(), true);
+  const body = f.files.get(path);
+  const action = (await f.bot.memory.page())!.disconnects.get('Project · Atlas')!;
+  const original = instance;
+  for (const replacement of [null, {}]) {
+    instance = replacement;
+    assert.equal(await action.disconnect(false), false);
+    assert.equal(f.files.get(path), body);
+  }
+  instance = original;
+  const read = f.host.memory!.read;
+  f.host.memory!.read = async (...args) => {
+    const result = await read(...args);
+    instance = null;
+    return result;
+  };
+  assert.equal(await action.disconnect(false), false);
+  assert.equal(f.files.get(path), body);
+});
+
 test('unlink can undo only this session’s exact ID addition, including after a partial write', async () => {
   for (const mode of ['also undo', 'keep', 'partial', 'retried', 'later edit', 'restart', 'blocked']) {
     const f = await syncedProject(true);
@@ -1626,6 +1653,27 @@ test('a late old heading cannot be rebound or duplicated by a decision under the
   f.files.set(path, original + current.slice(f.before.length).replace('Review the outline', 'Later line'));
   assert.doesNotMatch(await f.read(), /Review the outline|Later line/);
   assert.equal(await decide(f.bot, 'Harbor', 'boat'), undefined);
+});
+
+test('two stale headings reserve the project id for both binding and id recovery', async () => {
+  const f = await syncedProject(true);
+  assert.equal(await (await f.confirm()).confirm(), true);
+  const marked = f.files.get(path)!.slice(f.before.length);
+  const current = 'Project · Atlas';
+  assert.equal(await (await f.bot.memory.page())!.disconnects.get(current)!.disconnect(false), true);
+  const unlinked = f.files.get(path)!;
+  const occupied = marked.replace('Atlas', 'Harbor') + marked.replace('Atlas', 'Birch');
+  for (const body of [f.body, unlinked]) {
+    f.files.set(path, body + occupied);
+    const page = (await f.bot.memory.page())!;
+    assert.equal(page.unconfirmed.has(current), false);
+    assert.equal(page.disconnects.has(current), false);
+    assert.equal(f.files.get(path), body + occupied);
+  }
+  f.files.set(path, unlinked);
+  const page = (await f.bot.memory.page())!;
+  assert.ok(page.unconfirmed.has(current));
+  assert.ok(page.disconnects.get(current)?.restore);
 });
 
 test('the old name cannot authorize a new project when paused, deleted, copied or synced out of order', async () => {
@@ -2188,7 +2236,7 @@ test('inactive grants quarantine both names without opening either history sourc
     f.host.memory!.read = memory;
     f.reuse();
     const fresh = f.restart();
-    assert.ok(await fresh.confirm(await fresh.review(), f.enable));
+    assert.ok(await fresh.confirm(await fresh.review(f.enable), f.enable));
     assert.doesNotMatch(await f.visible('Atlas'), /Review the outline/, mode);
     assert.doesNotMatch(await f.visible('Harbor'), /Old Harbor context/, mode);
   }
@@ -2434,7 +2482,8 @@ test('a full section retires the oldest owned row, not a handwritten lookalike, 
 test('log reading, logging, automatic memory and memory reading remain separate choices', async () => {
   const f = await automatic();
   for (const flag of ['log', 'memory', 'autoMemory', 'journal']) {
-    assert.ok(await f.bot.confirm(await f.bot.review(), { ...f.enable, [flag]: false }));
+    const access = { ...f.enable, [flag]: false };
+    assert.ok(await f.bot.confirm(await f.bot.review(access), access));
     assert.equal(f.bot.facts.capture(), undefined);
     assert.equal(!!await f.bot.memory.page(), flag !== 'memory');
     assert.equal(!!f.bot.access(true), flag !== 'journal');

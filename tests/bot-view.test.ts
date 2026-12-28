@@ -86,8 +86,11 @@ test('the desktop menu opens pending assignments using only their current decisi
   let view: unknown;
   let language = 'en';
   let changed: (() => void) | undefined;
+  const icons = new Map<string, string>();
   const host = {
-    ItemView: class {}, registerIcon() {}, setIcon() {}, language: () => language,
+    ItemView: class {}, language: () => language,
+    registerIcon(id: string, svg: string) { icons.set(id, svg); },
+    setIcon(el: HTMLElement, id: string) { el.setAttribute('data-icon', id); },
     subscribe(listener: () => void) { changed = listener; return () => { changed = undefined; }; },
     registerView(_: string, create: () => object) {
       view = Object.assign(create(), { panel: { openDecisions() { opened.push('assigned'); }, openResults() { opened.push('results'); } } });
@@ -99,6 +102,10 @@ test('the desktop menu opens pending assignments using only their current decisi
   briefs.dispatchEvent(new Event('change'));
   const button = bar.querySelectorAll('button')[0]!;
   const badge = bar.querySelectorAll('.tangrow-bot-decisions')[0]!;
+  assert.equal(tab.icon, 'tangrow-bot-candy');
+  assert.match(icons.get(tab.icon)!, /stroke="currentColor"/);
+  assert.equal((view as { getIcon(): string }).getIcon(), tab.icon);
+  assert.equal(button.attributes['data-icon'], tab.icon);
   assert.equal(badge.textContent, '2');
   assert.equal(button.attributes['aria-label'], 'Open Bot · Waiting for my decision · 2');
   language = 'zh-CN';
@@ -164,7 +171,6 @@ async function projectMemoryView(options: {
   result?: boolean | 'retained' | 'check';
 }) {
   const path = 'Support/Bot memory.md';
-  const title = 'Project · Atlas';
   const file = {};
   const access = { version: 1, questions: true, memory: true, log: true, folders: [],
     connection: 'local', recipient: 'local', model: 'test', memoryGrant: crypto.randomUUID() };
@@ -174,12 +180,13 @@ async function projectMemoryView(options: {
     connections: () => [], index: () => assert.fail(), note: () => null, read: async () => assert.fail()
   })!;
   const calls: boolean[] = [];
-  const state = { ...options, allowed: true, reads: 0, confirmations: 0 };
+  const state = { ...options, allowed: true, reads: 0, confirmations: 0, title: 'Project · Atlas', revision: 'v1', project: {} };
   const active = () => state.allowed;
   bot.memory.scope = () => ({ path, grant: access.memoryGrant, active,
-    inspect: () => active() ? { file, revision: 'v1' } : undefined });
+    inspect: () => active() ? { file, revision: state.revision } : undefined });
   bot.memory.page = async () => {
     state.reads++;
+    const { title, project } = state;
     return {
       path, exists: true, groups: sections('## ' + title + '\n- Outline (You said · 2026-12-26)\n'),
       receipts: [], history: () => [], preview: () => undefined, undo: async () => assert.fail(), authorized: active,
@@ -187,6 +194,7 @@ async function projectMemoryView(options: {
         confirm: async () => { state.confirmations++; return true; } }]]),
       disconnects: new Map([[title, {
         linked: state.linked, synced: state.synced ?? true, restore: state.restore,
+        sameProject: () => project === state.project,
         disconnect: async (restore: boolean) => {
           calls.push(restore);
           const result = state.result ?? true;
@@ -256,6 +264,39 @@ test('only an explicit choice removes the ID and partial or refused changes prom
     else if (result === 'retained') assert.match(view.text, /Project memory unlinked\. The project ID was kept/);
     else if (result === 'check') assert.match(view.text, /Check the project note and Bot memory/);
     else assert.match(view.text, /Check access and the current note/);
+  }
+});
+
+test('a moved project or revised memory closes only the old unlink review before any write', async () => {
+  for (const change of ['heading', 'project', 'before notice']) {
+    const { state, view, get, editing, checkbox, calls, tick } = await projectMemoryView({ linked: true, restore: 'Work/Atlas.md' });
+    get('Unlink')!.click();
+    const stale = get('Confirm unlink')!;
+    const choice = Object.assign(checkbox()!, { checked: true });
+    choice.dispatchEvent(new Event('change'));
+    editing.checkAccess();
+    assert.equal(get('Confirm unlink'), stale);
+    assert.equal(state.reads, 1);
+    if (change === 'heading') {
+      state.title = 'Project · Harbor';
+      state.revision = 'v2';
+    } else state.project = {};
+    if (change === 'before notice') stale.click();
+    else editing.checkAccess();
+    assert.equal(get('Confirm unlink'), undefined);
+    assert.match(view.text, /Project or access changed/);
+    stale.dispatchEvent(new Event('click'));
+    await tick();
+    assert.equal(state.reads, 2);
+    assert.ok(view.text.includes(state.title));
+    if (change === 'heading') assert.doesNotMatch(view.text, /Atlas/);
+    get('Unlink')!.click();
+    assert.equal(Reflect.get(checkbox()!, 'checked'), false);
+    stale.dispatchEvent(new Event('click'));
+    assert.deepEqual(calls, []);
+    get('Confirm unlink')!.click();
+    await tick();
+    assert.deepEqual(calls, [false]);
   }
 });
 

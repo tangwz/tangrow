@@ -824,7 +824,7 @@ test('deferred task undo delivers its journal event after the engine queue, with
   assert.deepEqual(sent, ['scheduled', 'taskUndo']);
 });
 
-async function conflictPage(count = 2, other = path) {
+async function conflictPage(count = 2, other = path, grant?: string) {
   const { runtime, state, host } = fixture();
   const header = '---\r\ntitle: Tasks\n---\r\n';
   const input = Array.from({ length: count }, (_, index) => ({
@@ -835,13 +835,20 @@ async function conflictPage(count = 2, other = path) {
   host.read = async () => { counts.reads++; return state.text; };
   host.split = text => { counts.splits++; return { fields: {}, body: text.slice(header.length) }; };
   state.text = content('');
-  const { proposal } = await runtime.submitBot(input);
+  host.allowBriefPlan = token => token === grant;
+  const { proposal } = await runtime.submitBot(input, grant);
   state.text = content(' with Ana');
   const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(change => change.id)));
   assert.equal(result.summary.paused.length, count);
   counts.reads = counts.splits = 0;
-  const cards: Pick<TaskCards, 'list' | 'check' | 'conflict' | 'conflictReader' | 'retry' | 'revision'> =
-    taskReview(runtime, host, () => state.allow);
+  const checks: Array<{ file: string; consent?: string }> = [];
+  const denied = new Set<string>();
+  const review = taskReview(runtime, host, (file, consent) => {
+    checks.push({ file, consent });
+    return state.allow && !denied.has(file) && (!consent || consent === grant);
+  });
+  runtime.taskScope = review;
+  const cards: Pick<TaskCards, 'list' | 'check' | 'conflict' | 'conflictReader' | 'retry' | 'revision'> = review;
   const show = (root = new ViewElement()) => {
     root.empty();
     renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), cards as TaskCards);
@@ -849,8 +856,125 @@ async function conflictPage(count = 2, other = path) {
   };
   const actions = (root: ViewElement, name: string) => root.all().filter(el => el.tag === 'button' && el.text === name);
   const settle = () => new Promise<void>(resolve => setImmediate(resolve));
-  return { counts, runtime, host, state, content, show, actions, settle };
+  return { counts, checks, denied, review, runtime, host, state, content, show, actions, settle };
 }
+
+test('a conflict group checks each path and grant once per synchronous authorization step', async () => {
+  for (const count of [1, 50]) {
+    for (const grant of [undefined, 'brief']) {
+      const { checks, show, actions, settle } = await conflictPage(count, path, grant);
+      const root = show();
+      await settle();
+      assert.equal(actions(root, 'Review current version').length, count);
+      assert.equal(checks.filter(check => !check.consent).length, 5);
+      assert.equal(checks.filter(check => check.consent === 'brief').length, grant ? 3 : 0);
+      checks.length = 0;
+      show(root);
+      await settle();
+      assert.equal(checks.length, grant ? 8 : 5);
+    }
+  }
+});
+
+test('revoking a finished target while another is pending withholds every current line', async () => {
+  const other = 'Work/Other.md';
+  const { review, host, content, denied, show, settle, actions, runtime } = await conflictPage(4, other);
+  let finish!: (text: string) => void;
+  const pending = new Promise<string>(resolve => { finish = resolve; });
+  host.read = async file => file === other ? pending : content(' with Ana');
+  const root = show();
+  await settle();
+  assert.match(root.text, /Checking the task line/);
+  assert.doesNotMatch(root.text, /Task \d|When approved|with Ana|Work\//);
+  denied.add(path);
+  finish(content(' with Bob'));
+  await settle();
+  assert.doesNotMatch(root.text, /Current line|with Ana|with Bob|Review current version/);
+  assert.ok(review.changed(path));
+  show(root);
+  assert.equal(root.text, '');
+  denied.clear();
+  show(root);
+  await settle();
+  assert.equal(actions(root, 'Review current version').length, 4);
+  denied.add(other);
+  actions(root, 'Review current version')[0]!.click();
+  await settle();
+  assert.equal(runtime.pendingCount(), 0);
+  assert.match(root.text, /Cannot verify this task/);
+  assert.doesNotMatch(root.text, /Task \d|with Ana|with Bob|Review current version/);
+});
+
+test('a live content exclusion hides every current line before cached access changes', async () => {
+  const other = 'Work/Other.md';
+  const { host, show, settle, actions } = await conflictPage(4, other);
+  host.allowTaskEdit = file => file !== other;
+  const root = show();
+  await settle();
+  assert.doesNotMatch(root.text, /Task \d|Current line|with Ana|Review current version/);
+  assert.equal(actions(root, 'Check again').length, 1);
+  host.allowTaskEdit = () => true;
+  actions(root, 'Check again')[0]!.click();
+  await settle();
+  assert.equal(actions(root, 'Review current version').length, 4);
+});
+
+test('a group stays hidden when a sibling read fails after denial or another target loses access during preview', async () => {
+  const other = 'Work/Other.md';
+  for (const during of [true, false]) {
+    const { host, actions, denied, show, content, runtime, settle } = await conflictPage(4, other);
+    if (!during) host.allowTaskEdit = file => file !== other;
+    const root = show();
+    await settle();
+    const read = host.read;
+    const late = Promise.withResolvers<string>();
+    host.read = async file => file === other ? late.promise : content(' with Ana');
+    host.allowTaskEdit = () => true;
+    actions(root, during ? 'Review current version' : 'Check again')[0]!.click();
+    await settle();
+    if (during) denied.add(path);
+    late.reject(new Error('Read failed'));
+    await settle();
+    assert.equal(runtime.pendingCount(), 0);
+    assert.doesNotMatch(root.text, /Task \d|When approved|with Ana|Work\//);
+    assert.equal(actions(root, 'Check again').length, 1);
+    denied.clear();
+    host.read = read;
+    actions(root, 'Check again')[0]!.click();
+    await settle();
+    assert.equal(actions(root, 'Review current version').length, 4);
+  }
+});
+
+test('a replacement preview and a single-row recheck validate every sibling against live contents', async () => {
+  const other = 'Work/Other.md';
+  for (const unavailable of [false, true]) {
+    const { host, content, show, settle, actions, runtime, state } = await conflictPage(4, other);
+    const root = show();
+    await settle();
+    const before = state.text;
+    const reads: string[] = [];
+    host.read = async file => {
+      reads.push(file);
+      if (file !== other) return before;
+      if (unavailable) throw new Error('Not ready');
+      return content(' private');
+    };
+    host.allowTaskEdit = (_file, text) => !text.includes(' private');
+    actions(root, 'Review current version')[0]!.click();
+    await settle();
+    assert.equal(runtime.pendingCount(), 0);
+    assert.equal(state.text, before);
+    assert.deepEqual(reads, [path, other]);
+    assert.match(root.text, /Cannot verify this task/);
+    assert.doesNotMatch(root.text, /Task \d|with Ana|Review current version/);
+    actions(root, 'Check again')[0]!.click();
+    await settle();
+    assert.deepEqual(reads, [path, other, path, other]);
+    assert.equal(actions(root, 'Review current version').length, 0);
+    assert.doesNotMatch(root.text, /private/);
+  }
+});
 
 test('one conflict render shares the current note and parsed positions across all 50 rows', async () => {
   const { counts, state, content, show, actions, settle } = await conflictPage(50);
@@ -875,7 +999,7 @@ test('each conflict target is read independently and a failed group can be reche
   const reads: string[] = [];
   host.read = async file => {
     reads.push(file);
-    if (file === other && reads.length <= 2) throw new Error('Unavailable');
+    if (file === other && reads.length <= 4) throw new Error('Unavailable');
     return content(file === path ? ' with Ana' : ' with Bob');
   };
   const root = show();
@@ -884,11 +1008,18 @@ test('each conflict target is read independently and a failed group can be reche
   assert.equal(counts.splits, 1);
   assert.equal(actions(root, 'Check again').length, 2);
   assert.equal(actions(root, 'Review current version').length, 2);
+  assert.doesNotMatch(root.text, /Task [13]|Work\/Other/);
   actions(root, 'Check again')[0]!.click();
   await settle();
-  assert.deepEqual(reads, [path, other, other]);
-  assert.match(root.text, /Task 0 with Ana.*Task 1 with Bob.*Task 2 with Ana/s);
-  assert.doesNotMatch(root.text, /Task 1 with Ana|Task 3 with Bob/);
+  assert.deepEqual(reads, [path, other, path, other]);
+  assert.equal(actions(root, 'Review current version').length, 2);
+  assert.equal(actions(root, 'Check again').length, 2);
+  assert.doesNotMatch(root.text, /Task [13]|Work\/Other/);
+  actions(root, 'Check again')[0]!.click();
+  await settle();
+  assert.deepEqual(reads, [path, other, path, other, path, other]);
+  assert.match(root.text, /Task 0 with Ana.*Task 1 with Bob.*Task 2 with Ana.*Task 3 with Bob/s);
+  assert.doesNotMatch(root.text, /Task [13] with Ana|Task [02] with Bob/);
 });
 
 test('access revoked during a shared conflict read hides every current line', async () => {
@@ -902,8 +1033,8 @@ test('access revoked during a shared conflict read hides every current line', as
   const root = show();
   await settle();
   assert.deepEqual(counts, { reads: 1, splits: 0 });
-  assert.equal(actions(root, 'Check again').length, 2);
-  assert.doesNotMatch(root.text, /Current line|with Ana|Review current version/);
+  assert.equal(actions(root, 'Check again').length, 1);
+  assert.doesNotMatch(root.text, /Task \d|Current line|with Ana|Review current version/);
 });
 
 test('overlapping renders cannot share old reads and a replacement preview always checks again', async () => {
@@ -911,8 +1042,11 @@ test('overlapping renders cannot share old reads and a replacement preview alway
   let finish!: (text: string) => void;
   const old = new Promise<string>(resolve => { finish = resolve; });
   const read = host.read;
-  host.read = () => old;
+  let started = false;
+  host.read = () => { started = true; return old; };
   const root = show();
+  await settle();
+  assert.ok(started);
   host.read = read;
   state.text = content(' with Bob');
   show(root);

@@ -8,6 +8,7 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
     const { metafile, outputFiles } = await build({ ...builds[target], write: false, metafile: true });
     const inputs = Object.keys(metafile.inputs).filter(file => /^src\/(bot\/|locales\/bot\.)/.test(file));
     const bundle = outputFiles[0]!.text;
+    assert.equal(bundle.includes('tangrow-bot-candy'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('Recovered Bot lookup'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('Confirmed a work habit'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('tangrow_bot_log:v1:'), target === 'ownerBuildOptions');

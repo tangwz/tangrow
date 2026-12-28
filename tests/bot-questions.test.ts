@@ -548,7 +548,8 @@ test('history cannot substitute for general folder consent, chat, selected sourc
   await assert.rejects(q.send(stale, 'history'));
   await assert.rejects(q.send(await q.prepare(prior), 'history'));
   assert.deepEqual(sent, []);
-  assert.ok(await bot.confirm(await bot.review(), { ...bot.grants!, memory: true }));
+  const access = { ...bot.grants!, memory: true };
+  assert.ok(await bot.confirm(await bot.review(access), access));
   const result = await q.send(await q.prepare({ ...prior, goal: '我的偏好是什么？' }), 'history');
   assert.equal(result.outcome?.state, 'done');
   assert.match(sent[0]!, /short/);

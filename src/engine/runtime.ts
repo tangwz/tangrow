@@ -644,7 +644,7 @@ export class EngineRuntime {
   declare wakeTasks?: () => void;
   declare deferTask?: (id: string) => void;
   declare taskDraft?: string;
-  declare taskScope?: Pick<ReturnType<typeof import('./task-review').taskReview>, 'visible' | 'changed' | 'revision'>;
+  declare taskScope?: Pick<ReturnType<typeof import('./task-review').taskReview>, 'visible' | 'history' | 'changed' | 'revision'>;
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */

@@ -24,7 +24,8 @@ test('localized project references preserve row positions, raw bytes and trailin
   const body = before + atlas + '  \t\r\n- One\n## ' + localized + ' · Birch\t \n- Two';
   const content = body.replace('Atlas', 'Atlas' + mark(reference)).replace('Birch', 'Birch' + mark(other));
   assert.deepEqual(projectReferences(content), {
-    body, refs: new Map([['Atlas', reference], ['Birch', other]]), ambiguous: new Set()
+    body, refs: new Map([['Atlas', reference], ['Birch', other]]), ambiguous: new Set(),
+    occupied: new Set([reference.slice(0, 64), other.slice(0, 64)])
   });
   const groups = sections(content);
   assert.deepEqual(groups.map(g => [g.title, g.start, g.end]), [
@@ -45,7 +46,7 @@ test('malformed references never grant a project or become ordinary comments', (
     ' ' + token, token + token, token + ' tail', ' <!-- another comment -->'
   ]) {
     const content = before + atlas + suffix;
-    assert.deepEqual(projectReferences(content), { body: content, refs: new Map(), ambiguous: new Set(['atlas']) });
+    assert.deepEqual(projectReferences(content), { body: content, refs: new Map(), ambiguous: new Set(['atlas']), occupied: new Set() });
     assert.deepEqual(sections(content), []);
     assert.equal(projectHeadingEdit(content, 'Atlas', 'Harbor'), null);
   }
@@ -103,6 +104,7 @@ test('one project fingerprint cannot authorize two names, even with different bi
   const owners = projectReferences(body);
   assert.deepEqual(owners.ambiguous, new Set(['atlas', 'harbor']));
   assert.deepEqual(owners.refs, new Map([['Birch', other]]));
+  assert.deepEqual(owners.occupied, new Set([reference.slice(0, 64), other.slice(0, 64)]));
   assert.deepEqual(sections(body).map(s => s.title), ['Project · Birch']);
   assert.equal(projectHeadingEdit(body, 'Harbor', 'Bay'), null);
   assert.equal(projectHeadingEdit(first + '\n' + second, 'Harbor', 'Harbor', updated), null);

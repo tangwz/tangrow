@@ -66,7 +66,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   let pending = seed;
   let busy = false;
   let mounted: MemoryPage | 'hidden' | undefined;
-  let approval: HTMLElement | undefined;
+  type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
+  let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
   let loadedRevision: string | undefined;
   let reading = false;
@@ -113,9 +114,17 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function checkAccess() {
     const state = access();
     if (!state) return false;
+    const revised = state.revision !== loadedRevision;
+    const moved = !busy && approval?.project?.sameProject?.() === false;
+    if (!busy && approval?.project && (revised || moved)) {
+      approval.card.remove();
+      approval = undefined;
+      syncActions();
+      status.textContent = t('Project or access changed.');
+    }
     if (!reading && !busy) {
       if (mounted === 'hidden') void refresh();
-      else if (state.revision !== loadedRevision && idle()) void refresh(undefined, true);
+      else if ((revised || moved) && idle()) void refresh(undefined, true);
     }
     return true;
   }
@@ -205,18 +214,19 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       }
       preview.empty();
     }
-    function confirmAction(card: HTMLElement, label: string, apply: () => Promise<void>, opener?: HTMLButtonElement) {
-      approval = card;
+    function confirmAction(card: HTMLElement, label: string, apply: () => Promise<void>, project?: ProjectReview) {
+      approval = { card, project };
       syncActions();
       const bar = card.createDiv({ cls: 'tangrow-bot-actions' });
       button(bar, t('Cancel'), () => {
-        if (busy || approval !== card || !current(page)) return;
+        if (busy || approval?.card !== card || !current(page)) return;
         cancel();
         changed();
-        opener?.focus();
+        project?.opener.focus();
       });
       button(bar, label, async () => {
-        if (busy || approval !== card || !current(page)) return;
+        if (busy || approval?.card !== card || !current(page)) return;
+        if (project && (!checkAccess() || approval?.card !== card)) return;
         lock(true);
         try { await apply(); }
         catch { warn(); }
@@ -252,7 +262,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
           else if (!link.linked) status.textContent = t('Project note restored.');
           else status.textContent = restore ? t('Project memory unlinked and project note restored.') : t('Project memory unlinked.');
           await refresh();
-        }, open);
+        }, { opener: open, sameProject: link.sameProject });
+        checkAccess();
       });
       cleanOnly.push(open);
     }

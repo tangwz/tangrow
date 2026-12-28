@@ -140,12 +140,16 @@ function changeSetState(entry: StoredChangeSet): string {
 
 function renderChangeSet(list: HTMLElement, entry: StoredChangeSet, host: EngineReviewHost, ui: SidebarUI, onResult?: (outcome: Outcome) => void): void {
   const record = entry.record;
-  ownerBot: if (host.engine.taskScope && !host.engine.taskScope.visible(record.changes)) return;
+  let items = Object.values(record.items);
+  ownerBot: if (host.engine.taskScope && record.changes.some(change => change.kind === 'edit-task')) {
+    const visible = host.engine.taskScope.history(record);
+    if (!visible.length) return;
+    items = visible.flatMap(change => record.items[change.id] ?? []);
+  }
   const row = list.createDiv({ cls: 'tangrow-engine-history-row', attr: { role: 'listitem' } });
   const heading = row.createDiv({ cls: 'tangrow-engine-history-heading' });
   heading.createEl('strong', { text: ui.t(TASK_LABELS[record.taskId] ?? record.taskId) });
   heading.createSpan({ cls: 'tangrow-muted', text: new Date(record.appliedAt).toLocaleString(host.settings.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) });
-  const items = Object.values(record.items);
   const done = items.filter((item) => item.status === 'done').length;
   const paused = items.filter((item) => item.status === 'paused').length;
   const undone = items.filter((item) => item.undo === 'done').length;
@@ -782,11 +786,8 @@ export class TangrowEngineReview extends ItemView {
 
   private renderOutcome(root: HTMLElement, outcome: Outcome): void {
     const entry = this.host.engine.changeSet(outcome.changeSetId);
-    ownerBot: if (entry && this.host.engine.taskScope) {
-      const { items, changes } = entry.record;
-      if (!this.host.engine.taskScope.visible(changes)
-        || !this.host.engine.taskScope.visible(changes.filter(c => items[c.id]?.status === 'paused'), true)) return;
-    }
+    ownerBot: if (entry && this.host.engine.taskScope
+      && this.host.engine.taskScope.history(entry.record).length !== entry.record.changes.length) return;
     const box = root.createDiv({ cls: 'tangrow-engine-outcome', attr: { role: 'status' } });
     const targets = new Map(entry?.record.changes.map((change) => [change.id, change]) ?? []);
     const describe = (id: string): string => {

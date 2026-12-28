@@ -5,7 +5,7 @@ import { taskLines } from './context-rules';
 import { PROPOSAL_TTL_MS } from './runs';
 import type { EngineRuntime } from './runtime';
 import { patchedContent, taskPatch } from './task-patch';
-import type { Change, EditTaskChange, EngineHost, PauseReason } from './types';
+import type { Change, ChangeSetRecord, EditTaskChange, EngineHost, PauseReason } from './types';
 
 export interface TaskCard {
   id: string;
@@ -24,6 +24,11 @@ export interface PlanConflict {
   current: string;
   preview?: () => Promise<void>;
 }
+
+export type ConflictReader = (id: string, requested: ReadonlySet<string>, denied: () => void) => Promise<{
+  rows: ReadonlyMap<string, PlanConflict>;
+  unavailable: ReadonlySet<string>;
+} | undefined>;
 
 function identity(label: string) {
   const block = /\s+\^([a-z0-9-]+)\s*$/iu.exec(label)?.[1];
@@ -81,15 +86,26 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
   const watched = new Map<string, { path: string; consent?: string; allowed: boolean }>();
   let last = engine.revision;
   let revision = 0;
-  function allowed(path: string, consent?: string) {
-    const key = JSON.stringify([path, consent]);
-    const current = canRead(path, consent);
-    if (!watched.has(key)) watched.set(key, { path, consent, allowed: current });
-    return current;
+  function accessCheck() {
+    const checked = new Map<string, boolean>();
+    return (path: string, consent?: string) => {
+      const key = JSON.stringify([path, consent]);
+      const previous = checked.get(key);
+      if (previous !== undefined) return previous;
+      const current = canRead(path, consent);
+      checked.set(key, current);
+      if (!watched.has(key)) watched.set(key, { path, consent, allowed: current });
+      return current;
+    };
   }
-  function visible(changes: readonly Change[], proposal = false) {
+  function visible(changes: readonly Change[], proposal = false, allowed = accessCheck()) {
     return changes.every(c => c.kind !== 'edit-task' || (allowed(c.target, proposal ? c.briefConsent : undefined)
       && (c.edit.kind !== 'link' || allowed(c.edit.path))));
+  }
+  function history(record: ChangeSetRecord, allowed = accessCheck()) {
+    if (!visible(record.changes, false, allowed)) return [];
+    return record.changes.filter(c => c.kind !== 'edit-task' || record.items[c.id]?.status !== 'paused'
+      || !c.briefConsent || allowed(c.target, c.briefConsent));
   }
   function changed(path?: string) {
     for (const item of watched.values()) {
@@ -106,31 +122,38 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     return revision;
   }
 
-  function eligible(id: string, changeId: string) {
+  function eligible(id: string, requested: ReadonlySet<string>) {
     const entry = engine.changeSet(id);
     if (!entry || entry.source !== 'bot' || !engine.ownDevice(entry)) return;
     const { record } = entry;
-    const item = record.items[changeId];
-    const change = record.changes.find(c => c.id === changeId);
-    if (record.state !== 'applied' || record.taskId !== 'edit-task' || !host.taskNow || !taskWindowOpen(record, host.taskNow())
-      || item?.status !== 'paused' || item.pause !== 'conflict' || change?.kind !== 'edit-task' || change.relaySchedule
-      || change.edit.kind !== 'date' || change.edit.marker !== '⏳' || !change.edit.date
-      || record.renamedFrom?.[change.target] || !visible(record.changes) || !canRead(change.target, change.briefConsent) || (host.taskReady && host.taskReady(change) !== 'ready')
-      || (change.briefConsent && !host.allowBriefPlan?.(change.briefConsent, change.edit))) return;
-    return change;
+    const allowed = accessCheck();
+    if (record.state !== 'applied' || record.taskId !== 'edit-task' || !visible(record.changes, false, allowed)) return;
+    const active = host.taskNow && taskWindowOpen(record, host.taskNow());
+    const rows = new Map<string, EditTaskChange>();
+    const targets = new Set<string>();
+    for (const change of record.changes) {
+      if (change.kind !== 'edit-task') continue;
+      targets.add(change.target);
+      if (change.edit.kind === 'link') targets.add(change.edit.path);
+      const item = record.items[change.id];
+      if (!requested.has(change.id)) continue;
+      if (item?.status !== 'paused' || item.pause !== 'conflict' || !allowed(change.target, change.briefConsent)) return;
+      if (!active || change.relaySchedule || change.edit.kind !== 'date' || change.edit.marker !== '⏳' || !change.edit.date
+        || record.renamedFrom?.[change.target] || (host.taskReady && host.taskReady(change) !== 'ready')
+        || (change.briefConsent && !host.allowBriefPlan?.(change.briefConsent, change.edit))) continue;
+      rows.set(change.id, change);
+    }
+    return { rows, targets };
   }
 
   async function readNote(path: string) {
     const content = await host.read(path);
-    if (content === null || !canRead(path) || !host.allowTaskEdit?.(path, content)) return;
-    return planNote(host, content);
+    if (content === null) return;
+    if (!canRead(path) || !host.allowTaskEdit?.(path, content)) return { denied: true };
+    return { note: planNote(host, content) };
   }
 
-  async function inspect(id: string, changeId: string, read = readNote) {
-    const change = eligible(id, changeId);
-    if (!change) return;
-    const note = await read(change.target);
-    if (!note || eligible(id, changeId)?.target !== change.target) return;
+  function inspectRow(change: EditTaskChange, note: ReturnType<typeof planNote>) {
     const line = change.line - note.offset;
     const current = note.rows[line];
     if (!current || !note.positions.has(line)) return;
@@ -140,13 +163,38 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     return { current, change, content: note.content, patch: canPreview ? patch : null };
   }
 
-  async function conflict(id: string, changeId: string, read: typeof readNote): Promise<PlanConflict | undefined> {
-    const shown = await inspect(id, changeId, read);
-    if (!shown) return;
+  async function inspect(id: string, requested: ReadonlySet<string>, read = readNote) {
+    const before = eligible(id, requested);
+    if (!before) return;
+    const notes = new Map(await Promise.all(Array.from(before.targets, async path =>
+      [path, await read(path).catch(() => undefined)] as const)));
+    const after = eligible(id, requested);
+    if (!after || after.targets.size !== notes.size || [...after.targets].some(target => !notes.has(target))) return;
+    const unavailable = new Set<string>();
+    for (const [path, result] of notes) {
+      if (result?.denied) return;
+      if (!result) unavailable.add(path);
+    }
+    const rows = new Map<string, NonNullable<ReturnType<typeof inspectRow>>>();
+    for (const [changeId, change] of after.rows) {
+      const note = notes.get(change.target)?.note;
+      if (!note || before.rows.get(changeId)?.target !== change.target) continue;
+      const row = inspectRow(change, note);
+      if (row) rows.set(changeId, row);
+    }
+    return { rows, unavailable };
+  }
+
+  function conflict(id: string, shown: NonNullable<ReturnType<typeof inspectRow>>, denied?: () => void): PlanConflict {
     const { current, change } = shown;
     if (!shown.patch) return { current };
     return { current, preview: async () => {
-      const fresh = await inspect(id, changeId);
+      const latest = await inspect(id, new Set([change.id]));
+      if (!latest || latest.unavailable.size) {
+        denied?.();
+        throw new Error('Cannot verify all targets');
+      }
+      const fresh = latest.rows.get(change.id);
       if (!fresh?.patch || fresh.current !== current || fresh.change.target !== change.target
         || patchedContent(host, fresh.content, { ...change, ...fresh.patch }) === null) throw new Error('Review changed');
       const match = TASK_LINE.exec(current)!;
@@ -156,17 +204,18 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
   }
 
   return {
-    visible, changed, revision: version,
+    visible: (changes: readonly Change[], proposal = false) => visible(changes, proposal),
+    history: (record: ChangeSetRecord) => history(record), changed, revision: version,
     list(): TaskCard[] {
       const cards: TaskCard[] = [];
+      const allowed = accessCheck();
       for (const entry of engine.changeSets().reverse()) {
         const { record } = entry;
         if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !engine.ownDevice(entry)
-          || !visible(record.changes) || record.state === 'applying' || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
-        const edits = record.changes.flatMap(change => {
+          || record.state === 'applying' || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
+        const edits = history(record, allowed).flatMap(change => {
           if (change.kind !== 'edit-task') return [];
           const item = record.items[change.id];
-          if (item?.status === 'paused' && change.briefConsent && !allowed(change.target, change.briefConsent)) return [];
           return [{ change, restored: item?.undo === 'done', paused: item?.status !== 'done',
             skipped: item?.undo === 'skipped', reason: item?.status === 'paused' ? item.pause : undefined }];
         });
@@ -181,7 +230,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       }
       for (const entry of engine.proposals()) {
         const { proposal } = entry;
-        if (proposal.source !== 'bot' || !['edit-task', 'complete-project'].includes(proposal.taskId) || !visible(proposal.changes, true)) continue;
+        if (proposal.source !== 'bot' || !['edit-task', 'complete-project'].includes(proposal.taskId) || !visible(proposal.changes, true, allowed)) continue;
         const project = proposal.taskId === 'complete-project' ? { target: proposal.changes[0]!.target,
           changeId: proposal.changes[0]!.id, paused: false, skipped: false } : undefined;
         const selected = engine.checkedItems(proposal.id);
@@ -203,8 +252,12 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       engine.check(id, selected);
       return true;
     },
-    conflict: (id: string, changeId: string) => conflict(id, changeId, readNote),
-    conflictReader() {
+    async conflict(id: string, changeId: string) {
+      const group = await inspect(id, new Set([changeId]));
+      const row = group?.rows.get(changeId);
+      return row && !group?.unavailable.size ? conflict(id, row) : undefined;
+    },
+    conflictReader(): ConflictReader {
       const pending = new Map<string, ReturnType<typeof readNote>>();
       function read(path: string) {
         let note = pending.get(path);
@@ -214,7 +267,13 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
         }
         return note;
       }
-      return (id: string, changeId: string) => conflict(id, changeId, read);
+      return async (id, requested, denied) => {
+        const group = await inspect(id, requested, read);
+        if (!group) return;
+        const rows = new Map<string, PlanConflict>();
+        for (const [key, shown] of group.rows) rows.set(key, conflict(id, shown, denied));
+        return { rows, unavailable: group.unavailable };
+      };
     },
     async retry(id: string) {
       const entry = engine.changeSet(id);

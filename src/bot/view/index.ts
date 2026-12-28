@@ -10,25 +10,22 @@ import { relayCard, stepLabel } from './relay';
 import { followCard } from './follow-up';
 import { taskActions } from './tasks';
 import { BotPanel } from './panel';
+import { botIcon, candyIcon } from './icon';
 import { singleTab } from './tab';
 
 const TYPE = 'tangrow-bot';
-const ICON = 'tangrow-bot-sprout';
-const SPROUT = '<g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">'
-  + '<path d="M29 12h42a20 20 0 0 1 20 20v26a20 20 0 0 1-20 20H49L26 92V78A20 20 0 0 1 9 58V32a20 20 0 0 1 20-20Z"/>'
-  + '<path d="M50 63V49C50 35 61 29 74 29C74 43 66 51 50 51ZM50 54C34 54 27 46 27 35C40 35 50 41 50 54Z"/></g>';
 
 export function registerTab(host: ViewHost, bot: Bot) {
   registerLabels();
   const t = translator(host.language);
-  host.registerIcon(ICON, SPROUT);
+  host.registerIcon(botIcon, candyIcon);
   const removal = new EventTarget();
   let disposed = false;
   class BotView extends host.ItemView {
     private panel?: BotPanel;
     getViewType() { return TYPE; }
     getDisplayText() { return t('Bot'); }
-    getIcon() { return ICON; }
+    getIcon() { return botIcon; }
     async onOpen() {
       if (disposed) return;
       this.panel = new BotPanel(this, host, bot, removal);
@@ -89,7 +86,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       control = status.createEl('button', { cls: 'clickable-icon', attr: { type: 'button' } });
       if (host.menu) control.setAttribute('aria-haspopup', 'menu');
       unsubscribe = host.subscribe?.(updateLabel);
-      host.setIcon(control, ICON);
+      host.setIcon(control, botIcon);
       control.addEventListener('click', event => {
         if (!bot.established || disposed) return;
         if (!host.menu) { void openResults(); return; }
@@ -133,7 +130,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       const page = bot.briefs.page(false);
       if (page) return { label: t('Today’s brief · {count} important', { count: page.urgent }), open: openResults };
     },
-    icon: ICON,
+    icon: botIcon,
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },

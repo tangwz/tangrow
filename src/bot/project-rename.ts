@@ -180,6 +180,7 @@ interface ProjectDisconnect {
   synced: boolean;
   linked: boolean;
   restore?: string;
+  sameProject?(): boolean;
   disconnect(restore: boolean): Promise<boolean | 'retained' | 'check'>;
 }
 
@@ -194,17 +195,19 @@ interface BindingReview {
 }
 
 function disconnectAction(review: BindingReview, name: string, linked: boolean,
-  local: ReturnType<typeof projectMarker>, restore?: Assignment): ProjectDisconnect {
+  local: ReturnType<typeof projectMarker>, restore?: Assignment, sameProject?: () => boolean): ProjectDisconnect {
   const { host, pending, assignments, grant, target, body, authorized } = review;
   const port = host.memory!;
   const disconnect = async (removeId: boolean) => {
-    const active = () => authorized() && port.path() === target && (!local || local.current());
+    const current = () => authorized() && port.path() === target && sameProject?.() !== false;
+    const active = () => current() && (!local || local.current());
     if (!active() || removeId && !restore || !removeId && !linked && !local
       || await port.read(target, grant) !== body || !active()) return false;
     const retired = retireProject(host, name);
     if (!retired) return false;
+    host.ui?.refresh?.();
     if (local) return true;
-    const valid = () => authorized() && port.path() === target && retired.current();
+    const valid = () => current() && retired.current();
     let expected = body;
     if (linked) {
       const edit = projectHeadingEdit(body, name, name, unlinkedProject);
@@ -233,7 +236,7 @@ function disconnectAction(review: BindingReview, name: string, linked: boolean,
       return true;
     } catch { return 'check' as const; }
   };
-  return { synced: linked, linked: linked || !!local, restore: restore?.path,
+  return { synced: linked, linked: linked || !!local, restore: restore?.path, sameProject,
     disconnect: async removeId => serializeFacts(host, () => disconnect(removeId)) };
 }
 
@@ -247,7 +250,6 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
   if (!port || !index.ready) return actions;
   const target = port.path();
   const owners = projectReferences(body);
-  const bound = new Set([...owners.refs.values()].map(ref => ref.slice(0, 64)));
   const archived = archivedProjectNames(index);
   const review = { host, pending, assignments, grant, target, body, authorized };
   const memoryFile = port.inspect?.(target)?.file;
@@ -264,17 +266,22 @@ function reviewBindings(host: BotHost, pending: Set<Permit>, assignments: Map<st
     const restore = assignment && assignment.grant === grant && assignment.target === target && assignment.memoryFile === memoryFile
       && assignment.project === project?.path && assignment.undo.current()
       && (!linked || assignment.reference === reference) && marker?.fingerprint === digest(assignment.id)
-      && ![...owners.refs].some(([other, ref]) => other !== name && ref.slice(0, 64) === marker.fingerprint)
+      && (linked || !owners.occupied.has(marker.fingerprint))
       ? assignment : undefined;
-    if (linked || local || restore) disconnects.set(title, disconnectAction(review, name, linked, local, restore));
+    const lookup = index.projectObject;
+    const location = project?.path;
+    const instance = location && lookup?.(location);
+    if (linked || local || restore) {
+      const sameProject = location && lookup && instance ? () => lookup(location) === instance : undefined;
+      disconnects.set(title, disconnectAction(review, name, linked, local, restore, sameProject));
+    }
     if (linked || !project || !allowed || !marker) continue;
     const note = project.notePath;
-    if (marker.fingerprint && bound.has(marker.fingerprint)) continue;
+    if (marker.fingerprint && owners.occupied.has(marker.fingerprint)) continue;
     const initial = note ? index.notes.find(n => n.path === note)?.fields : undefined;
     const identify = note && !marker.fingerprint && port.identify ? note : undefined;
     const synced = !!(identify || marker.fingerprint);
     if (!synced && (!marker.pending || archived(name) || reference === unlinkedProject)) continue;
-    const instance = index.projectObject?.(project.path);
     const original = note && host.note(note)?.revision;
     unconfirmed.set(title, { path: project.path, identify, synced, confirm: async () => serializeFacts(host, async () => {
       let assigned: string | undefined;

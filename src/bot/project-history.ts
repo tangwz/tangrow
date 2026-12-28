@@ -90,6 +90,14 @@ function readMarker(host: Storage, name: string) {
   } catch {}
 }
 
+export function watchProjectMarker(host: Storage, name: string) {
+  const marker = readMarker(host, name);
+  return () => {
+    const latest = readMarker(host, name);
+    return !!marker && !!latest && latest.state === marker.state;
+  };
+}
+
 export function historyBoundary(host: Storage, index: BotIndex, name: string, reference?: string) {
   if (reference === unlinkedProject) return;
   if (reference) {

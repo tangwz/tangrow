@@ -270,7 +270,7 @@
   "No existing memory.": "还没有可用的记忆。",
   "No recent log facts.": "还没有可用的日志事实。",
   "A brief can include relevant memory and up to 60 facts from the latest log before today. Questions and assignments can use older logs.": "简报可带上相关记忆，以及今天之前最近一篇日志的事实，最多 60 行。提问和交办还可以查找更早的日志。",
-  "Unchecking a source excludes it until you allow it again. The files stay in your vault.": "取消勾选会持续排除这类内容，原文件保留。可在设置中重新允许。",
+  "Uncheck a source to exclude it. Select it again for a local preview before saving access. The files stay in your vault.": "取消勾选即可排除该来源，原文件保留。重新勾选后，可先在本机预览，再保存授权。",
   "Ordinary note folders": "选择普通笔记目录",
   "0 folders. Ordinary note text stays private.": "0 个文件夹，不读普通笔记正文。",
   "Folders ({folders}) · Notes ({count}). Bot can use their text as needed.": "已选 {folders} 个文件夹，{count} 篇笔记。可按需使用正文。",

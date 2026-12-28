@@ -91,8 +91,8 @@ function projectIndex(content: string) {
 }
 
 export function projectReferences(content: string) {
-  const { body, refs, ambiguous } = projectIndex(content);
-  return { body, refs, ambiguous };
+  const { body, refs, ambiguous, owners } = projectIndex(content);
+  return { body, refs, ambiguous, occupied: new Set(owners.keys()) };
 }
 
 export function projectMove(edit: MemoryEdit) {

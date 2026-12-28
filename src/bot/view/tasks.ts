@@ -1,4 +1,4 @@
-import type { TaskCard } from '../../engine/task-review';
+import type { ConflictReader, PlanConflict, TaskCard } from '../../engine/task-review';
 import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
@@ -18,8 +18,13 @@ function taskSession(tasks: TaskCards) {
   return state;
 }
 
-function renderConflict(parent: HTMLElement, t: Translate, tasks: TaskCards, id: string,
-  { change }: TaskCard['edits'][number], state: TaskCardState, initial?: TaskCards['conflict']) {
+function planConflict({ change, reason }: TaskCard['edits'][number]) {
+  return reason === 'conflict' && !change.relaySchedule
+    && change.edit.kind === 'date' && change.edit.marker === '⏳' && !!change.edit.date;
+}
+
+function renderConflict(parent: HTMLElement, t: Translate, id: string, { change }: TaskCard['edits'][number],
+  state: TaskCardState, live: PlanConflict | undefined, retry: () => void) {
   const key = JSON.stringify([id, change.id]);
   note(parent, taskPosition(change) + ' · ' + t('When approved'));
   parent.createEl('pre', { cls: 'tangrow-engine-diff', text: change.original });
@@ -39,44 +44,77 @@ function renderConflict(parent: HTMLElement, t: Translate, tasks: TaskCards, id:
     state.handled.set(key, 'skipped');
     handled();
   });
-  async function inspect(read?: TaskCards['conflict']) {
-    current.empty();
-    note(current, t('Checking the task line…')).setAttribute('role', 'status');
-    const live = await (read ? read(id, change.id) : tasks.conflict(id, change.id)).catch(() => undefined);
-    if (row.isConnected === false || state.handled.has(key)) return;
-    current.empty();
-    if (!live) {
-      note(current, t('Cannot verify this task. Check the note and access.'));
-      button(current, t('Check again'), inspect);
-      return;
-    }
-    note(current, t('Current line'));
-    current.createEl('pre', { cls: 'tangrow-engine-diff', text: live.current });
-    const preview = live.preview;
-    if (!preview) { note(current, t('Check the task and dates in the note before scheduling again.')); return; }
-    note(current, t('Preview only the plan date. Your edits and deadline stay as written.'));
-    const use = button(actions, t('Review current version'), async () => {
-      if (row.inert || row.isConnected === false) return;
-      row.inert = true;
-      state.handled.set(key, 'reviewed');
-      try {
-        await preview();
-        handled();
-      } catch {
-        state.handled.delete(key);
-        use.remove();
-        note(current, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
-        button(current, t('Check again'), inspect);
-      } finally { row.inert = false; }
-    });
+  if (!live) {
+    note(current, t('Cannot verify this task. Check the note and access.'));
+    button(current, t('Check again'), retry);
+    return;
   }
-  void inspect(initial);
+  note(current, t('Current line'));
+  current.createEl('pre', { cls: 'tangrow-engine-diff', text: live.current });
+  const preview = live.preview;
+  if (!preview) { note(current, t('Check the task and dates in the note before scheduling again.')); return; }
+  note(current, t('Preview only the plan date. Your edits and deadline stay as written.'));
+  const use = button(actions, t('Review current version'), async () => {
+    if (row.inert || row.isConnected === false) return;
+    row.inert = true;
+    state.handled.set(key, 'reviewed');
+    try {
+      await preview();
+      handled();
+    } catch {
+      state.handled.delete(key);
+      use.remove();
+      note(current, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
+      button(current, t('Check again'), retry);
+    } finally { row.inert = false; }
+  });
 }
 
-function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
-  read?: TaskCards['conflict']) {
-  const { id, edits, undoable, reviewing, project } = entry;
+function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState, read?: ConflictReader) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+  let generation = 0;
+  function hide() {
+    generation++;
+    card.empty();
+    note(card, t('Cannot verify this task. Check the note and access.')).setAttribute('role', 'alert');
+    button(card, t('Check again'), () => retry(true));
+  }
+  function retry(requireAll = false) {
+    if (card.isConnected === false) return;
+    const current = tasks.list().find(item => item.id === entry.id);
+    if (!current) return hide();
+    void load(current, tasks.conflictReader?.(), requireAll);
+  }
+  async function load(current: TaskCard, reader?: ConflictReader, requireAll = false) {
+    const turn = ++generation;
+    const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
+    card.empty();
+    if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry);
+    note(card, t('Checking the task line…')).setAttribute('role', 'status');
+    const denied = () => { if (turn === generation) hide(); };
+    let group: Awaited<ReturnType<ConflictReader>>;
+    try {
+      if (reader) group = await reader(current.id, requested, denied);
+      else {
+        const rows = new Map<string, PlanConflict>();
+        for (const changeId of requested) {
+          const row = await tasks.conflict(current.id, changeId);
+          if (row) rows.set(changeId, row);
+        }
+        group = { rows, unavailable: new Set() };
+      }
+    } catch { return denied(); }
+    if (turn !== generation || card.isConnected === false) return;
+    if (!group || requireAll && group.unavailable.size) return hide();
+    card.empty();
+    fillCard(parent, card, t, tasks, current, state, retry, group);
+  }
+  void load(entry, read);
+}
+
+function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard,
+  state: TaskCardState, retry: () => void, group?: Awaited<ReturnType<ConflictReader>>) {
+  const { id, edits, undoable, reviewing, project } = entry;
   const pending = entry.state === 'pending';
   let selected = new Set(entry.selected ?? (project ? [project.changeId] : edits.map(e => e.change.id)));
   if (project) {
@@ -91,6 +129,11 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
   for (const item of edits) {
     const { change, paused, skipped, reason } = item;
     const row = card.createDiv({ cls: 'tangrow-bot-task-row' });
+    if (group?.unavailable.has(change.target) || change.edit.kind === 'link' && group?.unavailable.has(change.edit.path)) {
+      note(row, t('Cannot verify this task. Check the note and access.'));
+      button(row, t('Check again'), retry);
+      continue;
+    }
     if (pending) {
       const box = check(row, t('Include this task'), selected.has(change.id), on => {
         const next = new Set(selected);
@@ -108,9 +151,8 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
       box.setAttribute('aria-label', t('Include this task') + ' · ' + taskPosition(change) + ' · ' + change.original);
       box.disabled = !!reviewing;
     }
-    if (entry.state === 'applied' && reason === 'conflict' && !change.relaySchedule
-      && change.edit.kind === 'date' && change.edit.marker === '⏳' && change.edit.date) {
-      renderConflict(row, t, tasks, id, item, state, read);
+    if (entry.state === 'applied' && planConflict(item)) {
+      renderConflict(row, t, id, item, state, group?.rows.get(change.id), retry);
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);

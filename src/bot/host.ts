@@ -49,7 +49,7 @@ export interface TaskCards {
   list(): import('../engine/task-review').TaskCard[];
   check(id: string, before: ReadonlySet<string>, selected: ReadonlySet<string>): boolean;
   conflict(id: string, changeId: string): Promise<import('../engine/task-review').PlanConflict | undefined>;
-  conflictReader?(): TaskCards['conflict'];
+  conflictReader?(): import('../engine/task-review').ConflictReader;
   retry(id: string): Promise<void>;
   submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
   review(id: string): Promise<void>;
@@ -133,6 +133,7 @@ export interface BotHost {
   briefCounts?(allowed: ReadonlyMap<string, number>): { captures: number; proposals: number; cards: number; materials?: number };
   yesterdayJournal?(day: string): string;
   currentFields?(path: string): Promise<{ fields: Record<string, unknown> | null } | null>;
+  indexRevision?(): string;
   index(): BotIndex;
   note(path: string): { revision?: string; exclusions: ContextExclusions; fields?: Record<string, unknown> | null } | null;
   connections(): Connection[];

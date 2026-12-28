@@ -3,6 +3,7 @@ import { journalNotice, memoryPage } from './memory';
 import type { ItemView } from 'obsidian';
 import type { ChatSource } from '../../engine/chat';
 import type { Bot } from '../entry';
+import { visibleReview } from '../setup';
 import type { ViewHost } from '../host';
 import { QuestionView, type Conversation } from './question';
 import { assignments } from './assignments';
@@ -14,6 +15,7 @@ import { consent } from './consent';
 import { trialSettings } from './trial';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
+import { botIcon } from './icon';
 
 type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'start';
 
@@ -271,8 +273,8 @@ export class BotPanel {
       if (this.page !== 'ordinary') this.show('ordinary');
       this.chat.showConversations();
     });
-    const sprout = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
-    this.host.setIcon(sprout, 'sprout');
+    const avatar = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
+    this.host.setIcon(avatar, botIcon);
     if (nested) this.icon(bar, 'x', this.t('Close'), () => this.show(this.bot.established ? 'main' : 'ordinary'));
     else if (this.bot.established) this.icon(bar, 'settings', this.t('Bot settings'), () => this.show('settings'));
     else this.icon(bar, 'settings', this.t('Connection settings'), () => this.host.openSettings());
@@ -462,7 +464,7 @@ export class BotPanel {
     const status = note(body, this.t('Checking local sources…'));
     status.setAttribute('role', 'status');
     try {
-      const review = await this.bot.review();
+      let review = await this.bot.review();
       if (revision !== this.revision) return;
       status.remove();
       if (review.loading) {
@@ -471,17 +473,22 @@ export class BotPanel {
         button(body, this.t('Check again'), () => this.show('consent'));
         return;
       }
-      this.checkPreview = () => {
-        if (this.bot.previewCurrent(review)) return true;
+      let turn = 0;
+      const expire = () => {
+        this.bot.cancel(review);
         this.checkPreview = undefined;
         body.empty();
         note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
         button(body, this.t('Review again'), () => this.show('consent'));
         return false;
       };
+      this.checkPreview = () => this.bot.previewCurrent(review) || expire();
       if (!this.checkPreview()) return;
+      body.addEventListener('toggle', () => { if (revision === this.revision) this.checkPreview?.(); }, true);
       note(body, this.t('Read access does not approve task edits. Only your separate approval can change a task line.'));
-      consent(body, this.t, review, this.bot.grants, {
+      const saved = this.bot.grants;
+      let scope = { memory: saved?.memory ?? true, log: saved?.log ?? true };
+      consent(body, this.t, review, saved, {
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),
@@ -489,17 +496,32 @@ export class BotPanel {
         pile: this.bot.piles?.choice,
         work: this.bot.proactive?.choices,
         follow: this.bot.followUps.choice,
+        recheck: async (selected, show) => {
+          if (revision !== this.revision || !this.checkPreview?.()) return;
+          const request = ++turn;
+          const shared = { memory: scope.memory && selected.memory, log: scope.log && selected.log };
+          try {
+            const next = await this.bot.review(selected);
+            if (revision !== this.revision || request !== turn || !this.checkPreview) return;
+            if (!this.bot.previewCurrent(next) || JSON.stringify(visibleReview(next, shared)) !== JSON.stringify(visibleReview(review, shared))) {
+              expire();
+              return;
+            }
+            scope = selected;
+            review = next;
+            show(next);
+          } catch { if (revision === this.revision && request === turn) expire(); }
+        },
         submit: async (choice, automatic, follow, pile, work) => {
+          if (revision !== this.revision || !this.checkPreview?.()) return;
+          const request = ++turn;
           try {
             const first = !this.bot.established;
             const saved = await this.bot.confirm(review, choice, automatic, follow, { pile, ...work, calibrate: first });
-            if (revision !== this.revision) return;
+            if (revision !== this.revision || request !== turn) return;
             if (saved) this.show('main');
-            else {
-              note(body, this.t('Sources or connection changed. Review them before confirming.')).setAttribute('role', 'alert');
-              button(body, this.t('Review again'), () => this.show('consent'));
-            }
-          } catch { if (revision === this.revision) this.error(body); }
+            else expire();
+          } catch { if (revision === this.revision && request === turn) this.error(body); }
         }
       });
     } catch {

@@ -1,4 +1,4 @@
-import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId } from './project-history';
+import { archivedProjectNames, historyBoundary, openProjectFields, sameProjectId, watchProjectMarker } from './project-history';
 import { projectReferences } from '../engine/memory-patch';
 import { habitSources, journalLine, journalTag } from '../engine/journal';
 import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
@@ -19,7 +19,8 @@ export function ordinaryNotes(index: BotIndex) {
     .map(note => [note.path, note.modified]));
 }
 
-function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean, dependencies?: Set<string>) {
+function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, preview: boolean, dependencies?: Set<string>,
+  displayed?: Set<string>) {
   const now = Date.parse(today);
   const next = day(new Date(now + 86400000))!;
   const soon = day(new Date(now + 3 * 86400000))!;
@@ -50,8 +51,12 @@ function tasksFor(index: BotIndex, notes: Map<string, number>, today: string, pr
       resolvers.set(task.path, resolve);
       const targets = resolve(label);
       if (targets.some(ref => !ref.target || !notes.has(ref.target))) return [];
-      for (const ref of targets) if (original && ref.target && ref.target !== task.path) dependencies?.add(ref.target);
+      for (const ref of targets) if (ref.target && ref.target !== task.path) {
+        if (original) dependencies?.add(ref.target);
+        displayed?.add(ref.target);
+      }
     }
+    displayed?.add(task.path);
     seen.add(key);
     return [{
       key, title: display.title || task.text, raw,
@@ -232,7 +237,8 @@ export async function briefFields(host: BotHost, path: string) {
   catch { return null; }
 }
 
-export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview') {
+export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview',
+  visible?: Set<string>) {
   const targets = new Map<string, Promise<boolean>>();
   const allowed = async (path: string) => {
     if (!notes.has(path)) return false;
@@ -252,17 +258,48 @@ export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<st
       return rows.map(row => lines[row]!).join('\n');
     }
     links ??= new VaultLinks(index.notes);
-    return (await links.filter(path, body, allowed, rows)).body;
+    const filtered = await links.filter(path, body, allowed, rows);
+    if (visible) for (const target of filtered.links) visible.add(target);
+    return filtered.body;
   };
 }
 
-async function specialSources(host: BotHost, index: BotIndex, today: string, relevant: Set<string>, filter: ReturnType<typeof briefLinks>,
-  projects: ReturnType<typeof reviewSignals>['projects'], scope: Pick<Grants, 'memory' | 'log'> | null) {
+type Signals = ReturnType<typeof reviewSignals>;
+
+function watchProject(host: BotHost, index: BotIndex, project: Signals['projects'][number], reference: string | undefined,
+  boundary: string, relevant: boolean) {
+  const { name, path, notePath } = project;
+  const marker = watchProjectMarker(host, name);
+  const lookup = index.projectObject;
+  const object = lookup?.(path);
+  const id = notePath && index.notes.find(note => note.path === notePath)?.fields?.tangrow_id;
+  const revision = notePath && host.note(notePath)?.revision;
+  return (rules: ContextExclusions, latest?: Signals, archived?: (name: string) => boolean) => {
+    if (!marker() || folderExclusion(path, rules) || object !== lookup?.(path)) return false;
+    if (notePath) {
+      const note = host.note(notePath);
+      if (!note || note.revision !== revision || exclusionReason(notePath, note.fields, note.exclusions)
+        || !openProjectFields(note.fields) || !sameProjectId(note.fields, { tangrow_id: id })) return false;
+    }
+    if (!latest) return true;
+    return latest.projects.some(item => item.name === name && item.path === path && item.notePath === notePath)
+      && latest.relevant.has(name) === relevant && (reference || !archived?.(name))
+      && historyBoundary(host, latest.index, name, reference) === boundary;
+  };
+}
+
+async function specialSources(host: BotHost, signals: Signals, scope: ReviewScope | null, dependencies: Set<string>) {
+  const { index, today, relevant, projects, notes } = signals;
+  const filter = briefLinks(host, index, notes, 'preview', dependencies);
   const { rules, memoryPath, logPath, logDate } = specialPaths(index, today);
+  const paths = { memoryPath: scope?.memory === false ? undefined : memoryPath, logPath: scope?.log === false ? undefined : logPath };
+  const version = previewVersion(host, paths);
+  let indexRevision = host.indexRevision?.();
   const [content, log] = await Promise.all([
-    readAllowed(host, rules, scope?.memory === false ? undefined : memoryPath),
-    readAllowed(host, rules, scope?.log === false ? undefined : logPath)
+    readAllowed(host, rules, paths.memoryPath),
+    readAllowed(host, rules, paths.logPath)
   ]);
+  const checks: ReturnType<typeof watchProject>[] = [];
   const active = new Set<string>();
   const owners = projectReferences(content ?? '');
   const referenced = memoryProjects(owners.body);
@@ -272,7 +309,10 @@ async function specialSources(host: BotHost, index: BotIndex, today: string, rel
   for (const project of projects) {
     const reference = owners.refs.get(project.name);
     if (!referenced.has(project.name) || count.get(project.name) !== 1 || owners.ambiguous.has(project.name.normalize().toLowerCase())
-      || !reference && archived(project.name) || !historyBoundary(host, index, project.name, reference)) continue;
+      || !reference && archived(project.name)) continue;
+    const boundary = historyBoundary(host, index, project.name, reference);
+    if (!boundary) continue;
+    const check = watchProject(host, index, project, reference, boundary, relevant.has(project.name));
     if (project.notePath && host.currentFields) {
       const current = await briefFields(host, project.notePath);
       if (!current || exclusionReason(project.notePath, current.fields, index.exclusions)
@@ -280,10 +320,36 @@ async function specialSources(host: BotHost, index: BotIndex, today: string, rel
         || !sameProjectId(current.fields, index.notes.find(n => n.path === project.notePath)?.fields)) continue;
     }
     active.add(project.name);
+    checks.push(check);
   }
   const memory = memoryPath && content ? await filter(memoryPath, owners.body, projectedRows(owners.body, active, relevant)) : '';
   const facts = log && logPath ? await filter(logPath, log, logFactLines(log).slice(-60).map(line => line.row)) : '';
+  for (const project of projects) if (project.notePath) dependencies.add(project.notePath);
+  function current() {
+    if (version === undefined || version !== previewVersion(host, paths)) return false;
+    for (const path of dependencies) {
+      const note = host.note(path);
+      if (!note || exclusionReason(path, note.fields, note.exclusions)) return false;
+    }
+    const revision = host.indexRevision?.();
+    const latest = revision !== undefined && revision === indexRevision ? undefined : reviewSignals(host);
+    if (latest) {
+      const rows = new Map(latest.tasks.map(task => [task.key, task.raw]));
+      const active = new Map(latest.projects.map(project => [project.path, project]));
+      if (signals.tasks.some(task => rows.get(task.key) !== task.raw)
+        || projects.some(project => active.get(project.path)?.name !== project.name
+          || active.get(project.path)?.notePath !== project.notePath)) return false;
+    }
+    if (checks.length) {
+      const rules = memoryPath && host.note(memoryPath)?.exclusions;
+      const archived = latest && archivedProjectNames(latest.index);
+      if (!rules || !checks.every(check => check(rules, latest, archived))) return false;
+    }
+    indexRevision = revision;
+    return true;
+  }
   return {
+    current,
     memory: memoryPreview(memory, relevant), memoryPath: content === null ? undefined : memoryPath,
     log: facts ? facts.split('\n') : [],
     logPath: log === null ? undefined : logPath, logDate: log === null ? undefined : logDate
@@ -294,11 +360,11 @@ export function connections(host: Pick<BotHost, 'connections'>) {
   return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
 }
 
-export function reviewSignals(host: BotHost, index = host.index()) {
+export function reviewSignals(host: BotHost, index = host.index(), displayed?: Set<string>) {
   const today = host.today();
   const notes = ordinaryNotes(index);
   const dependencies = new Set<string>();
-  const { tasks, loading } = tasksFor(index, notes, today, false, dependencies);
+  const { tasks, loading } = tasksFor(index, notes, today, false, dependencies, displayed);
   const current = new Set(tasks.filter(t => t.current).map(t => t.key));
   const relevant = new Set<string>();
   const seen = new Set<string>();
@@ -318,24 +384,43 @@ export function reviewSignals(host: BotHost, index = host.index()) {
   return { index, today, loading, tasks, projects, notes, relevant, dependencies };
 }
 
-export function previewAccessible(host: BotHost, seen: Review) {
+export function previewVersion(host: BotHost, seen: { memoryPath?: string; logPath?: string }) {
+  const revisions = [];
   for (const path of [seen.memoryPath, seen.logPath]) {
     if (!path) continue;
     const note = host.note(path);
-    if (!note) return false;
+    if (!note) return;
     const { supportFolder, ...rules } = note.exclusions;
-    if (!supportFolder || !path.startsWith(supportFolder + '/') || exclusionReason(path, note.fields, rules)) return false;
+    if (!supportFolder || !path.startsWith(supportFolder + '/') || exclusionReason(path, note.fields, rules)) return;
+    revisions.push(note.revision);
   }
-  return true;
+  return JSON.stringify(revisions);
 }
 
-export async function review(host: BotHost, scope: Pick<Grants, 'memory' | 'log'> | null = null) {
-  const { index, today, loading, tasks, projects, notes, relevant } = reviewSignals(host);
-  const special = await specialSources(host, index, today, relevant, briefLinks(host, index, notes, 'preview'), projects, scope);
-  return { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
+export type ReviewScope = Pick<Grants, 'memory' | 'log'>;
+
+export async function consentReview(host: BotHost, scope: ReviewScope | null) {
+  const displayed = new Set<string>();
+  const signals = reviewSignals(host, host.index(), displayed);
+  const { today, loading, tasks, projects, notes } = signals;
+  const { current, ...special } = await specialSources(host, signals, scope, displayed);
+  const seen = { today, loading, tasks, projects, folders: folderOptions(notes), connections: connections(host), ...special };
+  return { seen, current };
+}
+
+export async function review(host: BotHost, scope: ReviewScope | null = null) {
+  return (await consentReview(host, scope)).seen;
 }
 
 export type Review = Awaited<ReturnType<typeof review>>;
+
+export function visibleReview(seen: Review, scope: ReviewScope): Review {
+  return {
+    ...seen,
+    ...(!scope.memory && { memory: [], memoryPath: undefined }),
+    ...(!scope.log && { log: [], logPath: undefined, logDate: undefined })
+  };
+}
 
 export type Source = { kind: 'note'; path: string } | { kind: 'memory'; path: string }
   | { kind: 'log'; path: string; fromMemory?: boolean; memoryPath?: string };
