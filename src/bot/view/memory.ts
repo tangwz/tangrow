@@ -443,7 +443,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         }
         receipt(earlier ?? content, item, index);
       }
-      if (page.receipts.length) note(content, t('Undo before switching to a release build. It may discard this undo record.'));
+      if (page.receipts.length) note(content, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
     }
     if (dayFilter) {
       note(content, t('Review memory from {date}', { date: dayFilter }));

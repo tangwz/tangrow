@@ -5,7 +5,9 @@ import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
-import { createBot } from './bot/entry';
+import { restoreOwnerHistory, type LocalHistory } from './engine/local-history';
+import { pileHistory } from './engine/pile-approval';
+import { createBot, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -388,7 +390,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Organizing engine run records: pending proposals and change set credentials (docs/AI-ENGINE.md). */
   readonly engine: EngineRuntime = new EngineRuntime({
     host: this.engineHost,
-    persist: () => this.persistEngine(),
+    persist: target => this.persistEngine(target),
     canUse: () => this.access?.canUse() ?? false,
     device: () => this.engineDevice(),
     now: () => Date.now(),
@@ -412,6 +414,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private externalLinksReady = false;
   private lastContractPaths?: string;
   private engineDeviceId?: string;
+  declare private localHistory?: LocalHistory;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private readonly wiki = new WikiWorkbench({
@@ -444,7 +447,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
+    let engineData = stored?.engine;
     ownerBot: if (OWNER_BUILD) {
+      const restored = await restoreOwnerHistory(stored, coordinator, {
+        storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
+        vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
+        read: () => this.loadData(), write: clean => this.saveData(clean),
+        removing: () => removalPending(key => this.app.loadLocalStorage(key)),
+        failed: () => new Notice(this.t('Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0)
+      });
+      if (!restored.active()) return;
+      this.localHistory = restored.history;
+      this.engine.verifyOnly = restored.history.held.bind(restored.history);
+      engineData = restored.engine;
       this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
@@ -473,7 +488,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const save = queue.tail.then(async () => {
           if (!this.alive || queue.owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
           stage();
-          try { await this.saveData(this.persistenceSnapshot()); }
+          try { await this.saveSnapshot('bot'); }
           catch (error) { rollback(); throw error; }
         });
         queue.tail = save.catch(() => undefined);
@@ -490,7 +505,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return !exclusionReason(path, fields, this.engineExclusions());
       };
     }
-    this.engine.load(stored?.engine);
+    this.engine.load(engineData);
     if (!hasValidSupportFolder(this.settings)) {
       new Notice(this.t('The companion folder conflicts with a content folder. Update the folder settings before creating companion files.'));
     }
@@ -589,11 +604,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           await new Promise(resolve => window.setTimeout(resolve, 50));
         }
       };
-      const localPile = (id: string) => {
-        const entry = this.engine.changeSet(id);
-        return entry?.source === 'bot' && this.engine.ownDevice(entry)
-          && ['para-file', 'distill-cards'].includes(entry.record.taskId) ? entry : undefined;
-      };
       const canReadTask = (path: string, consent?: string) => {
         if (!this.alive || !this.bot?.taskAccess(consent)) return false;
         const file = this.app.vault.getAbstractFileByPath(path);
@@ -624,25 +634,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           resolveLink: (link, from) => this.engineHost.resolveLink(link, from),
           language: () => this.settings.language,
           apply: input => this.engine.applyPile(input),
-          checkpoint: id => {
-            const entry = localPile(id);
-            if (!entry) return;
-            const { record, proposalId } = entry;
-            if (record.state === 'applying' || record.state === 'undoing') throw new Error('Recovery pending.');
-            const items = Object.entries(record.items);
-            return { proposalId, result: { changeSetId: id, summary: {
-              done: items.filter(([, item]) => item.status === 'done').map(([key]) => key),
-              paused: items.filter(([, item]) => item.status === 'paused').map(([id]) => ({ id }))
-            } }, undo: record.state === 'undone' ? items.some(([, item]) => item.undo === 'skipped') ? 'kept' : 'undone' : undefined };
-          },
-          canUndo: id => {
-            const entry = localPile(id);
-            return !!entry && this.engine.undoable(entry);
-          },
-          undo: id => {
-            if (!localPile(id)) throw new Error('No local credential.');
-            return this.engine.undo(id);
-          }
+          ...pileHistory(this.engine)
         } : undefined,
         taskItems: () => this.taskViewData().items,
         handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
@@ -833,7 +825,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           tasks: {
             ...review,
             ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key)),
-            discardPending: () => this.engine.discardBotProposals(),
+            discardPending: () => this.engine.discardBotProposals({ removeLocalHistory: true }),
             manualRows: () => {
               const index = botHost?.index();
               if (!index?.ready || !this.bot?.taskAccess()) return [];
@@ -1598,9 +1590,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private persistenceSnapshot(): SavedData {
     return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
   }
+  private saveSnapshot(target?: 'bot' | 'both'): Promise<void> {
+    const snapshot = this.persistenceSnapshot();
+    ownerBot: if (this.localHistory) return this.localHistory.save(snapshot, target, clean => this.saveData(clean));
+    return this.saveData(snapshot);
+  }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
-  private async persistEngine(): Promise<void> {
-    await this.persist();
+  private async persistEngine(target?: 'bot' | 'both'): Promise<void> {
+    await this.persist(false, undefined, target);
     if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
   }
   /** Identifies this device for change set ownership; shared by every vault on the device. */
@@ -2414,7 +2411,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // The suggestion stays until the run actually went to the model, so a cancelled preview keeps it.
     if (await this.runOrganizeTask(followUp.task, followUp.path)) await this.engine.takeFollowUp(proposalId, path);
   }
-  private persist(finalFlush = false, settle?: Promise<unknown>): Promise<void> {
+  private persist(finalFlush = false, settle?: Promise<unknown>, target?: 'bot' | 'both'): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
     const coordinator = this.persistenceCoordinator();
     if (!this.persistenceClaimed) {
@@ -2425,7 +2422,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (settle) await settle;
       if (coordinator.owner !== this.persistenceOwner || (!this.alive && !finalFlush)) return;
       // Earlier failed transactions must roll back before the final reload flush reads state.
-      await this.saveData(this.persistenceSnapshot());
+      await this.saveSnapshot(target);
     });
     coordinator.tail = next.then(() => undefined, () => undefined);
     this.writes = next;
