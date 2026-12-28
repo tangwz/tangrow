@@ -41,7 +41,7 @@ s=s.replace("const files = {",r"""await mkdir(join(vault,'99-Tangrow/Bot 日志'
 const files = {
   '99-Tangrow/Bot 日志/2026-12-23.md':'## 今天发生的事\n- 周三交办\n## 个人\nPRIVATE_TOKEN',
   'Work/Secret.md':'BODY_SECRET',""")
-s=s.replace("sent.push(req.messages[0].content);", """sent.push(req.messages.at(-1).content);
+s=s.replace("sent.push(req.messages[0].content);", """sent.push(req.messages[0].content);
       if (sent.length>=3) {
         const json=sent.length===3?{action:'look',calls:[{tool:'search',query:'2026-12-23'}]}:
           sent.length===4?{action:'look',calls:[{tool:'read',note:'N2'}]}:
@@ -50,3 +50,4 @@ s=s.replace("sent.push(req.messages[0].content);", """sent.push(req.messages.at(
       }""")
 Path('scripts/qa-day-history.mjs').write_text(s)
 PY
+node "$here/requests.mjs" scripts/qa-{facts,history,ordered,scope,day-history}.mjs

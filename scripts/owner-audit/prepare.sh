@@ -7,7 +7,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(mktemp -d "${TMPDIR:-/tmp}/c-accept.XXXXXXXX")
 echo "$out"
 git archive "$sha" | tar -x -C "$out"
-git show 8df9dba72b476419882f349483b6e1fef20335ef:scripts/bot-audit.mjs > "$out/scripts/qa-original.mjs"
+cp "$here/../bot-audit.mjs" "$out/scripts/qa-original.mjs"
 git show e0d7c76c42d0b8e07ea4d55a5360245dae3104e2:scripts/bot-owner-recheck.mjs > "$out/scripts/qa-d.mjs"
 git show b537122ab33da6a29d686d948a60ac39b89b9bf2:scripts/bot-facts-native.mjs > "$out/scripts/qa-c.mjs"
 printf '%s\n' "$sha" > "$out/sha"
@@ -54,3 +54,4 @@ const files = {
 q=s[:s.index("  await send('我习惯上午写作');")]+(Path(sys.argv[1])/'privacy.fragment').read_text()+s[s.index('} finally {\n  ws?.close();'):]
 Path('scripts/qa-privacy.mjs').write_text(q)
 PY
+node "$here/requests.mjs" scripts/qa-{c,quota,choice,protect,privacy}.mjs

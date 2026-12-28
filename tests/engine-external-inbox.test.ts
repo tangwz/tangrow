@@ -76,7 +76,7 @@ function fixture() {
     watcher?.dispose();
     runtime = new EngineRuntime({ host, persist: async () => {
       if (failPersist) { failPersist = false; throw new Error('simulated persistence failure'); }
-      const snapshot = runtime.toJSON();
+      const snapshot = runtime.activeRuns();
       if (failOutcome && snapshot.external?.submissions.some(({ decision }) => decision === 'applied')) {
         failOutcome = false;
         throw new Error('simulated interruption before the outcome was saved');

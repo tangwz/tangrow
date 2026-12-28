@@ -1,5 +1,7 @@
 # Bot 首版独立验收 · 2618832
 
+> 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。
+
 **首版 65 项中，14 项完成限定的合成宿主路径，51 项部分覆盖，0 项完全没有证据。** 另 12 项按[施工计划 §8](https://github.com/tangwz/tangrow/blob/2618832d53fb6f465cb58f359ec36bc826af4a52/docs/PERSONAL-AGENT-BUILD.md)延期。09、58 的共同缺口已消除，35、48 的原缺证路径已跑通。38 有跨日合成证据，真实全天仍未验证。本次没有新增已确认的必需功能缺失，部分覆盖的条目仍可能有缺口。不可据此推断全部验收通过或允许发布。
 
 [固定产品 SHA](https://github.com/tangwz/tangrow/commit/2618832d53fb6f465cb58f359ec36bc826af4a52) 来自 [#189](https://github.com/tangwz/tangrow/pull/189) 的[成功 CI](https://github.com/tangwz/tangrow/actions/runs/51945013404/job/160603899577)。a5fac77 与 #199 e677565 树相同，2618832 含 #198 的澄清、旧稿及中断恢复。核过共享 loop.ts 同时保留两套约束。通过 git archive 导出该 SHA，未组装产品分支。证据脚本固定 #194 c444906c 和 e0d7c76、#195 b537122、#192 8df9dba。实际插件均取候选构建。[同包记录](owner-candidate.txt) 与 [e2c0b10 旧结果](BOT-MATRIX-UNIFIED.md) 分开。
@@ -15,11 +17,13 @@
 
 ## 复跑
 
+使用本页所在版本的脚本。归档后加强的历史隐私检查覆盖每轮系统提示和全部消息，正向断言仍检查当轮最后一条消息。复跑 ordered 时另加一条可记的普通习惯和一次次日简报，确认普通条目落盘后，敏感条目仍要等明确批准。当前断言共计六次请求，原始统计只代表当时的四次请求。设置 `JOBS=1` 可串行运行两组宿主检查。
+
 在本证据分支根目录运行。使用 GNU tar、Python 3、Node 24 和绝对路径 OBSIDIAN_BIN。每次使用新生成的目录。不要向脚本传用户库。输出文件名以模式命名。固定源码的 esbuild 产物可能包含依赖相对路径，跨机比较请统一路径。
 
 ~~~sh
 set -eu
-git fetch origin refs/pull/189/head refs/pull/192/head refs/pull/194/head refs/pull/195/head
+git fetch --no-tags origin 04c62f0ae483448228e40f76af5a44e0e8b83629 8e580c7a416ff0bd475627f5ca861f63874bfe7f 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9 b537122ab33da6a29d686d948a60ac39b89b9bf2
 qa="$PWD/scripts/owner-audit"
 out=$(bash "$qa/prepare.sh" 2618832d53fb6f465cb58f359ec36bc826af4a52)
 cd "$out"

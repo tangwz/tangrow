@@ -2,6 +2,11 @@ import { taskDueLabel, type TaskDisplay } from './task-display';
 import type { Locale } from './types';
 import { icon, nameTooltipButton, type SidebarUI } from './ui';
 
+export function renderTaskActions(parent: HTMLElement, host: Pick<import('./types').SidebarHost, 'taskActions'>,
+  { path, line, label, status }: import('./task-lists').TaskItem) {
+  host.taskActions?.(parent, { path, line, label, status });
+}
+
 interface TaskMetadataOptions {
   source?: string;
   resolveLink?: (wiki: string) => { text: string; iconName?: string } | undefined;

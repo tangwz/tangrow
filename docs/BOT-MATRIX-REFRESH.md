@@ -1,5 +1,7 @@
 # Bot 首版独立复验 · 1c161ce
 
+> 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。
+
 [受测提交](https://github.com/tangwz/tangrow/commit/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65) 是 B 的 [#189](https://github.com/tangwz/tangrow/pull/189) 已有快照。通过 git archive 导出，只叠加验收脚本，不组装产品分支。依据 [施工计划 §7–8](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/PERSONAL-AGENT-BUILD.md)、[产品 v0.24 §12](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/PERSONAL-AGENT.md) 和 [PRD v23](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/design/personal-agent-prd-v1.html)。原始 [#192 矩阵](BOT-INDEPENDENT-AUDIT.md) 留作历史对照。
 
 **65 项首版中，9 项有完整合成宿主路径，52 项部分覆盖（含 36 已复现失败），1 项未验证主场景，3 项缺少必需功能（09、51、58）。另有 12 项明确延期。** 09 和 58 共用一个缺口。完整指当前 SHA 的首版可观察合成路径，限定于下表说明与本轮授权约束。证据来自其他 SHA、自动化或只覆盖部分路径的，均不计完整。38 缺整日运行证据。36 的主线失败不因详情页可撤而放行。51 没有历史日期入口，归为缺实现。56 为同机两配置合成覆盖，真实设备仍未验证。
@@ -113,9 +115,10 @@
 
 ```bash
 set -euo pipefail
-git fetch origin refs/pull/192/head refs/pull/194/head refs/pull/195/head refs/pull/189/head
-# 在包含本文件的 #192 证据检出中运行
-qa="$PWD/scripts/owner-audit"
+git fetch --no-tags origin 04c62f0ae483448228e40f76af5a44e0e8b83629 8e580c7a416ff0bd475627f5ca861f63874bfe7f 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9 b537122ab33da6a29d686d948a60ac39b89b9bf2
+replay=$(mktemp -d)
+git archive 34da2903803dc5647e60251deedc9c134619bb23 scripts/owner-audit | tar -x -C "$replay"
+qa="$replay/scripts/owner-audit"
 sha=1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65
 out=$(bash "$qa/prepare.sh" "$sha")
 echo "$out"
@@ -126,4 +129,4 @@ export OBSIDIAN_BIN=/absolute/path/to/obsidian
 bash "$qa/run-host.sh" all
 ```
 
-运行 all 时保留非零退出状态，见 results-all.log 和逐模式日志。亦可先执行 core，再独立运行 remaining。只复现单项可在同一临时目录执行 `node scripts/qa-choice.mjs`、`node scripts/qa-d.mjs breakdown strict`、`node scripts/qa-d.mjs week`。原生脚本从 #194 使用无头模式，从 #195 改为复制当前 owner 产物并核验临时库路径，额外场景替换测试操作段。mix 将受测源码中的记忆测试夹具复制到临时测试文件并追加四条断言。合成库外不修改产品工作树。脚本在临时目录留存日志，独立模式均使用新库。
+此处固定 34da290 的 74 项。后续脚本新增了独立的 privacy 用例，和本表分开统计。运行 all 时保留非零退出状态，见 results-all.log 和逐模式日志。亦可先执行 core，再独立运行 remaining。只复现单项可在同一临时目录执行 `node scripts/qa-choice.mjs`、`node scripts/qa-d.mjs breakdown strict`、`node scripts/qa-d.mjs week`。原生脚本从 #194 使用无头模式，从 #195 改为复制当前 owner 产物并核验临时库路径，额外场景替换测试操作段。mix 将受测源码中的记忆测试夹具复制到临时测试文件并追加四条断言。合成库外不修改产品工作树。脚本在临时目录留存日志，独立模式均使用新库。

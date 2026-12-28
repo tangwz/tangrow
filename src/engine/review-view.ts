@@ -2,6 +2,7 @@
 // "needs your call" below, editable new notes and appended text, insertion previews, keyboard first.
 
 import { ItemView, Notice, type App, type ViewStateResult, type WorkspaceLeaf } from 'obsidian';
+import { taskDescription } from '../task-edit';
 import { describeError } from '../i18n';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
@@ -20,6 +21,7 @@ export const ENGINE_REVIEW_VIEW_TYPE = 'tangrow-engine-review';
 export interface EngineReviewHost {
   app: App;
   settings: { language: Locale };
+  editTaskDialog?(id: string, change: import('./types').EditTaskChange): void;
   engine: EngineRuntime;
   engineHost: Pick<EngineHost, 'read' | 'split'>;
   access: { canUse(): boolean };
@@ -34,6 +36,8 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
   'create-note': 'New note',
   'append-section': 'Append to section',
   'add-connection': 'Add connection',
+  'update-bot-memory': 'Update memory',
+  'edit-task': 'Edit task',
   'add-task': 'Add task',
   'update-managed-block': 'Update managed block',
   'set-property': 'Set property',
@@ -41,6 +45,8 @@ export const CHANGE_KIND_LABELS: Record<ChangeKind, string> = {
 };
 
 export const TASK_LABELS: Record<string, string> = {
+  'update-bot-memory': 'Update memory',
+  'edit-task': 'Edit task',
   'daily-review': 'Daily review',
   'distill-cards': 'Distill cards',
   'para-file': 'PARA filing',
@@ -54,6 +60,8 @@ export const TASK_LABELS: Record<string, string> = {
   'project-plan': 'Project plan',
   'dev-echo': 'Echo test'
 };
+
+ownerBot: TASK_LABELS['complete-project'] = 'Complete project';
 
 const DROP_LABELS: Record<DropReason, string> = {
   malformed: 'Invalid change format',
@@ -285,6 +293,10 @@ export class TangrowEngineReview extends ItemView {
     const generation = ++this.loadGeneration;
     const previews = new Map<string, InsertionPreview | null>();
     for (const change of stored.proposal.changes) {
+      if (change.kind === 'edit-task' || change.kind === 'update-bot-memory') {
+        previews.set(change.id, insertionPreview(change, '', this.host.settings.language));
+        continue;
+      }
       if (change.kind !== 'append-section' && change.kind !== 'add-connection' && change.kind !== 'add-task' && change.kind !== 'update-managed-block') continue;
       const creator = change.dependsOn ? stored.proposal.changes.find((item) => item.id === change.dependsOn) : undefined;
       const content = creator?.kind === 'create-note' ? creator.body : await this.host.engineHost.read(change.target);
@@ -524,6 +536,8 @@ export class TangrowEngineReview extends ItemView {
     badges.createSpan({ cls: 'tangrow-engine-badge', text: this.ui.t(CONFIDENCE_LABELS[change.confidence]) });
     if (item.suspicious) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Suspicious source') });
     if (stored.hints?.[change.id]?.duplicateOf?.length) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Possible duplicate') });
+    ownerBot: if (change.kind === 'edit-task' && this.stale.has(change.id))
+      badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
     if (this.stale.has(change.target) || change.sources.some((source) => this.stale.has(source))) badges.createSpan({ cls: 'tangrow-engine-badge is-warning', text: this.ui.t('Note changed') });
 
     const target = row.createDiv({ cls: 'tangrow-engine-target' });
@@ -543,6 +557,9 @@ export class TangrowEngineReview extends ItemView {
       const sources = row.createDiv({ cls: 'tangrow-engine-sources' });
       sources.createSpan({ cls: 'tangrow-muted', text: this.ui.t('Based on') });
       for (const source of change.sources) this.ui.userButton(sources, noteName(source), () => this.host.openNote(source), { level: 'text', title: source });
+    }
+    ownerBot: if (!expired && change.kind === 'edit-task' && !change.briefConsent && !change.relaySchedule && change.edit.kind !== 'link') {
+      this.ui.button(row, 'Edit', () => this.host.editTaskDialog?.(stored.proposal.id, change), { icon: 'pencil', level: 'text', cls: 'tangrow-engine-edit' });
     }
     if (this.editing === change.id && editable(change)) this.renderEditor(row, stored, change);
     else this.renderPreview(row, change);
@@ -572,7 +589,9 @@ export class TangrowEngineReview extends ItemView {
       return;
     }
     if (preview.protected) this.notice(row, 'file-warning', PAUSE_LABELS['managed-block-changed']);
-    const where = preview.position === 'managed-block' ? this.ui.t('Replace managed block')
+    const where = change.kind === 'update-bot-memory' ? change.section
+      : change.kind === 'edit-task' ? taskDescription(change, this.ui.t.bind(this.ui))
+      : preview.position === 'managed-block' ? this.ui.t('Replace managed block')
       : change.kind === 'add-task' ? this.ui.t('At the end of the note')
       : preview.position === 'section' ? this.ui.t('At the end of section “{heading}”', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' })
         : this.ui.t('New section “{heading}” at the end', { heading: change.kind === 'append-section' || change.kind === 'add-connection' ? change.heading : '' });
@@ -751,6 +770,10 @@ export class TangrowEngineReview extends ItemView {
     if (outcome.kind === 'applied' || outcome.kind === 'retried') {
       const { done, paused } = outcome.summary;
       box.createEl('strong', { text: this.ui.t(paused.length ? 'Applied {done}, paused {paused}.' : 'Applied {done}.', { done: this.ui.number(done.length), paused: this.ui.number(paused.length) }) });
+      for (const id of done) {
+        const change = targets.get(id);
+        if (change?.kind === 'edit-task') box.createDiv({ text: taskDescription(change, this.ui.t.bind(this.ui)) });
+      }
       if (paused.length) {
         const list = box.createEl('ul', { cls: 'tangrow-engine-outcome-list' });
         for (const item of paused) list.createEl('li', { text: `${describe(item.id)} — ${this.ui.t(PAUSE_LABELS[item.reason])}` });
@@ -784,6 +807,8 @@ export class TangrowEngineReview extends ItemView {
 
   private onKey(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
+    ownerBot: if (this.current()?.proposal.taskId === 'edit-task' &&
+      ['BUTTON', 'SELECT', 'OPTION'].includes((event.target as HTMLElement | null)?.tagName ?? '')) return;
     if (isTextField(event.target)) {
       if (event.key === 'Escape' && this.editing) {
         event.preventDefault();

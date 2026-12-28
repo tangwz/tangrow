@@ -1,5 +1,7 @@
 # 自动记忆与日期链独立复核 · d1587d1
 
+> 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。
+
 只读导出 [#189 d1587d192699829557be812d0f0915faad332744](https://github.com/tangwz/tangrow/commit/d1587d192699829557be812d0f0915faad332744)。[旧快照 P2](BOT-MEMORY-BCC.md) 的四个同字节场景在本次合成复核均已通过。36、50、53、54、57 的这些子项获得同 SHA 合成证据。[旧矩阵](BOT-MATRIX-CANDIDATE.md)的宿主结论仍限原 SHA。本次未运行 Obsidian、真实模型、实体双设备、全天或用户库，未重新判定全部 77 项。
 
 |检测|结果|
@@ -21,17 +23,17 @@
 
 ## 复跑
 
-在 #192 证据分支根目录使用 Bash、Node 24、Python 3。prepare 只写临时目录，脚本显式运行附加检测。仅执行 npm test 不会覆盖附加检测。
+在固定验收脚本检出的根目录使用 Bash、Node 24、Python 3。prepare 只写临时目录，脚本显式运行附加检测。仅执行 npm test 不会覆盖附加检测。
 
 ~~~bash
 set -eu
-git fetch origin refs/pull/189/head refs/pull/192/head refs/pull/194/head refs/pull/195/head
+git fetch --no-tags origin 04c62f0ae483448228e40f76af5a44e0e8b83629 8e580c7a416ff0bd475627f5ca861f63874bfe7f 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9 b537122ab33da6a29d686d948a60ac39b89b9bf2
 qa="$PWD/scripts/owner-audit"
 out=$(bash "$qa/prepare.sh" d1587d192699829557be812d0f0915faad332744)
 (cd "$out" && bash "$qa/gates.sh" && bash "$qa/combine.sh" && bash "$qa/ownership.sh" && bash "$qa/strict-copy.sh" && bash "$qa/date-chain.sh")
 old=$(bash "$qa/prepare.sh" bcc95a9bc1f3a216e564f11c7cdc211a1aac22cb)
 for probe in ownership strict-copy date-chain; do
-  (cd "$old" && bash "$qa/$probe.sh") || echo "检查旧版预期失败断言 $probe"
+  (cd "$old" && bash "$qa/$probe.sh") || echo "Inspect the expected baseline failure in $probe"
 done
 ~~~
 

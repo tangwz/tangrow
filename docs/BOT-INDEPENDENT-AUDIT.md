@@ -1,5 +1,7 @@
 # Tangrow Bot 第一版独立证据矩阵
 
+> 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。 后续进展见[组合复验](BOT-MATRIX-CANDIDATE.md)和[记忆复核](BOT-MEMORY-D158.md)。
+
 核对日 2026-12-26 UTC。依据 [施工计划](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/PERSONAL-AGENT-BUILD.md)、[产品方案 v0.24 §12](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/PERSONAL-AGENT.md)、[PRD v23](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/design/personal-agent-prd-v1.html)。12 个 PR 分别取证，没有构造统一候选，也没有操作实施分支。主表中的“宿主”表示该行列明的部分路径在真实 Linux Obsidian 1.16.2 上有隔离库记录，通常为模拟连接和受控时间。其余来源为 PR 说明/评论、代码和本轮独立合成测试。不是对最终 SHA 的放行。
 
 **77 项主证据分类，首版范围 65 项**　隔离宿主有实测 31；仅合成自动测试 21；尚未验证 6；实现缺失 7；首版明确延期 12。每行按主要证据计一次，H/T 都不等于整项通过。额外负例 F1–F3 单列，优先于分支正向结果。
@@ -14,10 +16,10 @@
 
 ## 独立复现
 
-在新克隆中检出本草稿分支，从仓库根目录执行。使用 Node 24、npm、Git、tar。只运行已审阅的可信提交，脚本会执行这些提交中的 TypeScript。下载源码和依赖需要联网，测试中的连接、IndexedDB、时钟与任务行均为合成数据。
+在新克隆中检出固定验收提交，从仓库根目录执行。使用 Node 24、npm、Git、tar。只运行已审阅的可信提交，脚本会执行这些提交中的 TypeScript。下载源码和依赖需要联网，测试中的连接、IndexedDB、时钟与任务行均为合成数据。
 
 ```sh
-git fetch origin codex/bot-audit-fixtures
+git fetch --no-tags origin 8e580c7a416ff0bd475627f5ca861f63874bfe7f
 git switch --detach FETCH_HEAD
 npm ci
 git fetch origin 9d76666424a1ff45ec9e6275952c475788bc70f9 e0abee8993e875bf779c8dadabbb9399c89181ca 5f5becb1e831530e730d92dffb329e7fcf69484f

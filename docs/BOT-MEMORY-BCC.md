@@ -1,5 +1,7 @@
 # 自动记忆独立复核 · bcc95a9
 
+> 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。 后续修复的合成复验见[日期链和撤销](BOT-MEMORY-D158.md)。
+
 [固定产品快照](https://github.com/tangwz/tangrow/commit/bcc95a9bc1f3a216e564f11c7cdc211a1aac22cb) 只读导出。仅跑代码和合成测试。**P2，写入与登记归属之间发生的手工副本仍可能被认领。** 涉及 36、50、53、54、57。54 暂列部分且存在失败。不能把[2618832 的宿主矩阵](BOT-MATRIX-CANDIDATE.md)迁移到此 SHA，也不能把本轮自动化计成原生通过。
 
 ## 复现与最小修复约束
@@ -22,7 +24,7 @@
 
 ~~~sh
 set -eu
-git fetch origin refs/pull/189/head refs/pull/192/head refs/pull/194/head refs/pull/195/head
+git fetch --no-tags origin 04c62f0ae483448228e40f76af5a44e0e8b83629 8e580c7a416ff0bd475627f5ca861f63874bfe7f 02beddb7286317cd7cb000d5f3e5570e8e8e7fc9 b537122ab33da6a29d686d948a60ac39b89b9bf2
 qa="$PWD/scripts/owner-audit"
 out=$(bash "$qa/prepare.sh" bcc95a9bc1f3a216e564f11c7cdc211a1aac22cb)
 cd "$out"

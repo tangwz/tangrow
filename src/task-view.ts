@@ -4,6 +4,7 @@ import { dayKey } from './model';
 import { tagMatches } from './tag-index';
 import { TagSuggest } from './tag-suggest';
 import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
+import { renderTaskActions } from './task-row';
 import type { TaskEdit } from './task-edit';
 import {
   DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays,
@@ -207,6 +208,7 @@ export class TangrowTasks extends ItemView {
     this.suggest = undefined;
     root.empty();
     const data = this.host.taskViewData();
+    ownerBot: this.taskHints = this.host.assistantEntry?.()?.taskHints?.();
     const today = new Date();
     const items = this.items(data);
     const laterTag = this.host.settings.laterTag;
@@ -322,7 +324,7 @@ export class TangrowTasks extends ItemView {
 
   private renderTagBar(main: HTMLElement, scope: TaskItem[]): void {
     const laterTag = this.host.settings.laterTag;
-    const top = taskTagFacets(scope, null, laterTag);
+    const top = taskTagFacets(scope, null, laterTag, this.host.assignmentTag?.());
     if (!top.length && !this.tagFilter) return;
     const bar = main.createDiv({ cls: 'tangrow-tasks-tags', attr: { role: 'group', 'aria-label': this.t('Tag filter') } });
     const chip = (label: string, pressed: boolean, onClick: () => void, count?: number) => {
@@ -334,7 +336,7 @@ export class TangrowTasks extends ItemView {
     chip(this.t('All tags'), this.tagFilter === null, () => { this.tagFilter = null; this.render(); });
     const filter = this.tagFilter?.normalize('NFC').toLowerCase() ?? '';
     const chain = filter ? filter.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/')) : [];
-    const levels = [top, ...chain.map((tag) => taskTagFacets(scope, tag, laterTag))];
+    const levels = [top, ...chain.map((tag) => taskTagFacets(scope, tag, laterTag, this.host.assignmentTag?.()))];
     levels.forEach((facets, depth) => {
       for (const facet of facets) {
         const key = facet.tag.normalize('NFC').toLowerCase();
@@ -384,6 +386,7 @@ export class TangrowTasks extends ItemView {
     return { text: taskDueLabel(date, today, language).text, late: false };
   }
 
+  private taskHints?: Map<string, string>;
   private renderRow(parent: HTMLElement, item: TaskItem, group: TaskGroup, today: Date): void {
     const done = item.status === 'x' || item.status === 'X';
     const row = parent.createDiv({ cls: 'tangrow-tasks-row', attr: { role: 'listitem', tabindex: '-1' } });
@@ -397,6 +400,10 @@ export class TangrowTasks extends ItemView {
     check.addEventListener('click', () => { void this.write(item, { kind: 'status', done: !done }); });
     const text = row.createEl('button', { cls: 'tangrow-tasks-text', attr: { type: 'button', 'aria-expanded': String(this.expanded === item.key) } });
     text.createSpan({ cls: 'tangrow-tasks-title', text: title });
+    ownerBot: {
+      const hint = !done && !item.pending && this.taskHints?.get(JSON.stringify([item.path, item.line]));
+      if (hint) text.createSpan({ cls: 'tangrow-task-meta', text: hint });
+    }
     this.renderMeta(text, item, group, today);
     text.addEventListener('click', () => { this.expanded = this.expanded === item.key ? null : item.key; this.focusKey = item.key; this.render(); });
     const source = row.createEl('button', { cls: 'tangrow-tasks-source', text: item.noteName, attr: { type: 'button', 'aria-label': this.t('Open {name} at this task', { name: item.noteName }) } });
@@ -491,6 +498,7 @@ export class TangrowTasks extends ItemView {
     this.ui.button(actions, later ? 'Bring back from Later' : 'Move to Later', () => this.write(item, { kind: 'tag', tag: laterTag, present: !later }),
       { icon: later ? 'sun' : 'moon', disabled: !writable || !laterTag });
     this.ui.button(actions, 'Open in note', () => this.host.openNote(item.path, item.line), { icon: 'file-text', level: 'text' });
+    if (writable) renderTaskActions(detail, this.host, item);
     const tags = field('Tags');
     const laterKey = laterTag.normalize('NFC').toLowerCase();
     for (const tag of item.display.tags) {

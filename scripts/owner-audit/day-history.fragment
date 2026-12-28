@@ -18,7 +18,7 @@
   await wait(1600);
   assert.equal(await used(),1);
   assert.equal(await evaluate('return sent.length'),2);
-  assert.match(await evaluate('return sent[1]'),/明确了一项工作习惯/);
+  assert.match(await evaluate('return JSON.parse(sent[1]).messages.at(-1).content'),/明确了一项工作习惯/);
   assert.match(await memory(),/我通常下午阅读（你说的 · 2026-12-26）/);
   const log=await filesNow('Bot 日志/2026-12-26.md');
   assert.match(log,/## 记下的\s+[^#]*阅读/);
@@ -27,8 +27,8 @@
   await until(async()=> (await evaluate(`return ${panel}.innerText`)).includes('2026-12-23 的日志'));
   const wire=await evaluate('return sent');
   assert.equal(wire.length,5);
-  assert.match(wire[2],/我通常下午阅读/);
-  assert.match(wire[4],/周三交办/);
+  assert.match(JSON.parse(wire[2]).messages.at(-1).content,/我通常下午阅读/);
+  assert.match(JSON.parse(wire[4]).messages.at(-1).content,/周三交办/);
   assert.doesNotMatch(JSON.stringify(wire.slice(1)),/PRIVATE_TOKEN|BODY_SECRET/);
   assert.deepEqual(await folders(),[]);
   assert.equal(await used(),1);

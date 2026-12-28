@@ -1,14 +1,23 @@
   const read = file=>readFile(join(vault,'99-Tangrow',file),'utf8');
   const snapshot=()=>Promise.all(['Bot 记忆.md','Bot 日志/2026-12-25.md','Bot 日志/2026-12-24.md'].map(read));
   const old=await snapshot();
+  const requests = () => evaluate('return sent');
+  const checked = [];
+  assert.deepEqual(await requests(),checked);
   const brief=async()=>{
     await click('成果');
-    const count=await evaluate('return sent.length');
+    assert.deepEqual(await requests(),checked);
     const label=await evaluate(`return ${panel}.innerText.includes('刷新简报')?'刷新简报':'准备今日简报'`);
     await click(label);
-    await until(()=>evaluate(`return sent.length===${count+1}`));
+    await until(async()=> (await requests()).length > checked.length);
     await wait(1600);
-    return evaluate('return sent.at(-1)');
+    const observed=await requests();
+    assert.equal(observed.length,checked.length+1);
+    assert.deepEqual(observed.slice(0,-1),checked);
+    const payload=observed.at(-1);
+    assert.doesNotMatch(payload,/OLDER_LOG|RECORDED_PRIVATE|ORDINARY_PRIVATE|LOG_ROW_00[01]/);
+    checked.push(payload);
+    return payload;
   };
   const toggle=async label=>{
     await evaluate(`${panel}.querySelector('button[aria-label="Bot 设置"]').click();`);
@@ -17,6 +26,7 @@
     await evaluate(`const c=[...${panel}.querySelectorAll('input[type=checkbox]')].find(e=>e.parentElement.innerText.includes(${JSON.stringify(label)}));c.click()`);
     await click('保存授权');
     await wait(900);
+    assert.deepEqual(await requests(),checked);
   };
   assert.deepEqual(await evaluate('return p.bot.grants.folders'),[]);
   const both=await brief();
@@ -33,4 +43,5 @@
   assert.doesNotMatch(neither,/LOG_ROW_|MEMORY_OK|RECORDED_PRIVATE|OLDER_LOG|ORDINARY_PRIVATE/);
   assert.doesNotMatch(await evaluate(`return ${panel}.innerText`),/昨天的日志|上次的日志|打开今天的日志/);
   assert.deepEqual(await snapshot(),old);
+  assert.deepEqual(await requests(),checked);
   console.log('PASS revoke memory then logs, three real brief payloads and unchanged historical files');

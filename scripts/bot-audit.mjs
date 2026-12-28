@@ -1,5 +1,3 @@
-// Manual regression probes against trusted, already-fetched snapshots.
-// Run from the repository root with Node 24 and --import tsx.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -61,7 +59,7 @@ function fixture(text) {
     request: async (_, req, dispatch, background) => {
       channels.push(background);
       await dispatch();
-      calls.push(req.messages.map(m => m.content).join('\n'));
+      calls.push(JSON.stringify({system:req.system,messages:req.messages}));
       return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [], firstTask: 0, firstStep: '',
         action: 'finish', complete: true, blocks: [{ text: 'Draft', evidence: [] }], missing: '' } };
     }
