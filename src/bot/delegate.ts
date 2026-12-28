@@ -227,7 +227,8 @@ export class Delegate extends EventTarget {
     const port = this.host.assignment ?? fail();
     const connection = connections(this.host).find(c => c.id === grants.connection && c.model === grants.model && c.recipient === grants.recipient) ?? fail();
     if (!index.ready || !grants.questions || !same(grants, load(this.host)) || this.tag.toLowerCase() === index.laterTag.toLowerCase()) fail();
-    return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(ordinaryNotes(index)) };
+    const notes = ordinaryNotes(index);
+    return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(notes), notes };
   }
   async updateRelay(item: Draft, relay: Relay) {
     return this.exclusive(async () => {
@@ -316,8 +317,19 @@ export class Delegate extends EventTarget {
       } catch { return false; }
     };
     const allowed = folders.filter(f => grants.folders.some(p => f.path === p || f.path.startsWith(p + '/')));
-    const fresh = () => (!parent || available(this.list, parent)) && valid() && Date.now() >= started && Date.now() - started < 300000
-      && same(this.context().folders, folders);
+    const fresh = (creating = false) => {
+      if ((parent && !available(this.list, parent)) || !valid() || Date.now() < started || Date.now() - started >= 300000) return false;
+      const current = this.context();
+      if (snapshot !== null) return same(current.folders, folders);
+      // Obsidian can index our new overview before saveTask verifies the
+      // approved contents. No other path may enter or leave this preview.
+      if (ctx.notes.has(overview)) return false;
+      if (current.notes.has(overview)) {
+        if (!creating) return false;
+        current.notes.delete(overview);
+      }
+      return current.notes.size === ctx.notes.size && [...ctx.notes.keys()].every(path => current.notes.has(path));
+    };
     const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false) => this.exclusive(async signal => {
       if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
       const log = this.capture();
@@ -383,7 +395,7 @@ export class Delegate extends EventTarget {
         try {
           if (!resume && !auto) {
             if (snapshot !== undefined && await port.overview(overview) !== snapshot) fail();
-            await port.apply({ kind: 'start', patch, snapshot, receipt: item.id }, destination, parent ? valid : fresh);
+            await port.apply({ kind: 'start', patch, snapshot, receipt: item.id }, destination, parent ? valid : () => fresh(true));
           }
         } catch (error) {
           // A host may report failure after the edit landed. Drop the

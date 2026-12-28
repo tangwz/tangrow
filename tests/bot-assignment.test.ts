@@ -1948,3 +1948,37 @@ test('an unfinished unfile keeps its credential across 200 newer Bot groups and 
   runtime.load({ ...data!, assignmentReceipts: [...data!.assignmentReceipts!, ...fill()] });
   assert.equal(runtime.hasAssignment(id), false);
 });
+
+test('a newly created overview is the only index addition allowed during start persistence', async () => {
+  for (const change of ['none', 'other', 'substitution', 'denied', 'disk', 'early'] as const) {
+    const { files, engine, delegate, host, state, bot } = await fixture();
+    files.delete(overview);
+    const plan = await delegate.preview('outline');
+    if (change === 'early') files.set(overview, 'Manual note');
+    engine.saveTask = async (file, expected, valid) => {
+      assert.equal(file, overview);
+      if (change === 'other') files.set('Work/New.md', 'New');
+      if (change === 'substitution') files.delete('Work/Topic.md');
+      if (change === 'denied') state.deny = true;
+      if (change === 'disk') files.set(file, 'Manual replacement');
+      return valid() && files.get(file) === expected;
+    };
+    const start = plan.decide('once', ['Work']);
+    if (change !== 'none') {
+      await assert.rejects(start);
+      assert.equal(state.calls, 0);
+      if (change === 'early' || change === 'disk') assert.match(files.get(overview)!, /^Manual/);
+      continue;
+    }
+    const result = await start;
+    assert.equal(result.draft?.state, 'returned');
+    assert.equal(state.calls, 1);
+    assert.deepEqual(bot.grants!.folders, []);
+    const restored = createBot(host)!.delegate;
+    await restored.restore();
+    assert.equal(restored.list[0]?.outcome?.blocks[0]?.text, 'Draft');
+    assert.equal(files.get(overview), '- [ ] outline #bot\n');
+    await restored.undo(restored.list[0]!);
+    assert.equal(files.get(overview), '');
+  }
+});
