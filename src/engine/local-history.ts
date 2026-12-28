@@ -198,3 +198,33 @@ export class LocalHistory {
     await write(clean);
   }
 }
+
+interface HistoryOwner<T> {
+  storage: IDBFactory | undefined;
+  instance: symbol;
+  alive(): boolean;
+  vault(): string;
+  device(): string;
+  read(): Promise<unknown>;
+  write(clean: T): Promise<void>;
+  removing(): boolean;
+  failed(): void;
+}
+
+/** Fence startup against both a prior instance's flush and the next owner's
+ * load. A failed migration rejects this load but must not poison the queue. */
+export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
+  queue: { owner?: symbol; tail: Promise<void> }, owner: HistoryOwner<T>) {
+  const vault = owner.vault();
+  const active = () => owner.alive() && queue.owner === owner.instance && vault === owner.vault();
+  const history = new LocalHistory(owner.storage, vault, active, owner.device);
+  const restoring = history.restore(saved, owner.read, owner.write, owner.removing);
+  queue.tail = restoring.then(() => undefined, () => undefined);
+  try {
+    const engine = await restoring;
+    return { engine, history, active };
+  } catch (error) {
+    if (active()) owner.failed();
+    throw error;
+  }
+}

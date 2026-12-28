@@ -118,7 +118,7 @@ Bot 模块放在 `src/bot/`，中文文案见 `src/locales/bot.zh-CN.json` 和 `
 
 **不许碰：** `src/bot/` 不得引用 `engine/runtime.ts`、`apply.ts`、`runs.ts`、`record.ts`、`markdown-edit.ts`、`obsidian-host.ts`，不得出现 `vault.create`、`vault.modify`、`vault.process`、`vault.append`、`vault.trash`、`processFrontMatter`、`fileManager.renameFile` 和 `vault.adapter` 的调用。反过来，`src/bot/` 之外只有 `main.ts` 可以引用 `src/bot/entry.ts`。
 
-新增 `tests/bot-boundary.test.ts`，扫描引用和调用来守住这两条（验收 38 的后半句）。
+新增 `tests/bot-boundary.test.ts`，扫描引用和调用来守住这两条（验收 38 的后半句）。同一文件还记录了糖果代码的架构上限，例如循环引用、直接操作数据库、自行核对授权和单文件行数。新代码不能超过现有数字，清理后要一起调低。
 
 ### 3.3 提交提案的入口
 
@@ -174,7 +174,7 @@ Bot 模块放在 `src/bot/`，中文文案见 `src/locales/bot.zh-CN.json` 和 `
 | 调度进度、当天已用次数、上报的后台 token、排队 | 同上。旧版 `usage/<day>` 与当前 `['budget', day]` 各自保留上报值，不迁移 | 5.8、5.10 |
 | 待写日志、首次校对的临时重点 | 同上。日志写成功后移出队列，临时重点只用于首份简报，发送前复核来源 | 5.5、5.9 |
 | 普通整理提案、普通撤销凭据和引擎用量 | 插件数据（`data.json`），普通撤销最多 50 组 | 5.6，第 92 项 |
-| 糖果提案、变更集、交办凭据和待补日志 | 本库在本机的独立 IndexedDB（`tangrow:history:v1:` 加库标识摘要）。糖果撤销最多 200 组，日志不占名额 | 4.3、5.6，第 92 项 |
+| 糖果提案、变更集、交办凭据和待补日志 | 本库在本机的独立 IndexedDB（`tangrow:history:v1:` 加库标识摘要）。唯一记录为 `local/current`。移除时只保留空版本防止旧窗口回填。糖果撤销最多 200 组，日志不占名额 | 4.3、5.6，第 92 项 |
 | 交办标签的名字 | 本机按库保存，改名不改写现有任务行 | 5.3，第 86、89 项 |
 | Bot 记忆、每天的日志 | 笔记 | 5.5 |
 | 计划日期 ⏳、截止日期 📅、成果的链接、交办标签 | 任务行上 | 5.3、5.12，第 44、93、96 项 |

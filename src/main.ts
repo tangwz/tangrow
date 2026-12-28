@@ -5,7 +5,8 @@ import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
-import { LocalHistory } from './engine/local-history';
+import { restoreOwnerHistory, type LocalHistory } from './engine/local-history';
+import { pileHistory } from './engine/pile-approval';
 import { createBot, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
@@ -448,20 +449,17 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.editingActivity = normalizeActivityState(stored?.activity);
     let engineData = stored?.engine;
     ownerBot: if (OWNER_BUILD) {
-      const vault = this.vaultFingerprint();
-      const owns = () => this.alive && coordinator.owner === this.persistenceOwner && vault === this.vaultFingerprint();
-      try {
-        const history = this.localHistory = new LocalHistory(globalThis.indexedDB, vault, owns, () => this.engineDevice());
-        const restoring = history.restore(stored, () => this.loadData(), clean => this.saveData(clean),
-          () => removalPending(key => this.app.loadLocalStorage(key)));
-        coordinator.tail = restoring.then(() => undefined, () => undefined);
-        engineData = await restoring;
-        if (!owns()) return;
-        this.engine.verifyOnly = id => history.held(id);
-      } catch (error) {
-        if (this.alive) new Notice(this.t('Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0);
-        throw error;
-      }
+      const restored = await restoreOwnerHistory(stored, coordinator, {
+        storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
+        vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
+        read: () => this.loadData(), write: clean => this.saveData(clean),
+        removing: () => removalPending(key => this.app.loadLocalStorage(key)),
+        failed: () => new Notice(this.t('Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0)
+      });
+      if (!restored.active()) return;
+      this.localHistory = restored.history;
+      this.engine.verifyOnly = restored.history.held.bind(restored.history);
+      engineData = restored.engine;
       this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
         && !!this.bot?.allowsCompletion(path, consent, fields);
       this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
@@ -606,11 +604,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           await new Promise(resolve => window.setTimeout(resolve, 50));
         }
       };
-      const localPile = (id: string) => {
-        const entry = this.engine.changeSet(id);
-        return entry?.source === 'bot' && this.engine.ownDevice(entry)
-          && ['para-file', 'distill-cards'].includes(entry.record.taskId) ? entry : undefined;
-      };
       const canReadTask = (path: string, consent?: string) => {
         if (!this.alive || !this.bot?.taskAccess(consent)) return false;
         const file = this.app.vault.getAbstractFileByPath(path);
@@ -640,25 +633,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           resolveLink: (link, from) => this.engineHost.resolveLink(link, from),
           language: () => this.settings.language,
           apply: input => this.engine.applyPile(input),
-          checkpoint: id => {
-            const entry = localPile(id);
-            if (!entry) return;
-            const { record, proposalId } = entry;
-            if (record.state === 'applying' || record.state === 'undoing') throw new Error('Recovery pending.');
-            const items = Object.entries(record.items);
-            return { proposalId, result: { changeSetId: id, summary: {
-              done: items.filter(([, item]) => item.status === 'done').map(([key]) => key),
-              paused: items.filter(([, item]) => item.status === 'paused').map(([id]) => ({ id }))
-            } }, undo: record.state === 'undone' ? items.some(([, item]) => item.undo === 'skipped') ? 'kept' : 'undone' : undefined };
-          },
-          canUndo: id => {
-            const entry = localPile(id);
-            return !!entry && this.engine.undoable(entry);
-          },
-          undo: id => {
-            if (!localPile(id)) throw new Error('No local credential.');
-            return this.engine.undo(id);
-          }
+          ...pileHistory(this.engine)
         } : undefined,
         taskItems: () => this.taskViewData().items,
         handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },

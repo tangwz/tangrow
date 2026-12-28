@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
-import { LocalHistory } from '../src/engine/local-history';
+import { LocalHistory, restoreOwnerHistory } from '../src/engine/local-history';
+import { pileHistory } from '../src/engine/pile-approval';
 import { emptyRuns, readEngineRuns, type StoredChangeSet, type StoredRuns } from '../src/engine/runs';
 
 const now = Date.UTC(2026, 11, 26);
@@ -206,4 +207,85 @@ test('lost ownership before cleanup leaves the original snapshot intact for a ne
   state.active = true;
   assert.deepEqual(await reload(), mixed);
   assert.equal(state.writes, 1);
+});
+
+test('R9 · removal empties the only device-local history key while retaining the generation guard', async () => {
+  const { open, reload, state, factory } = fixture();
+  const owner = open();
+  await reload(owner);
+  const name = 'tangrow:history:v1:a';
+  const inspect = async (dbName: string) => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = factory.open(dbName);
+      request.onupgradeneeded = () => request.transaction!.abort();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      assert.deepEqual(Array.from(db.objectStoreNames), ['local']);
+      const tx = db.transaction('local');
+      const store = tx.objectStore('local');
+      const keys = store.getAllKeys();
+      const value = store.get('current');
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+      });
+      assert.deepEqual(keys.result, ['current']);
+      return value.result;
+    } finally { db.close(); }
+  };
+  assert.deepEqual((await factory.databases()).map(db => db.name), [name]);
+  const previous = await inspect(name);
+  assert.deepEqual(previous.history.changeSets, [pending]);
+  await owner.save(state.data, 'bot', noWrite);
+  const empty = await inspect(name);
+  assert.notEqual(empty.revision, previous.revision);
+  assert.deepEqual(empty, { version: 1, revision: empty.revision, device: 'here', history: { proposals: [], changeSets: [] } });
+});
+
+test('the pile history adapter permits only local Bot card or filing receipts', async () => {
+  const entries = [manual, pending, entry('card'), { ...entry('other'), device: 'there' }];
+  const calls: string[] = [];
+  const port = pileHistory({
+    changeSet: id => entries.find(e => e.record.id === id),
+    ownDevice: e => e.device === 'here',
+    undoable: e => e.record.state === 'applied',
+    undo: async id => { calls.push(id); return { undone: [id], skipped: [] }; }
+  });
+  for (const id of ['missing', 'ordinary', 'other']) {
+    assert.equal(port.checkpoint(id), undefined);
+    assert.equal(port.canUndo(id), false);
+    assert.throws(() => port.undo(id), /No local credential/);
+  }
+  assert.throws(() => port.checkpoint('private'), /Recovery pending/);
+  assert.equal(port.canUndo('card'), true);
+  assert.deepEqual(port.checkpoint('card')?.result.summary.done, ['card']);
+  await port.undo('card');
+  assert.deepEqual(calls, ['card']);
+});
+
+for (const exit of ['replaced', 'unloaded', 'moved', 'disk']) test('the startup queue settles after interruption · ' + exit, async () => {
+  const { factory, state, read, write, open, reload } = fixture();
+  const initial = await read();
+  const instance = Symbol();
+  const queue = { owner: instance, tail: Promise.resolve() };
+  let alive = true, notices = 0, vault = 'a';
+  const loading = restoreOwnerHistory(initial, queue, {
+    storage: factory, instance, alive: () => alive, vault: () => vault, device: () => 'here',
+    read: async () => {
+      if (exit === 'replaced') queue.owner = Symbol();
+      if (exit === 'unloaded') alive = false;
+      if (exit === 'moved') vault = 'b';
+      if (exit === 'disk') throw Error('disk');
+      return read();
+    },
+    write, removing: () => false, failed: () => { notices++; }
+  });
+  await assert.rejects(loading);
+  await queue.tail;
+  assert.equal(notices, exit === 'disk' ? 1 : 0);
+  assert.equal(state.writes, 0);
+  assert.deepEqual(await read(), initial);
+  assert.deepEqual(await reload(open()), mixed);
 });
