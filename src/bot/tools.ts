@@ -4,6 +4,7 @@ import { looksLikeInstructions } from '../engine/injection';
 import { searchTerms } from '../engine/knowledge-query';
 import { dayKey } from '../model';
 import { AccessChanged, accessibleProject, LookupAccess, projectFiles, specialSource, type SourceText } from './access';
+import { oversizedRules, sections } from '../engine/memory-patch';
 import { memoryPreview } from './setup';
 
 export type { LookupScope, LookupVault } from './access';
@@ -156,7 +157,7 @@ export class ReadTools {
     }
   }
 
-  async initial(confirmed?: readonly string[]) {
+  async initial(confirmed?: readonly string[], onLongRules?: () => void) {
     const { scope, anchor, entries, index } = this.access;
     const results: ToolResult[] = [];
     if (scope.selected) {
@@ -179,6 +180,7 @@ export class ReadTools {
           this.access.track(source);
           const part = this.fragment(source.path, 'part', text);
           part.original = source.original;
+          if (onLongRules && oversizedRules(sections(source.body))) onLongRules();
           results.push(result('memory', part.id + ' | ' + titleOf(source.path) + '\n' + text, [part]));
         }
       }

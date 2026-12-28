@@ -2,7 +2,7 @@ import { isSetting } from '../intent';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import type { MemoryPage } from '../memory';
-import { rules } from '../../engine/memory-patch';
+import { oversizedRules, rules } from '../../engine/memory-patch';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
@@ -65,7 +65,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (text && isSetting(text)) { note(preview, t('Change this in Bot settings.')); return; }
       const plan = page.preview(text, row);
       if (!plan) {
-        note(preview, t('Check the line, duplicates and section limit. Use plain text only.'));
+        note(preview, !row && oversizedRules(page.groups)
+          ? t('Your rules exceed 2,000 characters. The full text is still included. Shorten your rules before adding another preference.')
+          : t('Check the line, duplicates and section limit. Use plain text only.'));
         return;
       }
       const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });

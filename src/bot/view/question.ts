@@ -617,7 +617,11 @@ export class QuestionView {
       const log = capture && this.bot?.memory.logs.capture();
       const lookup = log?.make('lookup');
       let hint: string | undefined;
-      const turn = await this.q.send(plan, decision, capture ? clause => { hint = clause; } : undefined);
+      let longRules = false;
+      const turn = await this.q.send(plan, decision, capture ? clause => { hint = clause; } : undefined,
+        main ? () => { longRules = true; } : undefined);
+      if (longRules && !this.disposed && this.bot?.grants?.memory && turn.outcome?.requests && turn.outcome.state === 'done')
+        note(this.feed, this.t('Your rules exceed 2,000 characters. The full text is still included. Shorten your rules before adding another preference.'));
       if (main && turn.outcome?.state === 'done' && turn.outcome.requests && turn.outcome.blocks.length && !turn.outcome.steps.some(step => step.suspicious)) {
         if (lookup && log && capture?.valid() && this.bot?.access(true) === log.token) {
           lookup.lookup = { notes: new Set(turn.outcome.read.map(part => part.path)).size, steps: turn.outcome.requests };

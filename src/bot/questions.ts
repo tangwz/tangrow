@@ -191,7 +191,7 @@ export class Questions {
     return true;
   }
 
-  async send(plan: Plan, decision?: Decision, onDecision?: (clause: string) => void) {
+  async send(plan: Plan, decision?: Decision, onDecision?: (clause: string) => void, onLongRules?: () => void) {
     const prepared = this.prepared;
     this.prepared = undefined;
     const chat = plan.thread.startsWith('chat/') ? plan.thread.slice(5) : undefined;
@@ -233,6 +233,7 @@ export class Questions {
     this.notify();
     await this.threads.flush();
     const outcome = await runLoop({
+      onLongRules,
       onDecision: grants.autoMemory && plan.thread === 'main' && !plan.selected.length && decision !== 'history' ? onDecision : undefined,
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
       scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,

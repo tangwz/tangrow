@@ -1446,3 +1446,25 @@ test('concept comparisons ask for primary definitions only during ordinary scope
     assert.doesNotMatch(prompt, /重试预算|打散时间/);
   }
 });
+
+test('oversized rules keep their full text and only warn on an authorized memory projection', async () => {
+  const f = fixture();
+  let reminders = 0;
+  f.input.onLongRules = () => reminders++;
+  f.scope.memory = true;
+  const line = '字'.repeat(1999) + '🍬';
+  f.files.set(memory, '## Your rules\n' + line + '\n## About you\nother');
+  await f.run(finish());
+  assert.equal(reminders, 0);
+  f.files.set(memory, '## Your rules\n' + line + 'end\n## About you\nother');
+  await f.run(finish());
+  assert.equal(reminders, 1);
+  assert.ok(f.sent.at(-1)?.includes(line + 'end'));
+  f.scope.memory = false;
+  await f.run(finish());
+  f.scope.memory = true;
+  f.scope.channel = 'chat';
+  await f.run(finish());
+  assert.equal(reminders, 1);
+  assert.ok(f.sent.slice(-2).every(text => !text.includes(line)));
+});

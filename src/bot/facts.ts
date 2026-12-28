@@ -1,6 +1,6 @@
 import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
-import { statement, fromEntry } from '../engine/memory-fact';
+import { statement, fromEntry, decisionText } from '../engine/memory-fact';
 import { events, type JournalEvent } from '../engine/journal';
 import { memoryContent, sections, template, type MemoryEdit } from '../engine/memory-patch';
 import { decisionSpans, revisedDecision } from './decision';
@@ -84,10 +84,6 @@ function decisionScope(host: BotHost, input: string, quote: string) {
 
 // Ownership is checked by commit() against the local device proof before a
 // previous line may be a target. A Markdown attribution alone never suffices.
-function decisionText(raw: string) {
-  return /^- (.+?)(?:（你说的 · \d{4}-\d\d-\d\d）| \(You said · \d{4}-\d\d-\d\d\))$/u.exec(raw)?.[1];
-}
-
 function identity(section: string, raw: string, day: string) {
   const data = JSON.stringify([section, raw, day]);
   return revisionOfParts(null, data, data);

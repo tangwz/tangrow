@@ -1090,11 +1090,14 @@ test('a full section combines compatible owned decisions and supports subsequent
   const merged = await learn('我决定写作排在上午');
   assert.ok(merged);
   const joined = f.files.get(path)!;
+  assert.match(f.files.get(log(day))!, /Merged memory/u);
   assert.match(joined, /会议排在下午，写作排在上午/u);
   const restarted = f.restart();
   const changed = await restarted.facts.capture()!('我决定会议排在晚上');
   assert.ok(changed);
   assert.equal(f.files.get(path), joined.replace('下午', '晚上'));
+  assert.equal(f.files.get(log(day))!.match(/Merged memory/g)?.length, 1);
+  assert.match(f.files.get(log(day))!, /Replaced memory/u);
   assert.ok(await (await restarted.memory.page())!.undo(changed.id));
   assert.equal(f.files.get(path), joined);
   assert.ok(await (await restarted.memory.page())!.undo(merged.id));

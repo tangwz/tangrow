@@ -12,6 +12,10 @@ export function statement(input: string) {
   if (example) return { quote, topic: 'example', defer: false, value: 'example · ' + example[1] };
 }
 
+export function decisionText(raw: string) {
+  return /^- (.+?)(?:（你说的 · \d{4}-\d\d-\d\d）| \(You said · \d{4}-\d\d-\d\d\))$/u.exec(raw)?.[1];
+}
+
 export function fromEntry(line: string) {
   if (!line.startsWith('- ')) return;
   return statement(line.slice(2).split(/（你说的 · | \(You said · /u)[0]!);
