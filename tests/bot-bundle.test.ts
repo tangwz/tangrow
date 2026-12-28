@@ -13,6 +13,11 @@ for (const target of ['buildOptions', 'devBuildOptions', 'ownerBuildOptions']) {
     assert.equal(bundle.includes('Confirmed a work habit'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('tangrow_bot_log:v1:'), target === 'ownerBuildOptions');
     assert.equal(bundle.includes('projectNoteWithId'), target === 'ownerBuildOptions');
+    // Inline editing is shared. Task dialogs and memory writes are owner-only.
+    assert.ok(bundle.includes('aria-keyshortcuts'));
+    for (const marker of ['editTaskDialog', 'src/engine/task-review.ts', 'src/engine/memory-writes.ts']) {
+      assert.equal(bundle.includes(marker), target === 'ownerBuildOptions', marker);
+    }
     if (target === 'ownerBuildOptions') {
       assert.ok(inputs.includes('src/bot/entry.ts'));
       assert.ok(!inputs.includes('src/bot/absent.ts'));

@@ -49,8 +49,16 @@ class FakeElement extends EventTarget {
   setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
   getAttribute(key: string): string | null { return this.attributes.get(key) ?? null; }
   removeAttribute(key: string): void { this.attributes.delete(key); }
-  focus(): void { this.ownerDocument.activeElement = this; }
-  blur(): void { if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null; }
+  focus(): void {
+    this.ownerDocument.activeElement?.blur();
+    this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new Event('focus'));
+  }
+  blur(): void {
+    if (this.ownerDocument.activeElement !== this) return;
+    this.ownerDocument.activeElement = null;
+    this.dispatchEvent(new Event('blur'));
+  }
   click(): void { this.dispatchEvent(new Event('click')); }
   contains(other: FakeElement | null): boolean { return !!other && this.all().includes(other); }
   all(): FakeElement[] { return [this, ...this.children.flatMap((child) => child.all())]; }
@@ -181,7 +189,7 @@ function setup(canUse = true, stored = proposal()) {
   const arrive = (next: StoredProposal) => { current = next; notify(); };
   // The proposal applied or dismissed elsewhere, as the conversation's "Apply checked" does.
   const vanish = () => { current = undefined; notify(); };
-  return { view, root, document, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, vanish, setNote: (content: string) => { note = content; } };
+  return { view, root, document, host, engine, applied, detached: () => detached, edits, notify, setUsage, arrive, vanish, setNote: (content: string) => { note = content; } };
 }
 
 function key(target: FakeElement, name: string, extra: Partial<KeyboardEvent> = {}): void {
@@ -335,6 +343,86 @@ test('external proposals explain rejected changes in the shared review pane', as
   assert.match(root.text, /Rejected changes foreign · Property is outside the collaboration contract/u);
   assert.doesNotMatch(root.text, /This run/u);
   assert.deepEqual(root.querySelectorAll('input.tangrow-engine-check').map((box) => box.dataset.changeId), ['journal', 'echo', 'prop']);
+});
+
+function taskProposal(): StoredProposal {
+  const stored = proposal();
+  stored.proposal.source = 'bot';
+  stored.proposal.taskId = 'edit-task';
+  stored.proposal.changes = ['A', 'B'].map((id, line) => ({
+    id, line, kind: 'edit-task', target: JOURNAL, confidence: 'high', reason: '', sources: [],
+    original: '- [ ] ' + id, replacement: '- [x] ' + id, edit: { kind: 'status', done: true }
+  }));
+  return stored;
+}
+
+test('manual task review: E and Edit open the same focused task without selecting or applying it', async () => {
+  const { host, engine, root, view, applied, edits } = setup(true, taskProposal());
+  const opened: string[] = [];
+  host.editTaskDialog = (id, change) => { opened.push(id + '/' + change.id); };
+  await view.onOpen();
+  await settle();
+  const boxes = root.querySelectorAll('input.tangrow-engine-check');
+  assert.deepEqual(boxes.map(box => box.checked), [false, false]);
+  assert.ok(root.querySelector('[data-tangrow-action="engine-apply"]')!.disabled);
+  assert.match(root.text, /E to edit/u);
+  const second = boxes[1]!;
+  second.focus();
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+    key(second, 'e', extra);
+  }
+  key(root, 'e');
+  key(root.querySelector('button.tangrow-engine-edit')!, 'e');
+  await settle();
+  assert.deepEqual(opened, []);
+  key(second, 'E');
+  key(second, 'e'); // A second key press while the button is busy must not open a second editor.
+  await settle();
+  assert.deepEqual(opened, ['p/B']);
+  root.querySelectorAll('button.tangrow-engine-edit')[1]!.click();
+  await settle();
+  assert.deepEqual(opened, ['p/B', 'p/B']);
+  engine.expired = () => true;
+  key(second, 'e');
+  await settle();
+  assert.equal(opened.length, 2);
+  assert.equal(engine.checkedItems('p'), undefined);
+  assert.deepEqual([applied, edits], [[], []]);
+});
+
+test('task review offers E only on editable rows, including in mixed proposals', async () => {
+  const stored = taskProposal();
+  const change = stored.proposal.changes[1]!;
+  assert.ok(change.kind === 'edit-task');
+  stored.proposal.changes = [stored.proposal.changes[0]!, { ...change, briefConsent: 'day' },
+    { ...change, id: 'C', relaySchedule: true }, { ...change, id: 'D', edit: { kind: 'link', path: 'Result.md' } }];
+  const { host, root, view, engine } = setup(true, stored);
+  const opened: string[] = [];
+  await view.onOpen();
+  await settle();
+  assert.doesNotMatch(root.text, /E to edit/u, 'no task dialog is available');
+  host.editTaskDialog = (_id, task) => { opened.push(task.id); };
+  host.engine.taskDraft = 'p';
+  view.render();
+  assert.doesNotMatch(root.text, /E to edit/u, 'the task is already being edited');
+  delete host.engine.taskDraft;
+  view.render();
+  assert.equal(root.querySelectorAll('button.tangrow-engine-edit').length, 1);
+  const boxes = root.querySelectorAll('input.tangrow-engine-check');
+  assert.deepEqual(boxes.map(box => box.getAttribute('aria-keyshortcuts')), ['E', null, null, null]);
+  boxes[0]!.focus();
+  assert.match(root.text, /E to edit/u);
+  for (const box of boxes.slice(1)) {
+    box.focus();
+    assert.doesNotMatch(root.text, /E to edit/u);
+    key(box, 'e');
+  }
+  await settle();
+  assert.deepEqual(opened, []);
+  engine.expired = () => true;
+  view.render();
+  assert.doesNotMatch(root.text, /E to edit/u);
+  assert.equal(root.querySelector('button.tangrow-engine-edit'), null);
 });
 
 test('keyboard: J/K move between items, E edits, Esc closes the view and keeps the proposal', async () => {
@@ -947,4 +1035,36 @@ test('opening another proposal while a field has focus keeps what was typed', as
   // A task finishing in the background opens its own proposal in this pane (src/main.ts openEngineReview).
   await view.setState({ proposal: 'other' }, {} as never);
   assert.deepEqual(edits, [['journal', { body: '# Typed\n' }]]);
+});
+
+test('shared review hides memory undo when permission ends and keeps the underlying receipt', async () => {
+  const { engine, root, view, notify } = setup();
+  await engine.apply('p', new Set(['journal']));
+  const entry = engine.changeSet()!;
+  entry.source = 'bot';
+  entry.record.taskId = 'update-bot-memory';
+  const target = 'Support/Bot memory.md';
+  entry.record.changes = [{ id: 'journal', kind: 'update-bot-memory', target, sources: [], confidence: 'high',
+    reason: 'Local', grant: 'initial', section: 'Your rules', line: 1, original: '- Private', replacement: '- Edited',
+    ending: '\n', prefix: false }];
+  let grant: string | undefined = 'initial';
+  let excluded = false;
+  Object.assign(engine, { memoryUndoTarget: () => grant && !excluded ? target : undefined });
+  await view.onOpen();
+  await settle();
+  const row = () => root.querySelector('.tangrow-engine-history-row')!;
+  const undo = () => row().querySelector('[aria-label="Undo these changes"]');
+  assert.ok(undo());
+  grant = undefined;
+  notify();
+  assert.ok(!undo());
+  assert.doesNotMatch(row().text, /Support|Private|Edited|Activate/);
+  grant = 'renewed';
+  excluded = true;
+  notify();
+  assert.ok(!undo());
+  excluded = false;
+  notify();
+  assert.ok(undo());
+  await view.onClose();
 });

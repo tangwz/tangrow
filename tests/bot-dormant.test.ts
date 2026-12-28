@@ -1483,3 +1483,49 @@ for (const release of [false, true]) test('clearing every conversation deletes a
   } finally { console.warn = warn; }
   assert.deepEqual(await open('readonly', store => store.getAllKeys()), []);
 });
+
+test('an unreadable conversation still identifies its lookup after clear fails and can be retried after restart', async t => {
+  const device = { db: new IDBFactory(), storage: new Map<string, unknown>() };
+  const run = withLookups(undefined, device);
+  let id = '';
+  await run(async (plugin, host) => {
+    id = (await savedLookup(plugin, host, 'stored lookup')).id;
+  });
+  const name = (await device.db.databases()).find(db => db.name?.startsWith('tangrow:chat:'))!.name!;
+  await new Promise<void>((resolve, reject) => {
+    const request = device.db.open(name);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const tx = request.result.transaction('sessions', 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      tx.objectStore('sessions').put({ id, v: 99 });
+      request.result.close();
+    };
+  });
+  t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const original = await rawRecords(device.db, 'bot');
+  assert.ok(original.has('chat/' + id));
+  assert.ok(!original.has('retry/chat/' + id));
+  await run(async ({ chatSessions }) => {
+    assert.equal(await chatSessions.clear(new Set()), 'changed');
+    assert.deepEqual([...chatSessions.unreadable], [id]);
+    const del = IDBObjectStore.prototype.delete;
+    const fault = t.mock.method(IDBObjectStore.prototype, 'delete', function (this: IDBObjectStore, key: IDBValidKey) {
+      const request = del.call(this, key);
+      if (key === 'chat/' + id) this.transaction.abort();
+      return request;
+    });
+    try { await assert.rejects(chatSessions.clear(new Set([id]))); }
+    finally { fault.mock.restore(); }
+  });
+  assert.deepEqual(await rawRecords(device.db, 'bot'), original);
+  await run(async ({ chatSessions }) => {
+    await chatSessions.refreshHistory();
+    assert.deepEqual([...chatSessions.unreadable], [id]);
+    assert.equal(await chatSessions.clear(new Set([id])), 'deleted');
+  });
+  assert.ok(!(await rawRecords(device.db, 'chat')).has(id));
+  assert.ok(!(await rawRecords(device.db, 'bot')).has('chat/' + id));
+});

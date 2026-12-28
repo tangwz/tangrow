@@ -177,11 +177,16 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     return state.view ? { content: state.content, fromEditor: true } : { content: state.disk, fromEditor: false };
   }
 
-  async create(path: string, content: string, guard?: () => boolean): Promise<void> {
+  async create(path: string, content: string, guard?: Parameters<EngineHost['create']>[2]): Promise<void> {
     const target = normalizePath(path);
     const slash = target.lastIndexOf('/');
     if (slash > 0) await this.ensureFolder(target.slice(0, slash), guard);
     if (guard && (!guard() || target !== path)) throw new WriteConflict();
+    // Only the TFile returned by the create itself can anchor further approved lines.
+    ownerBot: if (guard?.created) {
+      guard.created(await this.app.vault.create(target, content));
+      return;
+    }
     await this.app.vault.create(target, content);
   }
 

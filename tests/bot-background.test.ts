@@ -653,7 +653,7 @@ test('automatic lifecycle requires opt-in, layout and index, deduplicates wake, 
 });
 
 test('legacy manual consent never enables automatic work, independent switch survives restart and master pause', async () => {
-  const { bot, host, watchers, state, authorize, sent } = await isolated();
+  const { bot, host, watchers, state, authorize, sent, pulse } = await isolated();
   bot.start();
   assert.equal(watchers.size, 0);
   state.date.setHours(7);
@@ -671,6 +671,11 @@ test('legacy manual consent never enables automatic work, independent switch sur
   assert.equal(next.briefs.settings.brief, false);
   assert.deepEqual(sent, []);
   next.briefs.configure({ brief: true });
+  assert.equal(next.briefs.skippedToday, true);
+  assert.deepEqual(sent, []);
+  state.date.setDate(26);
+  state.date.setHours(9, 0);
+  pulse();
   await until(() => next.briefs.unread);
   assert.equal(sent.length, 1);
   next.stop();
@@ -788,7 +793,9 @@ test('quiet entering during brief storage is rechecked and pause releases the ol
     if (pause) {
       bot.briefs.setActive(false);
       state.date.setDate(26);
+      state.date.setHours(8, 29);
       bot.briefs.setActive(true);
+      state.date.setHours(8, 30);
     }
     state.quiet = false;
     pulse();
@@ -1495,4 +1502,253 @@ test('always allowing a folder says that it closes the brief and turns off autom
   assert.match(show(), /^Automatic briefs and follow-ups will turn off/);
   assert.equal(await bot.briefs.refresh(true), 'prepared');
   assert.match(show(), /Today’s brief will close/);
+});
+
+test('resuming either switch after a missed brief skips only that local day across restart', async () => {
+  for (const key of ['active', 'brief'] as const) {
+    const { bot, host, state, sent, authorize, tick, restart } = await isolated();
+    state.date.setHours(7, 0);
+    await authorize();
+    bot.briefs.configure({ [key]: false });
+    state.date.setHours(8, 30);
+    assert.equal(await tick(), undefined);
+    state.date.setHours(11, 0);
+    bot.briefs.configure({ [key]: true });
+    bot.briefs.configure({ limit: 20 });
+    assert.equal(await tick(restart()), undefined, key);
+    state.date.setHours(23, 59, 59);
+    assert.equal(await tick(restart()), undefined);
+    assert.deepEqual(sent, []);
+    assert.equal((await budget(host, host.today())).used, 0);
+    assert.equal(await restart().tick('other', async p => { await p.dispatch(); return true; }), true);
+    state.date.setDate(state.date.getDate() + 1);
+    state.date.setHours(8, 29, 59);
+    assert.equal(await tick(restart()), undefined);
+    state.date.setHours(8, 30, 0);
+    assert.ok(await tick(restart()));
+    assert.equal(await tick(restart()), undefined);
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('a missed slot still allows manual refresh or a new future time, with local minute boundaries', async () => {
+  for (const mode of ['manual', 'settings', 'confirmed', 'early', 'initial']) {
+    const { bot, state, authorize, tick, restart, sent } = await isolated();
+    state.date.setHours(7, 0);
+    await authorize();
+    if (mode !== 'initial') bot.briefs.configure({ brief: false });
+    state.date.setHours(8, mode === 'early' ? 29 : 30, mode === 'early' ? 59 : 0);
+    if (mode === 'initial') state.date.setHours(11);
+    else bot.briefs.configure({ brief: true });
+    if (mode !== 'initial') assert.equal(await tick(restart()), undefined, mode);
+    if (mode === 'manual') {
+      assert.equal(await bot.briefs.refresh(true), 'prepared');
+      assert.equal((await bot.briefs.usage()).used, 0);
+    } else {
+      if (mode === 'settings' || mode === 'confirmed') {
+        if (mode === 'settings') bot.briefs.configure({ time: '09:00' });
+        else assert.ok(bot.briefs.propose('简报改到 9 点')?.confirm());
+        state.date.setHours(8, 59, 59);
+        assert.equal(await tick(restart()), undefined);
+        state.date.setHours(9, 0, 0);
+      }
+      if (mode === 'early') state.date.setHours(8, 30, 0);
+      assert.ok(await tick(restart()), mode);
+      assert.equal((await bot.briefs.usage()).used, 1);
+    }
+    assert.equal(sent.length, 1);
+  }
+});
+
+test('an open settings page tracks the live brief reservation, final usage and next day in place', async () => {
+  const { bot, host, state, authorize, pulse, sent } = await isolated();
+  state.date.setHours(8, 29, 59);
+  await authorize();
+  const root = new ViewElement();
+  const close = trialSettings(root as unknown as HTMLElement, bot, english, {
+    consent: assert.fail, memory: assert.fail, reload: assert.fail, failure: assert.fail
+  });
+  const field = root.querySelectorAll('input').find(e => e.attributes['aria-label'] === 'Assignment tag')!;
+  field.value = 'pending';
+  const pending = Promise.withResolvers<void>();
+  const send = host.request!;
+  host.request = async (...args) => {
+    const result = await send(...args);
+    await pending.promise;
+    return result;
+  };
+  bot.start();
+  try {
+    await until(() => root.text.includes('0 of 40'));
+    state.date.setHours(8, 30, 0);
+    pulse();
+    await until(() => sent.length === 1);
+    assert.equal((await bot.briefs.usage()).used, 1);
+    await until(() => root.text.includes('1 of 40'));
+    pending.resolve();
+    await until(() => root.text.includes('Background tokens reported today · 2'));
+    assert.doesNotMatch(root.text, /No token counts/);
+    assert.equal(root.querySelectorAll('input').find(e => e.attributes['aria-label'] === 'Assignment tag'), field);
+    assert.equal(field.value, 'pending');
+    state.date.setDate(26);
+    state.date.setHours(6);
+    pulse();
+    await until(() => root.text.includes('0 of 40'));
+    assert.doesNotMatch(root.text, /tokens reported today/);
+  } finally {
+    pending.resolve();
+    bot.stop();
+    close?.();
+  }
+});
+
+test('local project links prioritize stalled work, recheck the target and never dispatch an empty brief', async () => {
+  const { host, bot, tasks, files, exclusions, state, sent } = await fixture();
+  const index = host.index;
+  tasks.splice(1);
+  tasks[0]!.text = 'Later';
+  const opened: string[] = [];
+  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  const work = { ...index().projects[0]!, notePath: 'Work/Work.md' };
+  const none = { ...work, path: 'Demo', name: 'Demo', notePath: 'Demo/Demo.md', notes: [], tasks: [] };
+  for (const p of [work, none]) files.set(p.notePath, '# ' + p.name);
+  host.index = () => ({ ...index(), projects: [work, none],
+    notes: index().notes.map(n => ({ ...n, modified: state.date.getTime() - 14 * 86400000 })) });
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, true);
+  await until(() => root.text.includes('Nothing was sent.'));
+  const buttons = () => root.querySelectorAll('button').filter(b => /No next task|No changes for 14 days/.test(b.text));
+  assert.deepEqual(buttons().map(b => b.text), ['Demo · No next task', 'Project · No changes for 14 days']);
+  assert.doesNotMatch(root.text, /Important|Ready at|No results yet/);
+  buttons()[0]!.click();
+  await until(() => opened.length === 1);
+  const stale = buttons()[0]!;
+  exclusions.aiExcludedFolders.push('Demo');
+  stale.click();
+  view.render();
+  assert.doesNotMatch(root.text, /Demo/);
+  buttons()[0]!.click();
+  await until(() => opened.length === 2);
+  assert.deepEqual(opened, ['Demo/Demo.md', 'Work/Work.md']);
+  assert.deepEqual(sent, []);
+  view.destroy();
+});
+
+test('the skip day uses the local date at midnight and is never created by first consent', async () => {
+  const { state, bot, authorize, restart, tick, sent } = await isolated();
+  state.date = new Date(2026, 11, 31, 0, 0, 0);
+  bot.briefs.configure({ time: '00:00' });
+  bot.briefs.setActive(false);
+  bot.briefs.setActive(true);
+  await authorize();
+  assert.equal(bot.briefs.skippedToday, false);
+  assert.ok(await tick());
+  bot.briefs.setActive(false);
+  state.date = new Date(2027, 0, 1, 0, 0, 1);
+  bot.briefs.setActive(true);
+  assert.equal(restart().settings().skipBriefDay, '2027-01-01');
+  state.date.setHours(23, 59, 59);
+  assert.equal(await tick(restart()), undefined);
+  state.date.setSeconds(60);
+  assert.equal(bot.briefs.skippedToday, false);
+  assert.ok(await tick(restart()));
+  assert.equal(sent.length, 2);
+});
+
+test('new usage replaces slow reads and leaving settings detaches all counters', async () => {
+  const { bot } = await isolated();
+  const root = new ViewElement();
+  const stale = Promise.withResolvers<Awaited<ReturnType<typeof bot.briefs.usage>>>();
+  let reads = 0;
+  bot.briefs.usage = async () => ++reads === 1 ? stale.promise : { used: 1, tokens: 47, reported: 1 };
+  const close = trialSettings(root as unknown as HTMLElement, bot, english, {
+    consent: assert.fail, memory: assert.fail, reload: assert.fail, failure: assert.fail
+  });
+  bot.briefs.dispatchEvent(new Event('change'));
+  await until(() => root.text.includes('1 of 40'));
+  stale.resolve({ used: 0, tokens: undefined, reported: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(root.text, /1 of 40/);
+  assert.equal(root.text.split('reported today').length, 2);
+  close();
+  const before = reads;
+  for (const service of [bot.briefs, bot.delegate, bot.piles]) service.dispatchEvent(new Event('change'));
+  bot.briefs.dispatchEvent(new Event('usage'));
+  assert.equal(reads, before);
+});
+
+test('a followed local project has one link and cannot open a file replaced during the click', async () => {
+  const { host, bot, files, sent } = await fixture();
+  const project = { name: 'Demo', path: 'Demo', notePath: 'Demo/Demo.md', status: 'open', tasks: [], notes: [] };
+  files.set(project.notePath, '# Demo');
+  const index = host.index;
+  let file = {};
+  host.index = () => ({ ...index(), projects: [project], projectObject: path => path === project.path ? project : file });
+  const opened: string[] = [];
+  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  assert.equal(await bot.briefs.refresh(true), 'prepared');
+  Object.defineProperty(bot.followUps, 'projects', { value: [{ name: project.name, path: project.path, blocked: 'access' }] });
+  const { root, el } = resultView();
+  const view = results(el, bot, english, assert.fail, false);
+  const links = () => root.querySelectorAll('button').filter(b => b.text === 'Open project note');
+  await until(() => links().length === 1);
+  assert.doesNotMatch(root.text, /No next task/);
+  const blocked = Promise.withResolvers<{ fields: null }>();
+  host.currentFields = () => blocked.promise;
+  links()[0]!.click();
+  file = {};
+  blocked.resolve({ fields: null });
+  await until(() => root.text.includes('Project or access changed.'));
+  assert.deepEqual(opened, []);
+  links()[0]!.click();
+  await until(() => opened.length === 1);
+  assert.deepEqual(opened, [project.notePath]);
+  assert.equal(sent.length, 1);
+  view.destroy();
+});
+
+test('paused settings roll over local usage at midnight and on resume without restarting the scheduler', async () => {
+  const { bot, watchers, state, tick, authorize, sent } = await isolated();
+  await authorize();
+  state.date.setHours(12);
+  assert.ok(await tick());
+  bot.briefs.setActive(false);
+  bot.start();
+  let wake: (() => void) | undefined;
+  const win = Object.assign(new EventTarget(), {
+    setTimeout(callback: () => void, delay: number) {
+      assert.ok(delay > 0 && delay <= 26 * 3600_000);
+      wake = callback;
+      return 7;
+    },
+    clearTimeout() { wake = undefined; }
+  });
+  const doc = Object.assign(new EventTarget(), { defaultView: win, hidden: false });
+  const root = Object.assign(new ViewElement(), { ownerDocument: doc });
+  const close = trialSettings(root as unknown as HTMLElement, bot, english, {
+    consent: assert.fail, memory: assert.fail, reload: assert.fail, failure: assert.fail
+  });
+  try {
+    await until(() => root.text.includes('1 of 40'));
+    const stamp = state.date.getTime();
+    state.date.setDate(state.date.getDate() + 1);
+    state.date.setHours(0);
+    assert.equal((await bot.briefs.usage()).used, 0);
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await until(() => root.text.includes('0 of 40'));
+    assert.doesNotMatch(root.text, /tokens reported today/);
+    state.date.setTime(stamp);
+    win.dispatchEvent(new Event('focus'));
+    await until(() => root.text.includes('1 of 40'));
+    state.date.setDate(state.date.getDate() + 1);
+    wake!();
+    await until(() => root.text.includes('0 of 40'));
+    assert.equal(watchers.size, 0);
+    assert.equal(sent.length, 1);
+    assert.ok(wake);
+  } finally {
+    close();
+    bot.stop();
+  }
+  assert.equal(wake, undefined);
 });

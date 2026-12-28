@@ -2,7 +2,8 @@ import { parseTaskDisplay, TASK_TOKENS } from '../task-display';
 import { parseTaskDate, TASK_LINE } from '../task-tools';
 import { taskWindowOpen, UNDO_WINDOW_MS } from './apply';
 import { taskLines } from './context-rules';
-import { PROPOSAL_TTL_MS } from './runs';
+import { initialSelection, reviewItems } from './review-model';
+import { PROPOSAL_TTL_MS, type StoredProposal } from './runs';
 import type { EngineRuntime } from './runtime';
 import { patchedContent, taskPatch } from './task-patch';
 import type { Change, ChangeSetRecord, EditTaskChange, EngineHost, PauseReason } from './types';
@@ -86,6 +87,10 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
   const watched = new Map<string, { path: string; consent?: string; allowed: boolean }>();
   let last = engine.revision;
   let revision = 0;
+  // The picker chooses what to propose. Approval starts with the same risk defaults as expanded review.
+  function selection(entry: StoredProposal) {
+    return engine.checkedItems(entry.proposal.id) ?? initialSelection(reviewItems(entry));
+  }
   function accessCheck() {
     const checked = new Map<string, boolean>();
     return (path: string, consent?: string) => {
@@ -233,7 +238,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
         if (proposal.source !== 'bot' || !['edit-task', 'complete-project'].includes(proposal.taskId) || !visible(proposal.changes, true, allowed)) continue;
         const project = proposal.taskId === 'complete-project' ? { target: proposal.changes[0]!.target,
           changeId: proposal.changes[0]!.id, paused: false, skipped: false } : undefined;
-        const selected = engine.checkedItems(proposal.id);
+        const selected = project ? engine.checkedItems(proposal.id) : selection(entry);
         cards.push({ id: proposal.id, deadline: Date.parse(proposal.createdAt) + PROPOSAL_TTL_MS + 1,
           reviewing: engine.taskDraft === proposal.id || (!!project && !!selected), selected: selected && new Set(selected),
           state: engine.expired(entry) ? 'expired' : 'pending', undoable: false, project,
@@ -246,7 +251,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       if (!entry || entry.proposal.source !== 'bot' || entry.proposal.taskId !== 'edit-task'
         || !visible(entry.proposal.changes, true) || engine.expired(entry) || engine.taskDraft === id) return false;
       const ids = new Set(entry.proposal.changes.map(change => change.id));
-      const current = engine.checkedItems(id) ?? ids;
+      const current = selection(entry);
       if (current.size !== before.size || [...before].some(key => !current.has(key))
         || [...selected].some(key => !ids.has(key))) return false;
       engine.check(id, selected);
