@@ -461,7 +461,7 @@ test('main history choice is explicit, single-use, and limits real tool messages
     return { json, usage: { input: 1, output: 1 } };
   };
   const { input, root, thread, view } = await mount(q);
-  input.value = prior.goal;
+  input.value = '上次说的会议地点在哪？';
   input.dispatchEvent(new Event('input'));
   root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
   await nextFrame();
@@ -500,7 +500,10 @@ test('a question about a past decision offers one-turn history before folders an
   assert.equal(plan.kind, 'folders');
   assert.ok(plan.history);
   await assert.rejects(q.send(plan));
-  for (const question of [{ ...prompt, goal: 'What should we decide tomorrow?' }, { ...prompt, goal, thread: 'chat/A' },
+  const generic = await q.prepare({ ...prompt, goal: 'What should we decide tomorrow?' });
+  assert.ok(generic.history);
+  await assert.rejects(q.send(generic));
+  for (const question of [{ ...prompt, goal, thread: 'chat/A' },
     { ...prompt, goal, selected: [path] }]) assert.equal((await q.prepare(question)).history, undefined);
   const { root, view, input } = await mount(q);
   input.value = goal;
@@ -537,7 +540,10 @@ test('a later task revision does not scroll a reader past the answer or permissi
 test('history cannot substitute for general folder consent, chat, selected sources or revoked permission', async () => {
   const { bot, sent } = await setup();
   const q = bot.questions;
-  for (const question of [{ ...prompt, goal: '这周我答应了谁什么' }, { ...prior, thread: 'chat/A' }, { ...prior, selected: [path] }]) {
+  const general = await q.prepare({ ...prompt, goal: '这周我答应了谁什么' });
+  assert.ok(general.history);
+  await assert.rejects(q.send(general));
+  for (const question of [{ ...prior, thread: 'chat/A' }, { ...prior, selected: [path] }]) {
     const plan = await q.prepare(question);
     assert.equal(plan.history, undefined);
     await assert.rejects(q.send(plan, 'history'));
@@ -641,4 +647,69 @@ test('a mounted composer recovers an interrupted lookup on renewal and ignores i
     assert.equal(thread.turns[0]?.outcome?.state, 'stopped');
   }
   a.view.destroy();
+});
+
+test('a repeated preference offers local review before another request and leaves a way to ask', async () => {
+  const { bot, sent } = await setup();
+  const q = bot.questions;
+  const goal = '简报别列已完成的任务';
+  await q.load('main');
+  await q.send(await q.prepare({ ...prompt, goal }), { folders: ['Work'], remember: true });
+  const before = sent.length;
+  const root = new ViewElement();
+  const saved: string[] = [];
+  const view = new QuestionView(root as unknown as HTMLElement, { setIcon() {}, language: () => 'en' } as unknown as ViewHost,
+    q, key => key, () => {}, () => {}, undefined, undefined, (text, draft) => saved.push(text, draft));
+  const thread = await q.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  const send = root.all().find(el => el.attributes['aria-label'] === 'Send question')!;
+  const type = (text: string) => { input.value = text; input.dispatchEvent(new Event('input')); };
+  type('简报不要列已完成的任务。');
+  send.click();
+  await nextFrame();
+  const stale = root.all().find(el => el.text === 'Continue asking');
+  assert.ok(stale);
+  type('另一条问题');
+  stale.click();
+  type(goal);
+  send.click();
+  assert.deepEqual([sent.length, saved, thread.turns.length], [before, [], 1]);
+  root.all().find(el => el.text === 'Preview preference')!.click();
+  assert.deepEqual(saved, [goal, goal]);
+  send.click();
+  root.all().find(el => el.text === 'Continue asking')!.click();
+  for (let i = 0; i < 100 && !thread.turns[1]?.outcome; i++) await nextFrame();
+  assert.equal(thread.turns[1]?.outcome?.state, 'done');
+  assert.ok(sent.length > before);
+  assert.equal(root.all().some(el => el.text.includes('You mentioned this twice') && el.tag === 'p'), false);
+  view.destroy();
+});
+
+test('a repeated preference with a legacy grant and ordinary folders stays local pending review', async () => {
+  const { host, sent } = await setup();
+  const key = 'tangrow-bot-v1';
+  host.saveLocal(key, { ...host.loadLocal(key) as object, folders: ['Work'], writing: { id: 'old', memory: true, log: false } });
+  const bot = createBot(host)!;
+  assert.equal(bot.access(false), undefined);
+  const q = bot.questions;
+  await q.load('main');
+  await q.send(await q.prepare({ ...prompt, goal: '简报别列健康领域' }));
+  const before = sent.length;
+  const root = new ViewElement();
+  let reviewed = 0;
+  const view = new QuestionView(root as unknown as HTMLElement, { setIcon() {}, language: () => 'en' } as unknown as ViewHost,
+    q, key => key, () => { reviewed++; }, () => {}, undefined, undefined, () => assert.fail('No writing access'),
+    undefined, undefined, undefined, undefined, undefined, bot);
+  await q.load('main');
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  input.value = '简报里不要列健康领域';
+  input.dispatchEvent(new Event('input'));
+  root.all().find(el => el.attributes['aria-label'] === 'Send question')!.click();
+  await nextFrame();
+  assert.equal(sent.length, before);
+  assert.ok(root.all().some(el => el.text === 'Continue asking'));
+  root.all().find(el => el.text === 'Review access again')!.click();
+  assert.equal(reviewed, 1);
+  assert.equal(bot.access(false), undefined);
+  view.destroy();
 });

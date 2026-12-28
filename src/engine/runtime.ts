@@ -11,6 +11,7 @@ import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
 import { revisionOf } from './revision';
 import { pruneLegacyBotRuns, separateLegacyBotRuns, type LegacyBotRuns } from './legacy-bot-runs';
+import { newerRule } from './memory-writes';
 import {
   compactRecord, emptyRuns, proposalActionable, proposalExpired, proposalOpen, pruneRuns, readEngineRuns, remainingProposal, settleProposal,
   type EngineRuns, type ExternalBatch, type ExternalSubmission, type StoredChangeSet, type StoredProposal, type StoredRuns
@@ -955,6 +956,7 @@ export class EngineRuntime {
       ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
         throw new Error(ACCESS_REQUIRED);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
+        if (newerRule(entry, this.runs.changeSets.slice().reverse())) throw new Error('Undo newer rules first.');
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
         if (entry.source !== 'bot' || change?.kind !== 'update-bot-memory' || !grant

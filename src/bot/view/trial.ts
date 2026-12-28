@@ -57,7 +57,10 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
 
   const memory = row();
   memory.createEl('h4', { text: t('Memory') });
-  note(memory, grants?.memory ? t('Approved memory') : t('Reading is off.'));
+  const pending = grants?.memory && !bot.access(false);
+  note(memory, pending ? t('Pending reconfirmation. Review access before editing memory.') :
+    grants?.memory ? t('Approved memory') : t('Reading is off.'));
+  if (pending) button(memory, t('Review access again'), actions.consent);
   note(memory, grants?.autoMemory ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is off. Edits need your confirmation.'));
   button(memory, t('Change automatic memory'), actions.consent);
   button(memory, t('Open memory'), actions.memory);

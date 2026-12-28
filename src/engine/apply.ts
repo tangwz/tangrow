@@ -145,7 +145,9 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   if (change.kind === 'update-bot-memory') {
     ownerBot: {
       const move = projectMove(change);
+      const review = host.memoryReview?.(change.id);
       const allowed = () => !!host.allowMemory?.(change.target, current, change.grant, false)
+        && (!review || review.check())
         && (!change.fact || !!host.allowFact?.(change)) && (!move || !!host.allowProjectRename?.(change));
       if (!allowed()) throw new WriteConflict();
       const next = checkedMemory(current, change);
@@ -158,7 +160,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
           if (!version) throw new WriteConflict();
           if (change.fact) host.factWritten?.(change.fact.id, version);
           else host.projectRenameWritten?.(change, version);
-        } else if (current === null) await host.create(change.target, next, allowed);
+        } else if (current === null) await host.create(change.target, next, Object.assign(allowed, { created: review?.created }));
         else if (!await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
       } };
     }

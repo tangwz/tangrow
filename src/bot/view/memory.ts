@@ -41,7 +41,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   body.addClass('tangrow-bot-memory');
   body.createEl('h3', { text: t('Memory') });
   const tools = body.createDiv({ cls: 'tangrow-bot-actions' });
-  button(tools, t('Manage read access'), manage);
+  const needsReview = bot.grants?.memory && !bot.access(false);
+  button(tools, needsReview ? t('Review access again') : t('Manage read access'), manage);
   const warn = () => { if (checkAccess()) status.textContent = t('Check access and the current note. Nothing else was changed.'); };
   async function openLog(day?: string, page?: MemoryPage) {
     if (!body.isConnected || page && !current(page)) return;
@@ -63,7 +64,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   const edits = new Map<string, string>();
   const recent = new Set<string>();
   const scope = bot.memory.scope();
-  let pending = seed;
+  // The source question remains a draft until its entries are saved.
+  let pending = scope ? seed : '';
+  let partial: { saved: number; total: number } | undefined;
   let busy = false;
   let mounted: MemoryPage | 'hidden' | undefined;
   type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
@@ -85,8 +88,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     cleanOnly.length = 0;
     recent.clear();
     seed = '';
+    if (needsReview) note(content, t('Pending reconfirmation. Review access before editing memory.'));
     if (!dirty()) {
-      note(content, dayFilter ? t('Allow memory and log access to review that day.') : t('Allow memory in read access before using it.'));
+      if (!needsReview) note(content, dayFilter ? t('Allow memory and log access to review that day.') : t('Allow memory in read access before using it.'));
       return;
     }
     note(content, t('Unsaved edits are hidden until the original memory note is accessible again with the same permission.'));
@@ -94,6 +98,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (busy || ticket !== generation || !body.isConnected) return;
       edits.clear();
       pending = '';
+      partial = undefined;
       hide();
       changed();
     }).disabled = busy;
@@ -178,13 +183,36 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function render(page: MemoryPage, focus?: string) {
     const history = page.history();
     const inline = history.filter(item => recent.has(item.id) && item.edit);
-    function receipt(parent: HTMLElement, { id, edit, time }: MemoryReceipt, index?: number) {
+    function receipt(parent: HTMLElement, { id, edit, time, laterRule }: MemoryReceipt, index?: number, failed = false) {
       const date = time && new Date(time).toLocaleString(host.language?.());
       const title = [edit?.section, date].filter(Boolean).join(' · ');
       const card = parent.createDiv({ cls: 'tangrow-bot-memory-change', attr: { role: 'group', 'aria-label': title, tabindex: '-1' } });
       card.createEl('strong', { text: title });
       if (edit?.original) card.createEl('del', { text: '− ' + edit.original });
       if (edit?.replacement) card.createEl('ins', { text: '+ ' + edit.replacement });
+      if (failed) {
+        note(card, t('This memory change was not saved. Check the original line before retrying.'));
+        button(card, t('Retry memory change'), async () => {
+          if (busy || !current(page)) return;
+          if (approval || dirty()) {
+            status.textContent = t('Finish or discard your edits before retrying.');
+            return;
+          }
+          lock(true);
+          try {
+            const saved = await page.retry(id).catch(() => false);
+            if (!current(page)) return;
+            if (saved) status.textContent = t('Memory updated.');
+            else warn();
+            await refresh(saved ? id : undefined);
+          } finally { lock(false); if (checkAccess()) changed(); }
+        });
+        return;
+      }
+      if (laterRule) {
+        note(card, t('Undo newer rules first to keep the original line numbers.'));
+        return;
+      }
       const label = index === undefined ? edit?.replacement ? t('Undo edit') : t('Put back')
         : index === 0 ? t('Undo latest memory change') : t('Undo earlier memory change · {number}', { number: index + 1 });
       cleanOnly.push(button(card, label, async () => {
@@ -295,10 +323,14 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: [plan.original && '− ' + plan.original,
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
       confirmAction(card, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
-        const id = await plan.confirm();
+        const id = await plan.confirm().catch(() => undefined);
+        if (!id) {
+          if (current(page)) { seed = ''; warn(); await refresh(); }
+          return;
+        }
         if (!body.isConnected || !scope?.active()) return;
         if (row) edits.delete(row.key);
-        else { pending = ''; done?.(); }
+        else { pending = ''; partial = undefined; done?.(); }
         seed = '';
         if (!current(page)) { hide(); return; }
         if (row) recent.add(id);
@@ -307,12 +339,97 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       });
     }
     if (!dayFilter) {
-      const field = content.createEl('input', { attr: { type: 'text', 'aria-label': t('New preference') } });
-      field.value = pending;
-      const discard = editField(field, '', value => { pending = value; seed = ''; });
-      button(content, t('Preview preference'), () => review(field.value));
-      button(content, t('Discard draft'), discard);
-      if (seed) review(seed);
+      const form = content.createDiv();
+      const split = (text: string) => text.split(/\r\n?|[\n\u2028\u2029]/u).filter(line => line.trim());
+      function reviewDraft(lines: string[]) {
+        if (busy || !current(page)) return;
+        if (lines.length <= 1) return review(lines[0] ?? '');
+        status.empty();
+        cancel();
+        if (lines.some(isSetting)) { note(preview, t('Change this in Bot settings.')); return; }
+        if (lines.length > page.batchLimit) {
+          note(preview, t('Preview up to {limit} lines at a time.', { limit: page.batchLimit }));
+          return;
+        }
+        const batch = page.previewMany(lines);
+        if (!batch) {
+          note(preview, oversizedRules(page.groups)
+            ? t('Your rules exceed 2,000 characters. The full text is still included. Shorten your rules before adding another preference.')
+            : t('Check the line, duplicates and section limit. Use plain text only.'));
+          return;
+        }
+        const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+        note(card, page.path + ' · ' + batch.section);
+        note(card, t('Save line by line. A conflict stops the rest. Undo the newest line first.'));
+        for (const line of batch.additions) card.createEl('pre', { cls: 'tangrow-engine-diff', text: '+ ' + line });
+        confirmAction(card, t('Remember'), async () => {
+          const saved = await batch.confirm();
+          if (!body.isConnected || !scope?.active()) return;
+          seed = '';
+          pending = lines.slice(saved.length).join('\n');
+          // Metadata can be missing while the first line is indexed. Keep only
+          // counts across the hidden state, and report them beside the draft.
+          partial = pending ? { saved: saved.length, total: lines.length } : undefined;
+          if (!pending) done?.();
+          if (!current(page)) return;
+          if (!pending) status.textContent = t('Memory updated.');
+          await refresh(saved.at(-1));
+        });
+      }
+      function draftFields() {
+        form.empty();
+        const alert = pending && partial
+          ? note(form, t('Confirmed {saved} of {total} saved. Check the next line in the note before trying again.', partial))
+          : undefined;
+        alert?.setAttribute('role', 'status');
+        const entries = split(pending);
+        if (!entries.length) entries.push('');
+        const update = () => {
+          partial = undefined;
+          alert?.remove();
+          seed = '';
+          pending = entries.join('\n');
+        };
+        function replace(index: number, lines: string[]) {
+          if (busy || !current(page)) return;
+          entries.splice(index, 1, ...lines);
+          update();
+          cancel();
+          draftFields();
+          const fields = form.querySelectorAll('input');
+          fields[Math.min(index, fields.length - 1)]?.focus();
+          changed();
+        }
+        for (const [i, entry] of entries.entries()) {
+          const row = entries.length === 1 ? form : form.createDiv({ attr: {
+            role: 'group', 'aria-label': t('Draft line {line}', { line: i + 1 })
+          } });
+          const field = row.createEl('input', { attr: { type: 'text', 'aria-label': t('New preference') } });
+          field.value = entry;
+          editField(field, '', value => { entries[i] = value; update(); });
+          // A single-line HTML input silently joins lines when pasting.
+          field.addEventListener('paste', e => {
+            const text = e.clipboardData?.getData('text/plain');
+            if (!text || !/[\r\n\u2028\u2029]/u.test(text)) return;
+            e.preventDefault();
+            replace(i, split(field.value.slice(0, field.selectionStart ?? 0) + text + field.value.slice(field.selectionEnd ?? 0)));
+          });
+          if (entries.length > 1) button(row, t('Remove this draft line'), () => replace(i, []));
+        }
+        const controls = form.createDiv({ cls: 'tangrow-bot-actions' });
+        button(controls, t('Preview preference'), () => reviewDraft(entries));
+        button(controls, t('Discard draft'), () => {
+          if (busy || !current(page)) return;
+          pending = seed = '';
+          partial = undefined;
+          cancel();
+          draftFields();
+          changed();
+        });
+      }
+      draftFields();
+      if (seed) reviewDraft(split(seed));
+      for (const item of page.failures()) receipt(content, item, undefined, true);
       let earlier: HTMLDetailsElement | undefined;
       for (const [index, item] of history.entries()) {
         if (recent.has(item.id) && item.edit) continue;
@@ -329,6 +446,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       note(content, t('Editing or deleting an entry changes only that line in Bot memory.'));
     }
     else note(content, t('Open a line to see its source, edit or delete it.'));
+    const totals = dayFilter || !page.groups.length ? undefined : note(content, '');
+    let defined = 0;
+    let recorded = 0;
     const unmatched = new Set(edits.keys());
     for (const { title, start, end, rows } of page.groups) {
       const inReview = (raw: string) => !dayFilter || !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === dayFilter;
@@ -337,6 +457,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       const project = /^(项目|Project) · /u.test(title);
       const list = project && !dayFilter ? content.createEl('details', { cls: 'tangrow-bot-details' }) : content.createDiv();
       const lines = rows.slice(start, end).filter(r => r.trim() && inReview(r));
+      if (rules(title)) defined += lines.length;
+      else recorded += lines.length;
       const pendingProject = !dayFilter && page.unconfirmed?.get(title);
       list.createEl(project && !dayFilter ? 'summary' : 'h4', { text: title + (project ? ' · ' + lines.length : '')
         + (pendingProject ? ' · ' + t('Review needed') : '') });
@@ -390,6 +512,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         button(actions, t('Delete entry'), () => review(null, { title, line, key }));
       }
     }
+    if (totals) totals.textContent = t('Your rules · {rules} · Recorded · {count}', { rules: defined, count: recorded });
     // Never attach unmatched drafts to a different row. Leave a copy the
     // user can recover or discard, even when duplicate ordinals changed.
     for (const key of unmatched) {
