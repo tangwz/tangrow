@@ -156,7 +156,8 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
-    taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
+    const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
+    if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
     if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');
     else if (paused || skipped) note(row, t('Skipped. Check the current task in its note.'));
   }
