@@ -126,12 +126,12 @@ test('the desktop menu opens pending assignments using only their current decisi
   assert.equal(badge.textContent, '2');
   language = 'zh-CN';
   changed!();
-  assert.equal(button.title, '打开糖果 · 主动帮忙已暂停 · 等我决定 · 2');
+  assert.equal(button.title, '\u6253\u5f00\u7cd6\u679c · \u4e3b\u52a8\u5e2e\u5fd9\u5df2\u6682\u505c · \u7b49\u6211\u51b3\u5b9a · 2');
   assert.equal(button.attributes['aria-label'], button.title);
   delegate.count = 0;
   delegate.dispatchEvent(new Event('change'));
   assert.equal(badge.textContent, '');
-  assert.equal(button.title, '打开糖果 · 主动帮忙已暂停');
+  assert.equal(button.title, '\u6253\u5f00\u7cd6\u679c · \u4e3b\u52a8\u5e2e\u5fd9\u5df2\u6682\u505c');
   assert.equal(button.attributes['aria-label'], button.title);
   language = 'en';
   changed!();
