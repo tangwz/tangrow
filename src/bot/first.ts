@@ -39,11 +39,14 @@ export class FirstSteps {
   private items: FirstStep[] = [];
   constructor(private host: BotHost, private changed: () => void) {}
   clear() { this.items = []; }
+  private get consent() {
+    const grants = load(this.host);
+    return grants && grants !== 'removing' ? grants.briefConsent : undefined;
+  }
   get list() {
     if (!this.items.length) return [];
-    const grants = load(this.host);
-    if (!grants || grants === 'removing') return [];
-    return this.items.filter(step => step.consent === grants.briefConsent && plainStep(step.text));
+    const consent = this.consent;
+    return consent ? this.items.filter(step => step.consent === consent && plainStep(step.text)) : [];
   }
 
   // Insert together with the delivered brief. A refresh, restart or another
@@ -59,11 +62,11 @@ export class FirstSteps {
   }
   async restore() {
     let items!: FirstStep[];
-    const grants = load(this.host);
-    const consent = grants && grants !== 'removing' && grants.briefConsent;
+    const consent = this.consent;
     await changeFirstSteps(this.host, (rows, save) => {
       items = rows;
-      if (!consent || !rows.length) return;
+      // Access can end or change while the database opens.
+      if (!consent || !rows.length || this.consent !== consent) return;
       let changed = false;
       for (const step of rows) {
         if (step.consent !== consent) continue;
@@ -83,12 +86,16 @@ export class FirstSteps {
     const nextText = action === 'replace' ? text.trim() : action === 'undo' ? step.previous : step.text;
     if (!nextText) throw new AccessChanged();
     let updated = false;
+    let items!: FirstStep[];
     await changeFirstSteps(this.host, (rows, save) => {
+      items = rows;
       if (!this.list.some(s => s.version === step.version) || !rows.some(s => s.version === step.version)) return;
-      save(rows.map(s => s.version === step.version ? { ...next, text: nextText, scheduled: s.scheduled } : s));
+      items = rows.map(s => s.version === step.version ? { ...next, text: nextText, scheduled: s.scheduled } : s);
+      save(items);
       updated = true;
     });
-    await this.restore();
+    this.items = items;
+    await this.restore().catch(() => { /* The edit is saved, and its rows are shown already. */ });
     this.changed();
     if (!updated) throw new AccessChanged();
   }
