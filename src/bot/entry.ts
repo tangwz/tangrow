@@ -20,6 +20,7 @@ import { planToday, type BriefTaskRow } from './task-approval';
 import { currentSuggestion, type BriefStart } from './brief';
 
 export { removalPending } from './store';
+export { manualTaskRows } from './task-approval';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;

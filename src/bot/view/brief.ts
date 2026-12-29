@@ -6,12 +6,12 @@ import { currentSuggestion, type BriefPage, type BriefStart, type LocalProject }
 import type { ViewHost } from '../host';
 import { taskKey } from '../setup';
 import { localNotes, readyAt, unfinishedBrief } from './brief-status';
-import { recordedOn } from './memory';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
+import { briefMemory, type DateRetry } from './brief-memory';
 import type { Translate } from './labels';
 
 type Task = BriefPage['visible'][number];
@@ -154,36 +154,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   const doc = parent.ownerDocument;
   doc.addEventListener('visibilitychange', seen);
 
-  // Count the same visible lines as the day review. Receipts describe
-  // changes, so two corrections of one decision are still a single entry.
-  type Prior = NonNullable<ReturnType<Bot['memory']['previousLog']>>;
-  let summary: { key: string; file: unknown; count: number } | undefined;
-  function daySummary(prior: Prior | undefined, changes: number) {
-    const scope = prior && openMemory && bot.memory.scope();
-    const state = scope && scope.inspect();
-    if (!prior || !scope || !state || state.file === null) {
-      summary = undefined;
-      return;
-    }
-    const key = JSON.stringify([prior.path, scope.path, scope.grant, state.revision, changes]);
-    if (summary?.key === key && summary.file === state.file) return summary;
-    const current = { key, file: state.file, count: 0 };
-    summary = current;
-    void bot.memory.page().then(page => {
-      if (disposed || summary !== current) return;
-      if (!page?.authorized() || page.path !== scope.path) {
-        summary = undefined;
-        return;
-      }
-      current.count = page.groups.reduce((count, { title, rows, start, end }) =>
-        count + rows.slice(start, end).filter(raw => recordedOn(title, raw, prior.date)).length, 0);
-      render();
-    }).catch(() => {
-      // Leave the log visible and let the next independent render retry.
-      if (summary === current) summary = undefined;
-    });
-    return current;
-  }
+  const summary = briefMemory(bot, () => paint());
 
   function projectLink(container: HTMLElement, project: LocalProject, label: string) {
     if (!project.notePath) return note(container, label);
@@ -201,7 +172,8 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     return link;
   }
 
-  function render() {
+  function render() { paint('auto'); }
+  function paint(retry?: DateRetry) {
     if (disposed) return;
     const approved = briefs.approved;
     const connected = bot.authorized();
@@ -225,9 +197,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const drafts = page && preparedDrafts(bot, page);
     const batch = page && briefs.factBatch;
     const changes = prior && batch?.day === prior.date ? bot.facts?.count(batch) ?? 0 : 0;
-    const daily = daySummary(prior, changes);
+    const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
-    const state = JSON.stringify([recorded, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
+    const state = JSON.stringify([recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
@@ -278,7 +250,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           if (task.planToday) note(card, t('Suggested for today'));
         }
       }
-      if (page.visible.some(task => task.duplicate)) {
+      if (page.visible.some(task => task.duplicate && !task.rowRevision)) {
         note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }
       if (page.planToday.length && !busy) {
@@ -348,11 +320,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           : t('Recorded on {day} · {count} · View memory', { day: prior.date, count: recorded });
         button(parent.createDiv(), title, () => {
           if (!disposed && bot.authorized() && briefs.approved && bot.memory.previousLog()?.path === prior.path
-            && daySummary(prior, changes) === daily) openMemory(prior.date);
+            && summary.get(prior, changes) === daily) openMemory(prior.date);
           else render();
         });
         if (changes > recorded) note(parent, t('Memory changes in this batch · {count}', { count: changes }));
       }
+      if (daily?.retry) button(parent, t('Recheck dates without a year'), () => {
+        if (previous === state) paint('manual');
+      });
       const label = prior.yesterday ? t('Yesterday’s log · Open') : t('Previous log · {date} · Open', { date: prior.date.slice(5) });
       button(parent, label, async () => {
         if (!await bot.openLog(prior).catch(() => false) && !disposed) render();
@@ -372,7 +347,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   });
   return { render, destroy() {
     disposed = true;
-    summary = undefined;
+    summary.clear();
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);
     bot.delegate?.removeEventListener('change', render);

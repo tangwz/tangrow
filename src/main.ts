@@ -7,7 +7,7 @@ import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
 import { openOwnerHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
-import { createBot, removalPending } from './bot/entry';
+import { createBot, manualTaskRows, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -50,6 +50,7 @@ import { ObsidianEngineHost, splitNote } from './engine/obsidian-host';
 import { projectIdUndo, projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
 import { taskReview } from './engine/task-review';
+import { duplicateTaskRevisions } from './engine/task-patch';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
 import { memoryWrites } from './engine/memory-writes';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
@@ -81,7 +82,7 @@ import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
-import { TASK_LINE, appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
+import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -256,7 +257,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private widePages = new Set<string>();
   private finishing = false;
   private cachedDay = dayKey();
-  private taskLabels = new Map<string, TaskLabelRead & { lines: Map<number, string> }>();
+  private taskLabels = new Map<string, TaskLabelRead & { lines: Map<number, string>; duplicates?: Map<number, string> }>();
   private taskReads = new Map<string, TaskLabelRead>();
   private queuedTaskFiles: TaskLabelRead[] = [];
   private taskReadWorkers = 0;
@@ -829,26 +830,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           tasks: {
             ...review,
             ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key), () => this.bot?.briefs.unreadItem),
-            manualRows: () => {
-              const index = botHost?.index();
-              if (!index?.ready || !this.bot?.taskAccess()) return [];
-              const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
-              return index.tasks.flatMap(task => {
-                if (task.done || task.labelPending || !allowed.has(task.path)) return [];
-                const original = index.original(task);
-                const match = original && TASK_LINE.exec(original);
-                if (!original || !match || ![' ', '/'].includes(match[2]!)) return [];
-                return [{ path: task.path, line: task.line, label: match[4] ?? '', status: match[2]!, original }];
-              });
-            },
+            manualRows: () => this.bot?.taskAccess() ? manualTaskRows(botHost?.index()) : [],
             taskLines: () => {
               const index = botHost?.index();
               if (!index?.ready || !this.bot?.taskAccess()) return [];
               const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
-              return index.tasks.flatMap(({ path, line, ...task }) => {
-                const original = allowed.has(path) ? index.original({ ...task, path, line }) : undefined;
-                return original ? [{ path, line, original }] : [];
-              });
+              // The open-task snapshot omits completed rows that can collide with a new result.
+              return [...new Set(index.tasks.map(task => task.path))].flatMap(path => allowed.has(path)
+                ? [...this.taskLabels.get(path)?.lines ?? []].map(([line, original]) => ({ path, line, original })) : []);
             },
             review: id => this.openEngineReview(id)
           },
@@ -921,6 +910,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             ready, laterTag: this.settings.laterTag, projectFolder: this.settings.projectFolder,
             projectObject: path => this.app.vault.getAbstractFileByPath(path),
             tasks: hidden.size ? tasks.filter(task => !hidden.has(task.path)) : tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
+            duplicateRevision: task => this.taskLabels.get(task.path)?.duplicates?.get(task.line),
             original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
           };
         },
@@ -2940,17 +2930,19 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const { file, path } = read;
       if (this.taskReads.get(path) !== read) continue;
       const lines = new Map<number, string>();
+      let duplicates: Map<number, string> | undefined;
       try {
         const content = await this.app.vault.read(file);
         content.split(/\r?\n/).forEach((line, index) => {
           const label = indexedTaskLabel(line);
           if (label !== null) lines.set(index, line);
         });
+        ownerBot: duplicates = duplicateTaskRevisions(lines, content);
       } catch { /* Keep the location label when the source cannot be read. */ }
       if (!this.alive) break;
       if (this.taskReads.get(path) !== read) continue;
       this.taskReads.delete(path);
-      if (this.app.vault.getAbstractFileByPath(path) === file && this.currentTaskRead(read, file)) this.taskLabels.set(path, { ...read, lines });
+      if (this.app.vault.getAbstractFileByPath(path) === file && this.currentTaskRead(read, file)) this.taskLabels.set(path, { ...read, lines, duplicates });
       // Show partial results on slow storage without rebuilding the vault snapshot after each read.
       this.taskLabelRefresh ??= setTimeout(() => {
         this.taskLabelRefresh = undefined;

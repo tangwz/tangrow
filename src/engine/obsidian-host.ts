@@ -202,10 +202,11 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     }
   }
 
-  async replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean> {
+  async replace(path: string, expected: string, next: string, taskGuard?: Parameters<EngineHost['replace']>[3]): Promise<boolean> {
     const file = this.file(path);
     if (!file) return false;
     const state = await this.unsaved(file);
+    ownerBot: if (taskGuard?.diskOnly && state.view) return false;
     // Task edits and undo must not interrupt composition or choose between divergent buffers.
     const permitted = () => !taskGuard || (file.path === path && taskGuard() && this.views(file).every(view => {
       const editor = view.editor as Editor & { cm?: { composing?: boolean } };

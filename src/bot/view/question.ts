@@ -351,7 +351,7 @@ export class QuestionView {
         this.input.focus();
       });
     }
-    if (this.q.failedFor(this.key)) note(this.feed, t('Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
+    if (this.q.failedFor(this.key)) note(this.feed, t(!conversation && this.q.mainDamaged ? 'The main conversation on this device is damaged, so new messages cannot be saved. The saved record was not changed. To start over, open Ordinary conversations, then More actions, then Clear all conversations. This also deletes ordinary conversations.' : 'Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (!conversation && this.bot && this.navigation) this.summary = mainBrief(this.feed.createDiv(), this.bot, this.host, t, this.navigation);
     if ((!conversation || conversation.anchor) && this.host.tasks) {
       this.relaySlot = this.feed.createDiv();

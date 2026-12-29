@@ -1965,3 +1965,26 @@ test('permanent question access preserves owner switches and the brief only sees
     bot.stop();
   }
 });
+
+test('a brief can schedule one indexed duplicate and invalidates the displayed choice if its note changes (#218)', async () => {
+  const { host, bot, tasks, sent } = await fixture();
+  tasks[7]!.text = tasks[8]!.text;
+  const index = host.index;
+  let rowRevision = 'r:' + 'a'.repeat(64);
+  host.index = () => ({ ...index(), duplicateRevision: task => task.line >= 7 ? rowRevision : undefined });
+  const pending: unknown[] = [];
+  host.ui = { tasks: { submitBatch: async (rows: unknown[]) => { pending.push(...rows); return 'plan'; } } } as unknown as BotHost['ui'];
+  await bot.briefs.refresh();
+  const page = bot.briefs.page(true)!;
+  const row = tasks[8]!;
+  assert.equal(page.visible.filter(t => t.duplicate).length, 2);
+  assert.deepEqual(page.planToday, [{ key: JSON.stringify([row.path, row.line]), raw: '- [ ] ' + row.text, rowRevision }]);
+  assert.ok(sent.every(message => !message.includes(rowRevision)));
+  assert.equal(await bot.planToday(page.day, page.planToday), 'plan');
+  assert.deepEqual(pending, [{ path: row.path, line: row.line, status: ' ', label: row.text, original: '- [ ] ' + row.text,
+    edit: { kind: 'date', marker: '⏳', date: page.day }, rowRevision }]);
+  rowRevision = 'r:' + 'b'.repeat(64);
+  assert.equal(await bot.planToday(page.day, page.planToday), null);
+  assert.equal(pending.length, 1);
+  bot.stop();
+});

@@ -1,6 +1,6 @@
 import { memoryWrites } from '../src/engine/memory-writes';
 import { results } from '../src/bot/view/brief';
-import { translator } from '../src/bot/view/labels';
+import { registerLabels, translator } from '../src/bot/view/labels';
 import { QuestionView, preference } from '../src/bot/view/question';
 import { journalNotice, memoryPage } from '../src/bot/view/memory';
 import { BotPanel } from '../src/bot/view/panel';
@@ -41,7 +41,7 @@ async function fixture() {
   const db = new IDBFactory();
   const files = new Map([[path, initial]]);
   let serial = 0;
-  const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0 };
+  const state = { grant: null as unknown, day, fail: false, race: false, logFail: false, saves: 0, saving: undefined as (() => void) | undefined };
   let bot: NonNullable<ReturnType<typeof createBot>>;
   const engine: EngineHost & ValidationHost = {
     factUndo: (...args) => bot.facts.undoGuard(...args),
@@ -85,7 +85,7 @@ async function fixture() {
   };
   const runtime = new EngineRuntime({ host: engine, canUse: () => true, device: () => 'test', notify() {},
     now: () => Date.parse(day), id: () => 'm' + ++serial, locale: () => 'en',
-    persist: async () => { state.saves++; if (state.fail) throw Error('disk'); } });
+    persist: async () => { state.saves++; state.saving?.(); if (state.fail) throw Error('disk'); } });
   const host: BotHost = {
     vaultId: () => 'test', databases: () => db, loadLocal: () => structuredClone(state.grant),
     saveLocal: (_, input) => { state.grant = structuredClone(input); },
@@ -633,8 +633,9 @@ test('excluding the memory note hides receipts and stops old previews and undo b
   assert.match(f.files.get(path)!, /- New/);
 });
 
-async function memoryEditor() {
+async function memoryEditor(filter?: string) {
   const f = await fixture();
+  if (filter) f.files.set(log(filter), 'Source');
   const view = Object.assign(new ViewElement(), { isConnected: true,
     ownerDocument: { activeElement: null as ViewElement | null }, contains: (field: ViewElement) => view.all().includes(field) });
   const scope = { excluded: false, path, vault: f.host.vaultId(), reads: 0, revision: 'original', file: {}, cached: true };
@@ -645,15 +646,111 @@ async function memoryEditor() {
   f.host.vaultId = () => scope.vault;
   f.host.memory!.path = date => date ? log(date) : scope.path;
   f.host.memory!.read = async file => { scope.reads++; return f.engine.read(file); };
-  const editing = memoryPage(view as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {});
+  const opened: string[] = [];
+  const ui = { revealSource: async (file: string) => { opened.push(file); } } as unknown as ViewHost;
+  const editing = memoryPage(view as unknown as HTMLElement, f.bot, ui, key => key, () => {}, '', undefined, filter);
   const inputs = () => view.querySelectorAll('input');
   const get = (label: string) => view.all().find(el => el.tag === 'button' && el.text === label);
   const type = (field: ViewElement, value: string) => {
     field.value = value;
     field.dispatchEvent(new Event('input'));
   };
-  await waitForView(() => inputs().length === 4);
-  return { ...f, view, scope, editing, inputs, get, type };
+  await waitForView(() => inputs().length === (filter ? 1 : 4));
+  return { ...f, view, scope, editing, inputs, get, type, opened };
+}
+
+test('a day review keeps a draft but cannot follow its short date to a different log', async () => {
+  const date = '2026-12-20';
+  for (const changed of ['year', 'alias', 'during read']) {
+    const { files, get, type, inputs, editing, opened, host } = await memoryEditor(date);
+    const source = log(date);
+    const link = get('Open that day’s log')!;
+    link.click();
+    await waitForView(() => opened.length === 1);
+    type(inputs()[0]!, 'Draft in the original review');
+    const swap = () => {
+      files.delete(source);
+      files.set(changed === 'year' ? log('2025-12-20') : 'Support/Bot \u65e5\u5fd7/' + date + '.md', 'Other source');
+    };
+    const read = host.read;
+    if (changed === 'during read') host.read = async file => { const value = await read(file); swap(); return value; };
+    else swap();
+    editing.checkAccess();
+    link.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, [source], changed);
+    assert.equal(inputs()[0]!.value, 'Draft in the original review');
+    assert.equal(files.get(path), initial);
+  }
+});
+
+test('a stale day confirmation cannot apply a short date after a second year appears', async () => {
+  for (const notify of [true, false]) {
+    const { files, inputs, type, get, editing, runtime, bot } = await memoryEditor('2026-12-20');
+    const text = '- New fact (You said · 12-20)';
+    const plan = (await bot.memory.page('2026-12-20'))!.preview(text, { title: 'About you', line: 3 })!;
+    type(inputs()[0]!, text);
+    get('Preview edit')!.click();
+    const confirm = get('Confirm edit')!;
+    files.set(log('2025-12-20'), 'Another year');
+    if (notify) editing.checkAccess();
+    confirm.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(files.get(path), initial);
+    assert.ok(!get('Confirm edit'));
+    assert.equal(inputs()[0]?.value, text);
+    await assert.rejects(plan.confirm());
+    assert.deepEqual(runtime.changeSets(), []);
+  }
+});
+
+for (const action of ['edit', 'delete', 'retry']) {
+  test('day ' + action + ' verifies the original short date before writing and keeps full dates independent', async () => {
+    const date = '2026-12-20';
+    for (const change of ['before preview', 'ambiguous', 'gone', 'replaced', 'null', 'excluded', 'during read', 'full date']) {
+      const f = await memoryEditor(date);
+      const { files, bot, host, engine, runtime } = f;
+      const source = log(date);
+      const full = change === 'full date';
+      const original = full ? initial.replace('12-20', date) : initial;
+      files.set(path, original);
+      const page = (await bot.memory.page(date))!;
+      const row = { title: 'About you', line: 3 };
+      const other = () => files.set(log('2025-12-20'), 'Other year');
+      if (change === 'before preview' && action !== 'retry') other();
+      const plan = page.preview(action === 'delete' ? null : '- Updated (You said · 2026-12-20)', row);
+      if (change === 'before preview' && action !== 'retry') {
+        assert.ok(!plan);
+        continue;
+      }
+      let retry: (() => Promise<boolean>) | undefined;
+      if (action === 'retry') {
+        const replace = engine.replace;
+        engine.replace = async () => { throw Error('temporary'); };
+        await assert.rejects(plan!.confirm());
+        engine.replace = replace;
+        const failed = (await bot.memory.page(date))!;
+        const id = failed.failures()[0]!.id;
+        retry = () => failed.retry(id);
+      }
+      if (['before preview', 'ambiguous', 'replaced', 'full date'].includes(change)) other();
+      if (change === 'gone' || change === 'replaced') files.delete(source);
+      const read = host.read;
+      host.read = async file => {
+        if (file === source) {
+          if (change === 'during read') other();
+          if (change === 'null') return null;
+          if (change === 'excluded') return { fields: { tangrow_ai: false }, body: 'Excluded' };
+        }
+        return read(file);
+      };
+      if (retry) assert.equal(await retry(), full, change);
+      else if (full) assert.ok(await plan!.confirm());
+      else await assert.rejects(plan!.confirm());
+      assert.equal(files.get(path) === original, !full, change);
+      assert.equal(runtime.changeSets().length, full || retry ? 1 : 0, change);
+    }
+  });
 }
 
 test('memory drafts survive exclusion without retaining visible content or stale approvals', async () => {
@@ -969,7 +1066,7 @@ test('memory refresh cannot overwrite new input, reattach a stale read or remoun
   assert.doesNotMatch(files.get(path)!, /Keep typing/);
 });
 
-test('panel notifications conceal active memory edits and guard navigation through an interrupted connection', async () => {
+async function mountedMemoryPanel(language: ViewHost['language'] = () => 'en') {
   const f = await fixture();
   const root = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null }, contains: () => false,
     querySelector: () => null, removeClass() {} });
@@ -980,7 +1077,7 @@ test('panel notifications conceal active memory edits and guard navigation throu
   };
   let notify: (() => void) | undefined;
   const host: Partial<ViewHost> = {
-    language: () => 'en', observeStatusBar: () => undefined, setIcon() {},
+    language, observeStatusBar: () => undefined, setIcon() {},
     subscribe(listener) { notify = listener; return () => { notify = undefined; }; },
     chat: (_, actions) => ({ mount: actions.sessions, destroy() {}, refresh() {}, showConversations() {}, startConversation() {} })
   };
@@ -991,6 +1088,29 @@ test('panel notifications conceal active memory edits and guard navigation throu
   f.state.grant = grant;
   panel.mount();
   const get = (label: string) => root.all().find(el => el.tag === 'button' && el.text === label);
+  return { f, root, panel, get, get notify() { return notify; } };
+}
+
+test('changing language in a daily review keeps its date and leaves other memory out', async () => {
+  registerLabels();
+  let locale: 'zh-CN' | 'en' = 'en';
+  const { f, root, panel, get, notify } = await mountedMemoryPanel(() => locale);
+  f.files.set(log('2026-12-20'), 'Earlier log');
+  panel['show']('memory', undefined, '', undefined, undefined, undefined, '2026-12-20');
+  await waitForView(() => !!get('Looks good'));
+  assert.match(root.text, /Fact/);
+  locale = 'zh-CN';
+  notify!();
+  await waitForView(() => !!get('\u90fd\u5bf9'));
+  assert.match(root.text, /\u6838\u5bf9 2026-12-20 \u7684\u8bb0\u5fc6/);
+  assert.doesNotMatch(root.text, /Existing|Project · A/);
+  assert.equal(f.files.get(path), initial);
+  panel.destroy();
+});
+
+test('panel notifications conceal active memory edits and guard navigation through an interrupted connection', async () => {
+  const mounted = await mountedMemoryPanel();
+  const { f, root, panel, get, notify } = mounted;
   get('Memory')!.click();
   await waitForView(() => !!get('Preview preference'));
   const field = root.querySelectorAll('input')[1]!;
@@ -1011,7 +1131,7 @@ test('panel notifications conceal active memory edits and guard navigation throu
   panel.openDecisions();
   assert.ok(!get('Preview preference'));
   panel.destroy();
-  assert.equal(notify, undefined);
+  assert.equal(mounted.notify, undefined);
   assert.equal(f.files.get(path), initial);
 });
 
@@ -3098,6 +3218,206 @@ test('multiline remember lets me edit and drop individual lines before a single 
   assert.equal(f.files.get(path), initial);
 });
 
+test('retry accepts only the failed line on the same memory page and preserves other edits', async () => {
+  const f = await memoryEditor();
+  const { view, editing, get, inputs, type } = f;
+  const replace = f.engine.replace;
+  f.engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Corrected');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  const id = f.runtime.changeSets()[0]!.record.id;
+  assert.equal(inputs()[1]!.value, '- Corrected');
+  f.engine.replace = replace;
+  type(inputs()[1]!, '- Changed later');
+  get('Retry memory change')!.click();
+  assert.match(view.text, /Finish or discard/);
+  assert.equal(inputs()[1]!.value, '- Changed later');
+  type(inputs()[1]!, '- Corrected');
+  type(inputs()[0]!, 'Separate draft');
+  get('Retry memory change')!.click();
+  assert.equal(inputs()[0]!.value, 'Separate draft');
+  assert.equal(f.files.get(path), initial);
+  get('Discard draft')!.click();
+  get('Retry memory change')!.click();
+  await waitForView(() => !!get('Undo edit'));
+  assert.equal(editing(), false);
+  assert.equal(f.files.get(path), initial.replace('Existing  ', 'Corrected'));
+  assert.deepEqual(f.runtime.changeSets().map(item => item.record.id), [id]);
+  get('Undo edit')!.click();
+  await waitForView(() => f.files.get(path) === initial);
+});
+
+for (const mode of ['same file', 'replacement', 'edited', 'day review']) {
+  test('a failed memory draft survives an index gap before retry: ' + mode, async () => {
+    const daily = mode === 'day review';
+    const { scope, engine, inputs, type, get, editing, files, runtime, view } = await memoryEditor(daily ? '2026-12-20' : undefined);
+    const replace = engine.replace;
+    const field = () => inputs()[daily ? 0 : 1]!;
+    const text = daily ? '- Updated (You said · 12-20)' : '- Updated';
+    engine.replace = async () => { throw Error('temporarily unavailable'); };
+    type(field(), text);
+    get('Preview edit')!.click();
+    get('Confirm edit')!.click();
+    await waitForView(() => !!get('Retry memory change'));
+    const stale = get('Retry memory change')!;
+    const id = runtime.changeSets()[0]!.record.id;
+    engine.replace = replace;
+    scope.cached = false;
+    assert.equal(editing.checkAccess(), false);
+    assert.equal(inputs().length, 0);
+    assert.doesNotMatch(view.text, /Updated|Existing/);
+    if (mode === 'replacement') scope.file = {};
+    scope.cached = true;
+    editing.checkAccess();
+    await waitForView(() => !!get('Retry memory change'));
+    assert.equal(field().value, text);
+    stale.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(files.get(path), initial);
+    if (mode === 'edited') type(field(), '- Changed');
+    get('Retry memory change')!.click();
+    if (mode === 'replacement' || mode === 'edited') {
+      assert.match(view.text, /Finish or discard/);
+      assert.equal(files.get(path), initial);
+      assert.equal(field().value, mode === 'edited' ? '- Changed' : text);
+      return;
+    }
+    await waitForView(() => !!get('Undo edit'));
+    assert.equal(editing(), false);
+    assert.equal(files.get(path), initial.replace(daily ? 'Fact' : 'Existing  ', 'Updated'));
+    assert.deepEqual(runtime.changeSets().map(item => item.record.id), [id]);
+    get('Undo edit')!.click();
+    await waitForView(() => files.get(path) === initial);
+  });
+}
+
+for (const scenario of ['unchanged', 'index gap', 'other edit', 'new draft', 'replacement', 'new grant', 'same text']) {
+  test('a retry in shared review settles only the original failed memory draft: ' + scenario, async () => {
+    const { scope, engine, inputs, type, get, editing, files, runtime, bot, view } = await memoryEditor();
+    const replace = engine.replace;
+    engine.replace = async () => { throw Error('temporary'); };
+    type(inputs()[1]!, '- Corrected');
+    get('Preview edit')!.click();
+    get('Confirm edit')!.click();
+    await waitForView(() => !!get('Retry memory change'));
+    const entry = runtime.changeSets()[0]!;
+    engine.replace = replace;
+    if (scenario === 'other edit') type(inputs()[2]!, '- Keep this separately');
+    if (scenario === 'new draft') type(inputs()[1]!, '- Newer version');
+    if (scenario === 'same text') files.set(path, initial.replace('Existing  ', 'Corrected'));
+    else assert.equal((await runtime.reviewMemoryRetry!(entry)!()).done.length, 1);
+    if (scenario === 'index gap') {
+      scope.cached = false;
+      editing.checkAccess();
+      scope.cached = true;
+    }
+    if (scenario === 'replacement') scope.file = {};
+    if (scenario === 'new grant') {
+      assert.ok(await bot.confirm(await bot.review(), { ...choice, memory: false }));
+      assert.ok(await bot.confirm(await bot.review(choice), choice));
+      assert.equal(editing.checkAccess(), false);
+      assert.equal(inputs().length, 0);
+    } else editing.checkAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    if (scenario === 'other edit') {
+      assert.equal(inputs()[2]?.value, '- Keep this separately');
+      assert.equal(editing(), true);
+      inputs()[2]!.parent!.querySelectorAll('button').find(b => b.text === 'Discard edit')!.click();
+    } else if (scenario === 'new draft') {
+      assert.ok(inputs().some(i => i.value === '- Newer version') || view.text.includes('- Newer version'));
+    }
+    if (['unchanged', 'index gap', 'other edit'].includes(scenario)) {
+      assert.equal(editing(), false);
+      await waitForView(() => !!get('Undo edit'));
+      assert.ok(!get('Retry memory change'));
+      assert.doesNotMatch(view.text, /original line changed/);
+    } else assert.equal(editing(), true);
+    assert.equal(files.get(path), initial.replace('Existing  ', 'Corrected'));
+    assert.equal(runtime.changeSets().length, 1);
+  });
+}
+
+test('shared review cannot settle a failed draft while the retry receipt is still being saved', async () => {
+  const { engine, state, inputs, get, type, editing, runtime } = await memoryEditor();
+  const replace = engine.replace;
+  engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Retry pending');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  engine.replace = replace;
+  const entry = runtime.changeSets()[0]!;
+  const pending: boolean[] = [];
+  state.saving = () => {
+    if (runtime.changeSet(entry.record.id)?.record.state === 'applied' && runtime.working) {
+      editing.checkAccess();
+      pending.push(editing());
+    }
+  };
+  assert.equal((await runtime.reviewMemoryRetry!(entry)!()).done.length, 1);
+  assert.ok(pending.length && pending.every(Boolean));
+  editing.checkAccess();
+  await waitForView(() => !!get('Undo edit'));
+  assert.equal(editing(), false);
+});
+
+test('a saved retry clears the matching draft even when the host is still indexing the write', async () => {
+  const { host, scope, engine, inputs, type, get, editing, view, files } = await memoryEditor();
+  const replace = engine.replace;
+  engine.replace = async () => { throw Error('temporary'); };
+  type(inputs()[1]!, '- Retried');
+  get('Preview edit')!.click();
+  get('Confirm edit')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  engine.replace = replace;
+  const retry = host.memory!.retry!;
+  host.memory!.retry = async (...args) => {
+    const result = await retry(...args);
+    scope.cached = false;
+    editing.checkAccess();
+    return result;
+  };
+  get('Retry memory change')!.click();
+  await waitForView(() => !scope.cached && !inputs().length);
+  scope.cached = true;
+  editing.checkAccess();
+  await waitForView(() => inputs().length === 4);
+  assert.equal(editing(), false);
+  assert.doesNotMatch(view.text, /original line changed/);
+  assert.equal(files.get(path), initial.replace('Existing  ', 'Retried'));
+  get('Undo edit')!.click();
+  await waitForView(() => files.get(path) === initial);
+});
+
+test('retrying a remembered preference keeps its draft through repeated failures and completes it once', async () => {
+  const f = await fixture();
+  const view = Object.assign(new ViewElement(), { isConnected: true });
+  let completed = 0;
+  const editing = memoryPage(view as unknown as HTMLElement, f.bot, {} as ViewHost, key => key, () => {},
+    'Prefer mornings', () => { completed++; });
+  const get = (label: string) => view.all().find(e => e.tag === 'button' && e.text === label);
+  const replace = f.engine.replace;
+  f.engine.replace = async () => { throw Error('temporary'); };
+  await waitForView(() => !!get('Remember'));
+  get('Remember')!.click();
+  await waitForView(() => !!get('Retry memory change'));
+  const first = get('Retry memory change')!;
+  first.click();
+  await waitForView(() => !!get('Retry memory change') && first !== get('Retry memory change'));
+  assert.equal(view.querySelectorAll('input')[0]!.value, 'Prefer mornings');
+  assert.equal(f.files.get(path), initial);
+  assert.equal(completed, 0);
+  f.engine.replace = replace;
+  get('Retry memory change')!.click();
+  await waitForView(() => !!get('Undo latest memory change'));
+  assert.equal(completed, 1);
+  assert.equal(editing(), false);
+  assert.equal(view.querySelectorAll('input')[0]!.value, '');
+  assert.equal(f.files.get(path), initial.replace('## About', '- Prefer mornings\r\n## About'));
+});
+
 test('memory write errors offer a local diff and a retry after reopening', async () => {
   const f = await fixture();
   const replace = f.engine.replace;
@@ -3331,6 +3651,202 @@ test('brief day link counts the visible decision once after a correction and fol
   assert.doesNotMatch(root.text, /Memory changes/);
   assert.match(root.text, /Yesterday’s log/);
   view.destroy();
+});
+
+test('the brief and daily review resolve short source dates only through one visible log without a batch', async () => {
+  registerLabels();
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const f = await automatic();
+    const { host, bot, files } = f;
+    const date = '2026-12-25';
+    const older = log('2025-12-25');
+    const duplicate = 'Support/Bot \u65e5\u5fd7/' + date + '.md';
+    const short = '## Your rules\n- Rule (You said · 12-25)\n## \u5173\u4e8e\u4f60\n- \u65e7\u7248\u77ed\u65e5\u671f\uff08\u4f60\u8bf4\u7684 · 12-25\uff09\n'
+      + '- Earlier (You said · 12-24)\n- Wrong year (You said · 2025-12-25)\n## Other\n- Private (You said · 12-25)\n';
+    const mixed = short + '## Project · A\n- Habit (I noticed · 3 times · 12-25)\n- Full (You said · 2026-12-25)\n';
+    files.set(log(date), '## What happened today\n- Ordinary fact\n');
+    files.set(path, short);
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+    };
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    assert.equal(bot.briefs.factBatch, undefined);
+    let version = 1;
+    host.indexRevision = () => String(version);
+    host.note = file => files.has(file) ? { revision: file === path ? files.get(path) : 'same', exclusions: { supportFolder: 'Support' } } : null;
+    const index = host.index;
+    let scans = 0;
+    host.index = () => { scans++; return index(); };
+    const t = translator(() => locale);
+    const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+    }) });
+    const days: string[] = [];
+    const view = results(root as unknown as HTMLElement, bot, t, assert.fail, false, d => days.push(d));
+    const list = Object.assign(new ViewElement(), { isConnected: true });
+    const daily = memoryPage(list as unknown as HTMLElement, bot, {} as ViewHost, t, () => {}, '', undefined, date);
+    const link = (count: number) => root.querySelectorAll('button').find(e => e.text === t('Recorded yesterday · {count} · View memory', { count }));
+    const rows = () => list.querySelectorAll('summary').map(item => item.text.trim());
+    async function check(expected: string[]) {
+      version++;
+      view.render();
+      daily.checkAccess();
+      await waitForView(() => !!link(expected.length) && rows().length === expected.length);
+      assert.deepEqual(rows(), expected);
+    }
+    await waitForView(() => !!link(1) && rows().length === 1);
+    assert.deepEqual(rows(), ['\u65e7\u7248\u77ed\u65e5\u671f']);
+    link(1)!.click();
+    assert.deepEqual(days, [date]);
+    files.set(path, mixed);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    const stale = link(3)!;
+    const before = scans;
+    for (let i = 0; i < 4; i++) { bot.memory.previousLog(); daily.checkAccess(); }
+    assert.equal(scans, before);
+    files.set(older, 'Another year');
+    await check(['Full']);
+    stale.click();
+    assert.deepEqual(days, [date]);
+    assert.equal(await bot.memory.logPath('12-25'), undefined);
+    assert.equal(await bot.memory.logPath(date), log(date));
+    files.delete(older);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    files.set(duplicate, 'Same day');
+    version++;
+    view.render();
+    daily.checkAccess();
+    await waitForView(() => rows().length === 1);
+    assert.deepEqual(rows(), ['Full']);
+    assert.ok(!link(3) && !link(1));
+    files.delete(duplicate);
+    await check(['\u65e7\u7248\u77ed\u65e5\u671f', 'Habit', 'Full']);
+    assert.ok(await bot.confirm(await bot.review(), { ...choice, log: false, journal: false }));
+    view.render();
+    assert.equal(daily.checkAccess(), false);
+    assert.ok(!link(3));
+    assert.deepEqual(rows(), []);
+    assert.equal(files.get(path), mixed);
+    view.destroy();
+    bot.stop();
+  }
+});
+
+for (const failure of ['first null', 'first throw', 'second null', 'second throw', 'persistent', 'none', 'ambiguous']) {
+  test('short date verification with unchanged metadata: ' + failure, async () => {
+    const { bot, files, host } = await automatic();
+    const date = '2026-12-23';
+    files.set(log(date), '## What happened today\n- A fact\n');
+    if (failure === 'ambiguous') files.set(log('2025-12-23'), 'Another year');
+    files.set(path, '## About you\n- Legacy line (You said · 12-23)\n- Full line (I noticed · 2026-12-23)\n');
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 1 }, json: { order: [1], planToday: [] } };
+    };
+    assert.equal(await bot.briefs.refresh(true), 'prepared');
+    host.request = async () => assert.fail('a local date check cannot prepare another brief');
+    const original = new Map(files);
+    const read = host.read;
+    host.indexRevision = () => 'fixed';
+    let reads = 0;
+    let unavailable = failure === 'persistent';
+    host.read = async file => {
+      if (file === log(date)) {
+        reads++;
+        if (unavailable || failure.startsWith('first') && reads === 1 || failure.startsWith('second') && reads === 2) {
+          if (failure.endsWith('throw')) throw Error('temporarily unavailable');
+          return null;
+        }
+      }
+      return read(file);
+    };
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+    const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }
+    }) });
+    const t = translator(() => 'en');
+    const days: string[] = [];
+    const view = results(root as unknown as HTMLElement, bot, t, assert.fail, false, d => days.push(d));
+    const list = Object.assign(new ViewElement(), { isConnected: true });
+    const retry = (el: ViewElement) => el.querySelectorAll('button').find(b => b.text === 'Recheck dates without a year');
+    const link = () => root.querySelectorAll('button').find(b => b.text.includes('View memory'));
+    const rows = () => list.querySelectorAll('summary').map(item => item.text.trim());
+    const count = (n: number) => {
+      assert.equal(link()?.text, 'Recorded on 2026-12-23 · ' + n + ' · View memory');
+      assert.match(root.text, /Previous log · 12-23 · Open/);
+    };
+    const partial = unavailable || failure === 'ambiguous';
+    const full = ['Legacy line', 'Full line'];
+    try {
+      await settle();
+      count(partial || failure.startsWith('first') ? 1 : 2);
+      view.render();
+      await settle();
+      count(partial ? 1 : 2);
+      link()!.click();
+      assert.deepEqual(days, [date]);
+      const daily = memoryPage(list as unknown as HTMLElement, bot, {} as ViewHost, t, assert.fail, '', undefined, days[0]);
+      await settle();
+      assert.deepEqual(rows(), partial || failure.startsWith('second') ? ['Full line'] : full);
+      daily.checkAccess();
+      await settle();
+      assert.deepEqual(rows(), partial ? ['Full line'] : full);
+      const expectedReads = failure === 'ambiguous' ? 0 : unavailable ? 4 : failure === 'none' ? 2 : 3;
+      for (let i = 0; i < 4; i++) {
+        view.render();
+        daily.checkAccess();
+        await settle();
+        count(partial ? 1 : 2);
+        assert.deepEqual(rows(), partial ? ['Full line'] : full);
+      }
+      assert.equal(reads, expectedReads);
+      if (unavailable) {
+        unavailable = false;
+        const input = list.querySelectorAll('input')[0]!;
+        input.value = 'Draft';
+        input.dispatchEvent(new Event('input'));
+        assert.equal(retry(list)?.disabled, true);
+        daily.checkAccess();
+        await settle();
+        assert.equal(list.querySelectorAll('input')[0]?.value, 'Draft');
+        assert.equal(reads, expectedReads);
+        list.querySelectorAll('button').find(b => b.text === 'Discard edit')!.click();
+        retry(root)!.click();
+        retry(list)!.click();
+        await settle();
+        count(2);
+        assert.deepEqual(rows(), full);
+        assert.equal(reads, expectedReads + 2);
+      }
+      assert.ok(!retry(root) && !retry(list));
+      assert.deepEqual(files, original);
+    } finally {
+      view.destroy();
+      bot.stop();
+    }
+  });
+}
+
+test('an unreadable or newly ambiguous log cannot supply the year of a short date', async () => {
+  const { bot, files, host } = await fixture();
+  files.set(log(day), 'Log');
+  files.set(path, '## About you\n- Short (I noticed · 12-26)\n- Full (You said · 2026-12-26)\n');
+  const read = host.read;
+  for (const issue of ['missing', 'excluded', 'another year']) {
+    const view = Object.assign(new ViewElement(), { isConnected: true });
+    host.read = async file => {
+      if (file !== log(day)) return read(file);
+      if (issue === 'missing') return null;
+      if (issue === 'excluded') return { fields: { tangrow_ai: false }, body: 'Hidden' };
+      files.set(log('2024-12-26'), 'Older');
+      return read(file);
+    };
+    memoryPage(view as unknown as HTMLElement, bot, {} as ViewHost, key => key, () => {}, '', undefined, day);
+    await waitForView(() => view.text.includes('Full'));
+    assert.doesNotMatch(view.text, /Short/);
+    assert.equal(await bot.memory.logPath('12-26'), undefined);
+  }
 });
 
 test('the dated brief link uses the previous permitted log without an event batch and drops a stale read', async () => {
@@ -3630,4 +4146,75 @@ test('losing permission after saving the undo intent keeps the pending manual un
   assert.ok(await bot.confirm(await bot.review(choice), choice));
   assert.equal((await f.runtime.undo(id)).undone.length, 1);
   assert.equal(f.files.get(path), initial);
+});
+
+test('a short-date approval stays bound to its log revision through the atomic memory write', async () => {
+  const date = '2026-12-20';
+  const source = log(date);
+  for (const action of ['edit', 'delete', 'retry', 'full date']) {
+    const { files, bot, host, state, engine } = await memoryEditor(date);
+    const original = action === 'full date' ? initial.replace('12-20', date) : initial;
+    files.set(path, original);
+    const page = (await bot.memory.page(date))!;
+    const plan = page.preview(action === 'delete' ? null : '- Updated (You said · 2026-12-20)', { title: 'About you', line: 3 })!;
+    let confirm: () => Promise<boolean> = async () => !!await plan.confirm().catch(() => undefined);
+    if (action === 'retry') {
+      const replace = engine.replace;
+      engine.replace = async () => { throw Error('temporary'); };
+      await assert.rejects(plan.confirm());
+      engine.replace = replace;
+      const failed = (await bot.memory.page(date))!;
+      const id = failed.failures()[0]!.id;
+      confirm = () => failed.retry(id);
+    }
+    let changed = false;
+    const note = host.note;
+    const read = host.read;
+    // An editor invalidates the log revision before its frontmatter reaches the metadata cache.
+    const invalidate = () => {
+      changed = true;
+      host.note = file => file === source ? { ...note(file)!, revision: 'edited' } : note(file);
+      host.read = async file => file === source ? { fields: { tangrow_ai: false }, body: 'Excluded' } : read(file);
+    };
+    if (action === 'retry') {
+      const replace = engine.replace;
+      engine.replace = (...args) => { invalidate(); return replace(...args); };
+    } else state.saving = invalidate;
+    const written = await confirm();
+    assert.ok(changed, action);
+    assert.equal(files.get(path) === original, action !== 'full date', action);
+    assert.equal(written, action === 'full date', action);
+  }
+});
+
+test('a second failed row cannot displace the first draft when retrying in memory or shared review', async () => {
+  for (const shared of [false, true]) {
+    const { engine, runtime, files, inputs, type, view, get, editing } = await memoryEditor();
+    const replace = engine.replace;
+    engine.replace = async () => { throw Error('temporary'); };
+    const retries = () => view.querySelectorAll('button').filter(b => b.text === 'Retry memory change');
+    const row = (index: number, text: string) => inputs()[index]!.parent!.querySelectorAll('button').find(b => b.text === text)!;
+    for (const line of [1, 2]) {
+      type(inputs()[line]!, line === 1 ? '- First draft' : '- Second draft');
+      row(line, 'Preview edit').click();
+      get('Confirm edit')!.click();
+      await waitForView(() => retries().length === line);
+    }
+    engine.replace = replace;
+    const first = runtime.changeSets().find(e => e.record.changes[0]?.kind === 'update-bot-memory'
+      && e.record.changes[0].replacement === '- First draft')!;
+    const retry = retries().find(button => button.parent!.text.includes('First draft'))!;
+    retry.click();
+    assert.match(view.text, /Finish or discard/);
+    assert.equal(files.get(path), initial);
+    row(2, 'Discard edit').click();
+    if (shared) {
+      assert.equal((await runtime.reviewMemoryRetry!(first)!()).done.length, 1);
+      editing.checkAccess();
+    } else retry.click();
+    await waitForView(() => !!get('Undo edit'));
+    assert.equal(editing(), false);
+    assert.equal(files.get(path), initial.replace('Existing  ', 'First draft'));
+    assert.equal(runtime.changeSets().length, 2);
+  }
 });

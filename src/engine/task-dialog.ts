@@ -38,8 +38,9 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
       const changes = entry.proposal.changes;
       if (changes.length === requests.length && changes.every(change => change.kind === 'edit-task'
         && change.briefConsent === consent && requests.some(row => row.path === change.target
-          && row.line === change.line && row.original === change.original && row.edit.kind === 'date'
-          && change.edit.kind === 'date' && row.edit.marker === change.edit.marker && row.edit.date === change.edit.date))) return id;
+          && row.line === change.line && row.original === change.original && row.rowRevision === change.rowRevision
+          && row.edit.kind === 'date' && change.edit.kind === 'date'
+          && row.edit.marker === change.edit.marker && row.edit.date === change.edit.date))) return id;
     }
   }
   async function submitBatch(requests: Requests, consent?: string) {

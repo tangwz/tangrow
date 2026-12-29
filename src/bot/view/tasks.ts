@@ -20,7 +20,7 @@ function taskSession(tasks: TaskCards) {
 }
 
 function planConflict({ change, reason }: TaskCard['edits'][number]) {
-  return reason === 'conflict' && !change.relaySchedule
+  return reason === 'conflict' && !change.rowRevision && !change.relaySchedule
     && change.edit.kind === 'date' && change.edit.marker === '⏳' && !!change.edit.date;
 }
 
@@ -163,6 +163,8 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
     const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
     if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
     if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');
+    else if (change.rowRevision && paused && reason === 'conflict')
+      note(row, t('The note changed. Select the task line again and review a new preview.'));
     else if (paused || skipped) note(row, t('Skipped. Check the current task in its note.'));
   }
   const run = async (action: () => Promise<unknown>) => {
