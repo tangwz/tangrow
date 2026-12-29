@@ -11,11 +11,10 @@ import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { requestWithUsage } from './budget';
 import { briefAccess } from './brief-access';
-import { logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
+import { briefFields, briefLinks, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
 import { load } from './store';
 import { loadFocus } from './focus';
 import { exclusionReason } from '../engine/context';
-import { briefFields, briefLinks } from './setup';
 
 type Signals = ReturnType<typeof reviewSignals>;
 type Task = Signals['tasks'][number];
@@ -108,8 +107,8 @@ const schema = {
 };
 
 function writingOrMaterials(title: string) {
-  return /^(?:写|拟|编写|准备)(?:一?[份篇个])?(?:(?:本周|下周|本月|年度|工作|项目|活动|会议|技术|产品|调研|年会)的?){0,2}(?:[日周月季年]报|报告|方案|提案|计划|总结|发言稿|演讲稿|纪要|文案|文章)$/u.test(title)
-    || /^(?:整理|收集|搜集)(?:(?:本周|项目|评审|会议|汇报|参考|相关|调研|研究|客户|访谈|读书|学习)的?){0,2}(?:材料|资料|笔记|记录|纪要|文献)$/u.test(title)
+  return /^(?:写|拟|编写|准备)(?:一?[份篇个])?(?:(?:本周|下周|本月|年度|年终|述职|工作|项目|活动|会议|技术|产品|调研|年会)的?){0,2}(?:[日周月季年]报|报告|方案|提案|计划|总结|发言稿|演讲稿|纪要|文案|文章|教案|逐字稿| ?PPT)$/iu.test(title)
+    || /^(?:整理|收集|搜集)(?:(?:本周|项目|评审|会议|汇报|参考|相关|调研|研究|客户|访谈|读书|学习)的?){0,2}(?:材料|资料|笔记|记录|纪要|文献|发票)$/u.test(title)
     || /^(?:write|prepare) (?:(?:the|an?|my) )?(?:(?:daily|weekly|monthly|annual|project|research|meeting) )?(?:report|proposal|plan|speech|summary|article|minutes)\.?$/iu.test(title)
     || /^(?:organi[sz]e|compile|collect) (?:(?:the|my|some) )?(?:(?:project|meeting|research|interview|reference) )?(?:materials|notes|minutes|references)\.?$/iu.test(title);
 }
@@ -122,12 +121,13 @@ function preparationTask(raw: string) {
     return date || priority || tag ? ' ' : token;
   }).replace(/\s+/g, ' ').trim();
   if (!label) return false;
-  // Check every step. “Draft and send” stays a reminder, “summarize call notes” is fine.
-  const steps = label.split(/[,;。]|\.\s+|\s+[/&]\s+|然后|并且?|之后|接着|再|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系)|\b(?:and|then)\b/iu)
+  const steps = label.split(/[,;。]|(?<!\b(?:[a-z]\.[a-z]|Dr|Mr|Mrs|Ms|Prof))\.\s+|\s+[/&]\s+|然后|并且?|之后|接着|再|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系|付款|支付|向)|\b(?:and|then)\b/iu)
     .map(part => part.trim()).filter(Boolean);
   return steps.length > 0 && steps.every(action => {
-    if (/(?:打|回)(?:一?[个通])?电话|拨打|致电|发(?:给|送|到|至|邮件|消息|短信|微信)|\bto (?:call|phone|email|text|message)\b/iu.test(action)) return false;
-    if (/(?:付款|支付|提交)(?!记录)|付钱|转账|上交|交给|取件|取快递|取东西|\b(?:send|pay|submit|pick up)\b/iu.test(action)) return false;
+    if (/(?:打|回)(?:一?[个通])?电话|拨打|致电|发(?:给|送|到|至|邮件|消息|短信|微信)|(?:\bto|\.) (?:call|phone|email|text|message)\b/iu.test(action)) return false;
+    if (/提交(?!记录)|付钱|转账|上交|交给|取件|取快递|取东西|\b(?:send|submit|pick up)\b/iu.test(action)) return false;
+    if (/付款|支付/u.test(action) && !/^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理)(?:[本上这][周月季年]的?)?(?:付款(?:凭证|明细|记录)|支付(?:流程|记录))$/u.test(action)) return false;
+    if (/\bpay\b/iu.test(action) && !/^(?:research|summari[sz]e|synthesi[sz]e|outline) (?:(?:[a-z]\.){2,} )?(?:pay equity|pay records|equal pay policies)\.?$/iu.test(action)) return false;
     if (/\b(?:before|after) (?:calling|messaging|emailing|texting|sending|submitting|paying|picking up)\b/iu.test(action)) return false;
     return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|起草|撰写|拆解|拆分)/u.test(action)
       || /^(?:[给为][\p{Script=Han}a-zA-Z0-9]{1,40}?)?(?:列出?|拟|写)(?:一?[个份])?(?:提纲|大纲|要点)/u.test(action)

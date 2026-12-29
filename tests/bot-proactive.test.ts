@@ -494,9 +494,39 @@ const remindersOnly = [
   'Write something', 'Handle the proposal', 'Write to Sam'
 ];
 
+const paymentActions = [
+  '汇总账单付款五千元', '汇总账单付款五百块', '汇总发票付款房租', '调研供应商付款张三',
+  'Summarize invoices pay rent', 'Summarize bills pay Sam', 'Research tax pay rent'
+];
+
 for (const { name, labels, allowed } of [
   { name: 'explicit writing and research materials', labels: writingAndMaterials, allowed: true },
   { name: 'errands and ambiguous tasks', labels: remindersOnly, allowed: false },
+  { name: 'payments as research topics', allowed: true, labels: [
+    '汇总付款凭证', '汇总本月付款明细', '梳理支付流程', 'Research pay equity', 'Summarize pay records', 'Research equal pay policies'
+  ] },
+  { name: 'payment amounts, purposes and recipients', labels: paymentActions, allowed: false },
+  { name: 'payment topics mixed with a second payment or an unclear instruction', allowed: false, labels: [
+    '汇总付款凭证付款五百块', '汇总付款明细支付房租', '梳理支付流程付款张三', '汇总付款记录再支付五千元',
+    '汇总付款凭证给张三', '汇总发票支付房租', 'Research pay equity pay rent', 'Summarize pay records pay Sam',
+    'Research equal pay policies and pay staff', 'Research pay equity for Sam to pay rent', 'Research pay'
+  ] },
+  { name: 'abbreviations within a preparation step', allowed: true, labels: [
+    'Research U.S. tax rules', "Summarize Dr. Smith's notes", 'Summarize Dr. Smith’s notes', 'Research U.K. pay equity',
+    'Research U.S. Pay Equity', 'Summarize U.S. pay records'
+  ] },
+  { name: 'lesson plans, reports, transcripts, slides and invoices', allowed: true, labels: [
+    '写教案', '写年终总结', '写述职报告', '写逐字稿', '准备PPT', '整理发票'
+  ] },
+  { name: 'payments and other external steps after preparation', allowed: false, labels: [
+    '汇总付款凭证后付款', '整理发票并支付尾款', '汇总发票付款', '写教案后发给老师', '写述职报告并提交', '准备PPT发给同事',
+    'Research pay equity and pay the invoice', 'Summarize pay records to pay staff', 'Research U.S. tax rules. Pay the bill',
+    'Summarize Dr. Smith’s notes. Send them to Sam', 'Research U.S. pay equity. Submit the report', 'Research U.S. taxes. Call Sam',
+    '汇总发票后向供应商支付货款', '整理资料支付 100 元', 'Summarize payroll: pay staff', 'Summarize payroll — pay Sam',
+    'Research tax law in the U.S. Call Sam', 'Research tax law in the U.S. Email Sam', 'Research tax law in the U.S. Pay Sam',
+    'Research tax law in the U.S. pay Sam', 'Summarize invoices pay 100 dollars', '汇总发票支付服务费',
+    '汇总发票支付服务费 100 元', '汇总发票支付服务费！', '汇总发票支付尾款给供应商', 'Summarize invoices + pay Sam'
+  ] },
   { name: 'records, punctuation and tags', allowed: true, labels: [
     '整理会议资料 #付款', '汇总本周提交记录', '写周报。', '汇总本周付款记录', '整理材料、笔记'
   ] },
@@ -542,4 +572,31 @@ test('only nominated writing or materials tasks consume preparation slots', asyn
     assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [4, 1]);
     assert.equal(calls.length, 3);
   } finally { bot.stop(); }
+});
+
+test('a payment topic and an abbreviated name can use the two morning slots without starting errands', async () => {
+  const labels = ['汇总付款凭证再付款', '汇总付款凭证', 'Research U.S. taxes. Pay the bill', '准备PPT',
+    "Summarize Dr. Smith's notes", '整理发票后提交'];
+  const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    await bot.briefs.refresh();
+    await tick(4);
+    assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+    assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [4, 1]);
+    assert.equal(calls.length, 3);
+  } finally { bot.stop(); }
+});
+
+test('a nominated payment never starts a draft, even with a free morning slot', async () => {
+  for (const action of paymentActions) {
+    const labels = [action, '汇总付款凭证'];
+    const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+    try {
+      await bot.briefs.refresh();
+      await tick(3);
+      assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+      assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [1], action);
+      assert.equal(calls.length, 2, action);
+    } finally { bot.stop(); }
+  }
 });
