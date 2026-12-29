@@ -9,7 +9,7 @@ import type { BotHost, TaskCards } from './host';
 import { ordinaryNotes, connections, taskKey } from './setup';
 import { VaultLinks } from './links';
 import { sameRow, scheduledRow } from './relay';
-import { withStore } from './storage/database';
+import { changeSplits, readSplits } from './storage/splits';
 import { load, lookupFolders, type Authorization } from './store';
 
 type Receipts = ReturnType<TaskCards['list']>;
@@ -77,7 +77,6 @@ export interface Group {
 // Keep recovery and the entire reservation/write/receipt interval in one
 // vault lock. Tests and single-realm hosts can share a queue per database.
 const queues = new WeakMap<IDBFactory, Promise<void>>();
-const key = ['task-splits', 'v1'];
 const fail = (): never => { throw new AccessChanged(); };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -136,10 +135,9 @@ export class Splits {
   private async recover() {
     if (!this.grants() || !this.host.assignment) return;
     const epoch = this.epoch;
-    let read!: IDBRequest<Group[] | undefined>;
-    await withStore(this.host, 'readonly', store => { read = store.get(key); });
+    const records = await readSplits(this.host);
     if (epoch !== this.epoch) return;
-    this.records = read.result ?? [];
+    this.records = records;
     const valid = () => epoch === this.epoch && !!this.grants();
     const receipts = this.host.ui?.tasks?.list() ?? [];
     for (const group of this.records) {
@@ -185,16 +183,12 @@ export class Splits {
   private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
     const row = (previous ?? next)!.parent;
     let saved: Group[] | undefined;
-    await withStore(this.host, 'readwrite', store => {
-      const read = store.get(key);
-      read.onsuccess = () => {
-        const all: Group[] = read.result ?? [];
-        if (!valid() || !same(previous, all.find(g => this.matches(g, row)))) return;
-        saved = all.filter(g => !this.matches(g, row));
-        if (next) saved.unshift(next);
-        store.put(saved, key);
-      };
-    }, 'strict');
+    await changeSplits(this.host, all => {
+      if (!valid() || !same(previous, all.find(g => this.matches(g, row)))) return;
+      saved = all.filter(g => !this.matches(g, row));
+      if (next) saved.unshift(next);
+      return saved;
+    });
     if (!saved || !valid()) return fail();
     this.records = saved;
   }

@@ -59,6 +59,7 @@ interface Shape {
   runtime: string[];
   types: string[];
   database: boolean;
+  transactions: boolean;
   hostUi: number;
   accessChecks: number;
   keys: string[];
@@ -70,7 +71,7 @@ const BROWSER = new Set(['window', 'document', 'navigator', 'localStorage', 'ses
   'setTimeout', 'setInterval', 'requestAnimationFrame', 'requestIdleCallback']);
 
 function shape(file: string, source: string): Shape {
-  const out: Shape = { runtime: [], types: [], database: false, hostUi: 0, accessChecks: 0, keys: [], browser: [],
+  const out: Shape = { runtime: [], types: [], database: false, transactions: false, hostUi: 0, accessChecks: 0, keys: [], browser: [],
     lines: source.split('\n').length - 1 };
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const target = (name: string) => name.startsWith('.') ? path.posix.join(path.posix.dirname(file), name) : name;
@@ -96,6 +97,7 @@ function shape(file: string, source: string): Shape {
     if (ts.isPropertyAccessExpression(node) && node.name.text === 'ui' && /(?:^|\.)host$/.test(node.expression.getText())) out.hostUi++;
     if (ts.isIdentifier(node)) {
       if (node.text === 'withStore' || node.text === 'databases' || node.text.startsWith('IDB')) out.database = true;
+      if (['withStore', 'storeOf', 'IDBObjectStore', 'IDBRequest', 'IDBTransaction'].includes(node.text)) out.transactions = true;
       const parent = node.parent;
       const property = ts.isPropertyAccessExpression(parent) && parent.name === node && parent.expression.getText() !== 'globalThis';
       const named = (ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isMethodSignature(parent)
@@ -149,10 +151,13 @@ const KNOWN_CYCLE = ['bot/brief.ts', 'bot/first.ts', 'bot/follow-up.ts', 'bot/re
 const BROWSER_USES: Record<string, number> = { 'bot/facts.ts': 2, 'bot/split.ts': 2, 'bot/tools.ts': 1 };
 // R4. BotHost should describe what the core needs without knowing the core's own modules.
 const HOST_TYPES = ['bot/delegate', 'bot/memory', 'bot/pile', 'bot/pile-queue'];
-// R5. Move these behind the storage layer. Do not add another direct user.
-const STORAGE_ENTRY = 'bot/storage/database.ts';
-const DATABASE_USERS = ['briefs', 'budget', 'drafts', 'facts', 'first', 'focus', 'follow-up', 'host', 'journal-log',
-  'pile-preparation', 'pile-queue', 'piles', 'split', 'store', 'threads'].map(name => 'bot/' + name + '.ts');
+// R5. The storage layer. A new group of records gets its own file here.
+const STORAGE = ['database', 'drafts', 'facts', 'journal', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
+// Move these behind the storage layer. Do not add another direct user.
+const DATABASE_USERS = ['briefs', 'budget', 'first', 'focus', 'follow-up', 'host',
+  'pile-preparation', 'pile-queue', 'piles', 'store'].map(name => 'bot/' + name + '.ts');
+// These only use the database object to keep one queue per database. They may not open a transaction.
+const QUEUE_OWNERS = ['bot/facts.ts', 'bot/split.ts'];
 // R6. The core reaching for host.ui.
 const HOST_UI: Record<string, number> = { 'bot/briefs.ts': 5, 'bot/delegate.ts': 1, 'bot/drafts.ts': 1, 'bot/entry.ts': 2,
   'bot/follow-up.ts': 3, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
@@ -177,7 +182,7 @@ const LOCAL_KEYS: Record<string, string> = {
   'bot/project-history.ts key(name)': 'left behind today, to be settled in the cleanup step'
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
-const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 492, 'bot/setup.ts': 452, 'bot/split.ts': 401,
+const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 477, 'bot/setup.ts': 452,
   'bot/view/memory.ts': 545, 'bot/view/panel.ts': 529,
   'bot/view/question.ts': 741 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
@@ -199,7 +204,9 @@ function audit(files: Map<string, Shape>, wired: number) {
   for (const [file, item] of files) {
     capped('R7', file, item.accessChecks, ACCESS_CHECKS[file] ?? 0);
     listed('R9', file, item.keys.map(key => file + ' ' + key), Object.keys(LOCAL_KEYS));
-    if (item.database && file !== STORAGE_ENTRY && !DATABASE_USERS.includes(file)) worse.push('R5 database use: ' + file);
+    if ((item.transactions || (item.database && !QUEUE_OWNERS.includes(file))) && ![...STORAGE, ...DATABASE_USERS].includes(file)) {
+      worse.push('R5 database use: ' + file);
+    }
     if (item.lines > MAX_LINES || LONG_FILES[file]) capped('R10', file, item.lines, LONG_FILES[file] ?? MAX_LINES);
     if (file.startsWith('bot/view/')) continue;
     const imports = [...item.runtime, ...item.types];
@@ -225,6 +232,9 @@ test('the architecture ratchet reports each rule once and ignores lookalikes', (
   assert.deepEqual(check({ 'bot/host.ts': "type A = import('./facts').A;" }), ['R4']);
   assert.deepEqual(check({ 'bot/a.ts': 'const store: IDBObjectStore = open();' }), ['R5']);
   assert.deepEqual(check({ 'bot/storage/other.ts': "import { withStore } from './database';" }), ['R5']);
+  assert.deepEqual(check({ 'bot/split.ts': 'const queues = new WeakMap<IDBFactory, 1>(); host.databases();' }), []);
+  assert.deepEqual(check({ 'bot/split.ts': 'let read: IDBRequest;' }), ['R5']);
+  assert.deepEqual(check({ 'bot/a.ts': "import { storeOf } from './storage/database';" }), ['R5']);
   assert.deepEqual(check({ 'bot/a.ts': 'this.host.ui?.language(); host.ui.open();' }), ['R6']);
   assert.deepEqual(check({ 'bot/view/a.ts': 'JSON.stringify(load(host)) === saved;' }), ['R7']);
   assert.deepEqual(check({ 'bot/a.ts': "import { x } from '../engine/other';" }), ['R8']);

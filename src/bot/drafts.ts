@@ -1,6 +1,7 @@
 import type { BotHost } from './host';
 import type { AssignmentPatch } from '../engine/assignment';
-import { withStore } from './storage/database';
+import type { SharedTransaction } from './storage/database';
+import { replaceDrafts, updateDrafts } from './storage/drafts';
 import { scheduledDraft } from './relay';
 import type { LoopOutcome } from './loop';
 
@@ -42,36 +43,23 @@ export interface Draft {
   changes: string[];
 }
 
-const key = ['assignment', 'drafts'];
-interface Snapshot { version: string; items: Draft[] }
-function snapshot(data?: Snapshot | Draft[]): Snapshot {
-  if (!data || Array.isArray(data)) return { version: '', items: data ?? [] };
-  if (typeof data.version !== 'string' || !Array.isArray(data.items)) throw new Error('Unknown draft format');
-  return data;
-}
 export async function drafts(host: BotHost) {
-  let read!: IDBRequest<Snapshot | Draft[] | undefined>;
   // A local schedule is derived metadata, not an editable field. Update
   // in the same transaction without changing the draft content version.
-  await withStore(host, 'readwrite', store => {
-    read = store.get(key);
-    read.onsuccess = () => {
-      const current = snapshot(read.result);
-      if (!current.items.length) return;
-      const receipts = host.ui?.tasks?.list() ?? [];
-      if (!receipts.length) return;
-      let changed = false;
-      for (const draft of current.items) {
-        const original = draft.filedLine ?? draft.patch.after;
-        const line = scheduledDraft(host, draft, original, receipts).original;
-        if (line === (draft.scheduled ?? original)) continue;
-        draft.scheduled = line === original ? undefined : line;
-        changed = true;
-      }
-      if (changed) store.put(current, key);
-    };
-  }, 'strict');
-  const result = snapshot(read.result);
+  const result = await updateDrafts(host, items => {
+    if (!items.length) return false;
+    const receipts = host.ui?.tasks?.list() ?? [];
+    if (!receipts.length) return false;
+    let changed = false;
+    for (const draft of items) {
+      const original = draft.filedLine ?? draft.patch.after;
+      const line = scheduledDraft(host, draft, original, receipts).original;
+      if (line === (draft.scheduled ?? original)) continue;
+      draft.scheduled = line === original ? undefined : line;
+      changed = true;
+    }
+    return changed;
+  });
   // An interrupted round never restarts or reuses a temporary grant.
   for (const item of result.items) if (item.state === 'working') item.state = 'decision';
   return result;
@@ -92,44 +80,26 @@ export function copySchedules(items: Draft[], stored: Draft[]) {
 
 export async function markOpened(host: BotHost, item: Draft, valid: () => boolean) {
   let opened = false;
-  await withStore(host, 'readwrite', store => {
-    const read = store.get(key);
-    read.onsuccess = () => {
-      const current = snapshot(read.result);
-      const match = current.items.find(d => d.state === 'returned' && sameDelivery(d, item));
-      if (!match || !valid()) return;
-      if (!match.opened) {
-        match.opened = true;
-        store.put(current, key);
-      }
-      opened = true;
-    };
-  }, 'strict');
+  await updateDrafts(host, items => {
+    const match = items.find(d => d.state === 'returned' && sameDelivery(d, item));
+    if (!match || !valid()) return false;
+    const changed = !match.opened;
+    if (changed) match.opened = true;
+    opened = true;
+    return changed;
+  });
   return opened;
 }
 
-export async function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean, stage?: (store: IDBObjectStore) => void) {
-  const next = crypto.randomUUID();
-  let saved = false;
-  await withStore(host, 'readwrite', store => {
-    const read = store.get(key);
-    read.onsuccess = () => {
-      const current = snapshot(read.result);
-      if (valid() && current.version === version) {
-        // Preserve an open recorded by another window after this writer
-        // took its snapshot. A revised delivery starts unread again.
-        copySchedules(items, current.items);
-        const opened = new Map(current.items.filter(d => d.opened).map(d => [d.id, d]));
-        for (const item of items) {
-          const prior = opened.get(item.id);
-          if (prior && sameDelivery(prior, item)) item.opened = true;
-        }
-        store.put({ version: next, items }, key);
-        try { stage?.(store); saved = true; }
-        catch { store.transaction.abort(); }
-      }
-    };
-  }, 'strict');
-  if (!saved) throw new Error('Drafts changed');
-  return next;
+export function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean, stage?: (store: SharedTransaction) => void) {
+  return replaceDrafts(host, version, items, valid, stored => {
+    // Preserve an open recorded by another window after this writer
+    // took its snapshot. A revised delivery starts unread again.
+    copySchedules(items, stored);
+    const opened = new Map(stored.filter(d => d.opened).map(d => [d.id, d]));
+    for (const item of items) {
+      const prior = opened.get(item.id);
+      if (prior && sameDelivery(prior, item)) item.opened = true;
+    }
+  }, stage);
 }

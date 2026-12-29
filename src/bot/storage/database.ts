@@ -31,3 +31,14 @@ export function withStore(host: BotHost, mode: IDBTransactionMode, run: (store: 
     };
   });
 }
+
+/**
+ * A running transaction that a module outside storage may pass on, so that several records are committed together.
+ * It gives no access to the records. Modules that still open their own transaction can pass their store as it is.
+ */
+export interface SharedTransaction { readonly transaction: object }
+
+/** Only for code in this folder. */
+export function storeOf(shared: SharedTransaction) {
+  return shared as IDBObjectStore;
+}
