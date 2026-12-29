@@ -158,7 +158,7 @@ export abstract class ThreadSession {
     return read;
   }
 
-  private async reread(key: string, entry: Entry) {
+  protected async reread(key: string, entry: Entry) {
     const stored = await this.read(key).then(value => ({ value }), () => undefined);
     if (stored && entry.unread && this.current() && this.data.get(key) === entry) {
       adopt(entry, stored.value);

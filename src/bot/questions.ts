@@ -55,6 +55,8 @@ export class Questions {
   get busy() { return this.active?.key; }
   get failed() { return this.threads.failed; }
   failedFor(key: string) { return this.threads.failedFor(key); }
+  get mainDamaged() { return this.threads.mainDamaged; }
+  get unsavedDamage() { return this.threads.unsavedDamage; }
   async load(key: string) {
     if (!this.grants()) throw new AccessChanged();
     const thread = await this.threads.load(key);
