@@ -2,7 +2,8 @@ import { looksLikeInstructions } from '../engine/injection';
 import { LookupAccess, specialSource } from './access';
 import type { BotHost } from './host';
 import { markdownBlocks } from './markdown';
-import { load, type Authorization } from './store';
+import { sameGrant } from './gate';
+import type { Authorization } from './store';
 
 interface Evidence { path: string; quote: string; revision: string }
 const pair = { type: 'object', additionalProperties: false, required: ['task', 'source'],
@@ -11,7 +12,7 @@ export const possibleDone = { type: 'array', items: pair };
 
 export async function collectEvidence(host: BotHost, grants: Authorization, signal: AbortSignal) {
   const scope = { ...grants, channel: 'main' as const };
-  const access = new LookupAccess(host, () => JSON.stringify(load(host)) === JSON.stringify(grants) ? scope : null, signal);
+  const access = new LookupAccess(host, () => sameGrant(host, grants) ? scope : null, signal);
   const journal = host.yesterdayJournal?.(host.today());
   const projects = new Set(access.index.projects.flatMap(p => p.notes.map(n => n.path)));
   const now = host.automatic!.now().getTime();

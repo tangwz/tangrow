@@ -1,3 +1,4 @@
+import { matchesRoute } from './connections';
 import { previousDayKey } from '../model';
 import type { BotHost, Connection } from './host';
 
@@ -190,8 +191,7 @@ export function saveLookup(host: BotHost, prior: Authorization, added: string[],
 
 export function save(host: BotHost, connection: Connection, choice: Grants, reviewed: boolean, scopeChange?: string, automatic = false, followUps = false, pile = false, work: { proactive?: boolean; autoTag?: boolean } = {}): Authorization {
   const previous = load(host, true);
-  const prior = previous && previous !== 'removing' && previous.connection === connection.id
-    && previous.recipient === connection.recipient && previous.model === connection.model ? previous : null;
+  const prior = previous && previous !== 'removing' && matchesRoute(connection, previous) ? previous : null;
   if (!reviewed) {
     if (!prior) throw new Error('Access changed');
     return saveLookup(host, prior, choice.folders, scopeChange ?? crypto.randomUUID());

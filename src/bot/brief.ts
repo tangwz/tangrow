@@ -10,9 +10,8 @@ import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { requestWithUsage } from './budget';
-import { briefAccess } from './brief-access';
+import { briefAccess, readGrant, sameGrant } from './gate';
 import { briefFields, briefLinks, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
-import { load } from './store';
 import { loadFocus } from './focus';
 import { exclusionReason } from '../engine/context';
 
@@ -215,8 +214,8 @@ function reconcile(prior: Brief['tasks'], live: Task[]): Brief['tasks'] {
   return result;
 }
 export function briefPage(brief: Brief, host: BotHost, expanded = false) {
-  const grants = load(host);
-  if (!grants || grants === 'removing' || !brief.consent || grants.briefConsent !== brief.consent) return;
+  const grants = readGrant(host);
+  if (!grants || !brief.consent || grants.briefConsent !== brief.consent) return;
   const live = briefSignals(host);
   if (live.loading || brief.day !== live.today) return;
   let current: Brief['tasks'];
@@ -341,7 +340,7 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
     if (current.active !== initialSchedule.active || current.epoch !== initialSchedule.epoch || snapshot(host, briefSignals(host)) !== initial) throw new AccessChanged();
   };
   const access = selected.length ? new LookupAccess(host, () => {
-    if (JSON.stringify(load(host)) !== JSON.stringify(grants)) return null;
+    if (!sameGrant(host, grants)) return null;
     return { ...scope, selected };
   }, signal) : undefined;
   const proactive = initialSchedule.active && grants.proactive === true && !!host.automatic && !!host.assignment && !!grants.folders.length;

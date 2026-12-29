@@ -3,7 +3,8 @@ import { plainEntry } from '../engine/memory-patch';
 import type { BotHost } from './host';
 import { exclusionReason } from '../engine/context';
 import { briefFields, reviewSignals, taskKey } from './setup';
-import { load, type Authorization } from './store';
+import { readGrant } from './gate';
+import type { Authorization } from './store';
 import { suspiciousTask } from './task-safety';
 import { readFocus, writeFocus } from './storage/focus';
 
@@ -157,8 +158,8 @@ export async function loadFocus(host: BotHost, access: Authorization, tasks: Tas
   const entry = await readFocus(host, key);
   if (entry?.version !== focusVersion || entry.access !== key || !Array.isArray(entry.lines)) return;
   // Access can end during the read.
-  const current = load(host);
-  if (!current || current === 'removing' || !current.memory || firstFocusKey(current) !== key) return;
+  const current = readGrant(host);
+  if (!current?.memory || firstFocusKey(current) !== key) return;
   const available = new Map(tasks.map(task => [task.key, titleOf(task)]));
   const lines: string[] = [];
   for (const line of entry.lines) {

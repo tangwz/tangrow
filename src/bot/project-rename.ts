@@ -9,6 +9,7 @@ import { headingGuard, serializeFacts } from './facts';
 import type { BotHost } from './host';
 import { archivedProjectNames, openProjectFields, projectFingerprint, projectId, projectMarker, projectReference, retireProject, sameProjectId, watchProjectFiles } from './project-history';
 import { memoryProjects } from './setup';
+import { running } from './gate';
 import { schedule } from './scheduler';
 
 function child(root: string, path: string, folder: boolean) {
@@ -79,8 +80,8 @@ async function renameProject(host: BotHost, pending: Set<Permit>, consent: () =>
   const names = new Set([fold(from), fold(to)]);
   const current = () => {
     const now = schedule(host);
-    if (!sameItem() || !source.current() || !destination.current() || !now.active
-      || epoch.epoch !== now.epoch || consent() !== grant || port.path() !== target) return;
+    if (!sameItem() || !source.current() || !destination.current() || !running(() => now, epoch).active
+      || consent() !== grant || port.path() !== target) return;
     const index = host.index();
     const archived = archivedProjectNames(index);
     if (archived(to) && !index.projects.some(p => p.path === path && projectFingerprint(index, p.notePath))) return;

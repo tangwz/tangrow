@@ -8,7 +8,9 @@ import type { Schedule } from './scheduler';
 import { requestWithUsage, type budget } from './budget';
 import { plan, type PlanInput } from './work-plan';
 import type { Batch } from './piles';
-import { load, type Authorization } from './store';
+import { matchesRoute } from './connections';
+import { readGrant } from './gate';
+import type { Authorization } from './store';
 import { cardDraftStatus, type Prepared } from './pile';
 
 type Job = Parameters<PilePort['prepare']>[0];
@@ -79,8 +81,8 @@ export function pilePlan(clock: NonNullable<BotHost['automatic']>, settings: Sch
 export async function takeBack(host: BotHost, vault: string, auth: Authorization, batch: Batch,
   name: string, versions: string[], queue: Queue) {
   const allowed = () => {
-    const live = load(host);
-    return host.vaultId() === vault && !!live && live !== 'removing' && live.briefConsent === auth.briefConsent && live.pileConsent === auth.pileConsent;
+    const live = readGrant(host);
+    return host.vaultId() === vault && !!live && live.briefConsent === auth.briefConsent && live.pileConsent === auth.pileConsent;
   };
   if (!allowed()) return;
   const latest = await readBatches(host);
@@ -92,7 +94,7 @@ export async function takeBack(host: BotHost, vault: string, auth: Authorization
 
 export async function prepare(host: BotHost, port: PilePort, auth: Authorization, job: Job,
   signal: AbortSignal, reserved: ReadonlySet<string>, valid: () => boolean, queue: Queue, reserve: (versions: string[], paths: string[], dispatch: () => Promise<void>) => Promise<void>) {
-  const connection = host.connections().find(c => c.id === auth.connection && c.recipient === auth.recipient && c.model === auth.model);
+  const connection = host.connections().find(c => matchesRoute(c, auth));
   if (!connection || !auth.briefConsent) throw new Error('Connection changed.');
   const access = new LookupAccess(host, () => valid() ? scope(auth) : null, signal);
   let attempted = false, sent = false;

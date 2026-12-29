@@ -11,7 +11,7 @@ import { safeTaskLinks } from './brief';
 import { VaultLinks } from './links';
 import { schedule } from './scheduler';
 import { plan } from './work-plan';
-import { load } from './store';
+import { automaticChoice, readGrant, running, sameFollowUp } from './gate';
 import { changeFollowUps, type Ledger } from './storage/follow-up';
 
 const interval = 3 * 60 * 60 * 1000;
@@ -67,8 +67,8 @@ function scan(host: BotHost, now: Date) {
     rows.push({ linked, path: task.path, line: task.line, raw, title: task.display.title || task.label, list,
       plan: date(task.display.scheduled), due: date(task.display.due) });
   }
-  const grants = load(host);
-  const projects = grants && grants !== 'removing' ? emptyProjects(index, grants) : [];
+  const grants = readGrant(host);
+  const projects = grants ? emptyProjects(index, grants) : [];
   return { rows, unreadable, later: index.laterTag, projects };
 }
 
@@ -133,18 +133,15 @@ export function signal(row: Follow, day: string): Reason | undefined {
 export function localCheck(host: BotHost, clock: NonNullable<BotHost['automatic']>, stopped: () => boolean) {
   const day = host.today();
   const initial = { ...schedule(host) };
-  const grants = load(host);
+  const grants = readGrant(host);
   const valid = () => {
     const { epoch } = schedule(host);
-    const current = load(host);
-    if (!grants || grants === 'removing' || !grants.briefConsent || grants.followUps !== true
-      || !current || current === 'removing' || current.followUps !== true || current.briefConsent !== grants.briefConsent) return false;
+    if (!sameFollowUp(host, grants)) return false;
     const now = clock.now();
     if (stopped() || !clock.desktop() || day !== dayKey(now.getTime()) || host.today() !== day) return false;
-    const auth = load(host);
-    return !!auth && auth !== 'removing' && schedule(host).active && initial.active && epoch === initial.epoch;
+    return !!readGrant(host) && schedule(host).active && initial.active && epoch === initial.epoch;
   };
-  const canAsk = () => valid() && initial.questions !== false && schedule(host).questionEpoch === initial.questionEpoch && !clock.quiet();
+  const canAsk = () => valid() && running(() => schedule(host), initial).ask && !clock.quiet();
   const due = (state: Timing, now = clock.now().getTime()) => {
     const kind = 'follow-up', id = `${day}:${dailyCount(state, day) + 1}`;
     // Today's check inherits yesterday's remaining wait. Quiet time only gates questions, and polls use no quota.
@@ -208,11 +205,7 @@ export class FollowUps extends EventTarget {
     briefs.addEventListener('change', () => this.sync());
   }
 
-  get choice() {
-    if (!this.host.automatic) return undefined;
-    const grants = load(this.host);
-    return !!grants && grants !== 'removing' && grants.followUps === true;
-  }
+  get choice() { return automaticChoice(this.host, 'followUps'); }
 
   private scope?: string;
   observeScope(settings: { aiExcludedFolders: string[]; reportExcludedFolders: string[]; archiveFolder: string; supportFolder: string; laterTag: string }) {
@@ -231,9 +224,9 @@ export class FollowUps extends EventTarget {
 
   private sync() {
     if (!this.session && (!this.briefs.started || !this.host.automatic)) return;
-    const grants = load(this.host);
+    const grants = readGrant(this.host);
     const clock = this.host.automatic;
-    const token = this.briefs.started && clock && grants && grants !== 'removing' && grants.followUps === true
+    const token = this.briefs.started && clock && grants?.followUps === true
       && this.briefs.approved && this.briefs.active ? grants.briefConsent : undefined;
     if (!token && !this.session) return;
     if (!token || !clock || token !== this.session) {
@@ -350,14 +343,15 @@ export class FollowUps extends EventTarget {
 
   get today() { return this.host.today(); }
   get visible() { return !this.dirty && !!this.check?.().valid() && this.briefs.approved; }
+  private get asking() { return this.visible && !this.deferred && this.briefs.settings.questions !== false; }
   get question() {
-    if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
+    if (!this.asking) return;
     return [...this.records.values()].find(row => row.id === this.latest && !row.ignored
       && !!signal(row, this.today) && (!row.reminder || row.reminder > this.today));
   }
   get projects() { return this.visible ? this.empty : []; }
   get projectQuestion() {
-    if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
+    if (!this.asking) return;
     return this.empty.find(project => project.path === this.project);
   }
   get tasks() { return this.host.ui?.tasks; }

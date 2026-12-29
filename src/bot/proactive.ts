@@ -13,7 +13,7 @@ import { schedule } from './scheduler';
 import { budget } from './budget';
 import { stageDraft } from './storage/drafts';
 import { plan } from './work-plan';
-import { load } from './store';
+import { preparationChoices, readGrant, running, sameGrant } from './gate';
 
 type Source = NonNullable<Draft['preparation']>['source'];
 interface Candidate { row: Row; source: Source; missing: boolean }
@@ -43,12 +43,7 @@ export class Proactive {
   private changes = new Map<string, number>();
   constructor(private host: BotHost, private briefs: Briefs, private delegate: Delegate, private piles: Piles) {}
 
-  get choices() {
-    if (!this.host.automatic || !this.host.pile || !this.host.assignment) return;
-    const auth = load(this.host);
-    const saved = auth && auth !== 'removing' ? auth : undefined;
-    return { proactive: saved?.proactive === true, autoTag: saved?.autoTag === true };
-  }
+  get choices() { return preparationChoices(this.host); }
   start() { this.started = true; this.invalidate(); }
   stop() { this.started = false; this.invalidate(); this.changes.clear(); }
   modified(path: string) {
@@ -154,17 +149,17 @@ export class Proactive {
     try {
       const run = () => pile.preparing(async () => {
         if (interrupted || signal.aborted || !this.briefs.approved) return;
-        const auth = load(this.host);
+        const auth = readGrant(this.host);
         const initial = schedule(this.host);
         const day = this.host.today();
         const vault = this.host.vaultId();
         const tag = this.delegate.tag;
-        if (!auth || auth === 'removing' || !initial.active || initial.epoch !== epoch) return;
+        if (!auth || !running(() => initial, { epoch }).active) return;
         const current = () => {
           const settings = schedule(this.host);
-          return !signal.aborted && !interrupted && settings.active && settings.epoch === epoch && clock.desktop()
+          return !signal.aborted && !interrupted && running(() => settings, { epoch }).active && clock.desktop()
             && this.host.vaultId() === vault && this.host.today() === day && dayKey(clock.now().getTime()) === day
-            && JSON.stringify(load(this.host)) === JSON.stringify(auth);
+            && sameGrant(this.host, auth);
         };
         if (!clock.desktop() || clock.quiet() || !this.host.index().ready || this.delegate.busy) return;
         let waiting = this.briefs.beforePile?.();

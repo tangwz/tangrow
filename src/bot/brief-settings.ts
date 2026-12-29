@@ -1,5 +1,5 @@
 import { changeSchedule, schedule, type Schedule } from './scheduler';
-import { load } from './store';
+import { readGrant } from './gate';
 import type { BotHost } from './host';
 
 type Preference = 'time' | 'weekends';
@@ -21,8 +21,8 @@ function parse(message: string) {
 
 export function localSettings(host: BotHost, consent: () => string | undefined, changed: () => void) {
   function current() {
-    const auth = load(host);
-    return auth && auth !== 'removing' && auth.briefConsent === consent() ? auth.briefConsent : undefined;
+    const auth = readGrant(host);
+    return auth && auth.briefConsent === consent() ? auth.briefConsent : undefined;
   }
   function latest() {
     const { setting, briefEpoch, time, weekends } = schedule(host);

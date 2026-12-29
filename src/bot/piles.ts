@@ -6,7 +6,7 @@ import { candidates, pilePlan, prepare, reservedTargets, takeBack } from './pile
 import { dayKey } from '../model';
 import type { Briefs } from './briefs';
 import { schedule } from './scheduler';
-import { load, type Authorization } from './store';
+import { grantVersion, readGrant } from './gate';
 import { consume, discover, pressure, renameQueued, type Queue } from './pile-queue';
 import { drafts } from './drafts';
 import { budget } from './budget';
@@ -40,8 +40,8 @@ export class Piles extends EventTarget {
   async renamed(from: string, to: string) {
     const port = this.host.pile;
     if (!port || !this.started || from === to) return;
-    const auth = load(this.host);
-    if (!auth || auth === 'removing' || !auth.automaticPile || !auth.briefConsent) return;
+    const auth = readGrant(this.host);
+    if (!auth?.automaticPile || !auth.briefConsent) return;
     const consent = auth.briefConsent;
     this.renames++;
     await port.preparing(async () => {
@@ -67,7 +67,7 @@ export class Piles extends EventTarget {
     this.override = { day: this.host.today(), scope: this.scope(this.host.pile) };
     await this.tick();
   }
-  constructor(private host: BotHost, private authorization: () => Authorization | null, private briefs?: Briefs) { super(); }
+  constructor(private host: BotHost, private authorization: () => ReturnType<typeof readGrant>, private briefs?: Briefs) { super(); }
   get choice() { return this.host.pile ? this.authorization()?.automaticPile === true : undefined; }
   start() { this.started = true; this.invalidate(); }
   stop() { this.started = false; this.invalidate(); }
@@ -80,8 +80,8 @@ export class Piles extends EventTarget {
     this.present([]);
     const clock = this.host.automatic;
     if (!this.started || !clock || !this.host.pile) return;
-    const saved = load(this.host);
-    if (!saved || saved === 'removing') return;
+    const saved = readGrant(this.host);
+    if (!saved) return;
     this.controller = new AbortController();
     if (saved.automaticPile === true) this.unwatch = clock.watch(() => void this.tick());
     void this.tick();
@@ -101,8 +101,8 @@ export class Piles extends EventTarget {
   }
 
   private installed() {
-    const saved = load(this.host);
-    return this.started && !!saved && saved !== 'removing';
+    const saved = readGrant(this.host);
+    return this.started && !!saved;
   }
 
   private read() {
@@ -292,10 +292,10 @@ export class Piles extends EventTarget {
           day, scope, created: clock.now().getTime(), id: crypto.randomUUID(),
           attempted: stored.find(b => b.day === day)?.attempted ?? [], prepared: [], log: [], complete: false
         };
-        const state = schedule(this.host), grant = JSON.stringify(savedAuth);
+        const state = schedule(this.host), grant = grantVersion(savedAuth);
         const valid = () => !controller.signal.aborted && this.valid(batch, port) && this.host.today() === day
           && this.host.vaultId() === vault && dayKey(clock.now().getTime()) === day && clock.desktop()
-          && schedule(this.host).epoch === state.epoch && JSON.stringify(this.authorization()) === grant;
+          && schedule(this.host).epoch === state.epoch && grantVersion(this.authorization()) === grant;
         const { queue, original } = await discover(this.host, auth, scope, this.host.index(), port.settings().inboxFolder);
         if (this.override?.scope === scope && this.override.day === day) queue.continued = day;
         this.override = undefined;

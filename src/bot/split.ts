@@ -6,11 +6,13 @@ import { type Row, tagged } from '../engine/assignment';
 import { AccessChanged, LookupAccess } from './access';
 import type { Delegate } from './delegate';
 import type { BotHost, TaskCards } from './host';
-import { ordinaryNotes, connections, taskKey } from './setup';
+import { connections, matchesRoute } from './connections';
+import { sameGrant } from './gate';
+import { ordinaryNotes, taskKey } from './setup';
 import { VaultLinks } from './links';
 import { sameRow, scheduledRow } from './relay';
 import { changeSplits, readSplits } from './storage/splits';
-import { load, lookupFolders, type Authorization } from './store';
+import { lookupFolders, type Authorization } from './store';
 
 type Receipts = ReturnType<TaskCards['list']>;
 type DateEdit = Extract<import('../task-edit').TaskEdit, { kind: 'date' }>;
@@ -271,7 +273,7 @@ export class Splits {
       const { project, link } = this.membership(row);
       const start = Date.now();
       const later = host.index().laterTag;
-      const valid = () => epoch === this.epoch && this.grants() === grants && same(load(host), grants)
+      const valid = () => epoch === this.epoch && this.grants() === grants && sameGrant(host, grants)
         && same(port.destination(service.tag), destination) && later === host.index().laterTag
         && Date.now() >= start && Date.now() - start < 300000;
       const patch = { ...row, after: row.original, tag };
@@ -289,7 +291,7 @@ export class Splits {
       if (first !== undefined) tasks = titles({ tasks: [first] }, true);
       else {
         const request = host.request ?? fail();
-        const connection = connections(host).find(c => c.id === grants.connection && c.recipient === grants.recipient && c.model === grants.model) ?? fail();
+        const connection = connections(host).find(c => matchesRoute(c, grants)) ?? fail();
         const scope = { channel: 'main' as const, folders: lookupFolders(grants), memory: false, log: false };
         if (scope.folders.length) access = new LookupAccess(host, () => valid() ? scope : null, abort.signal);
         const links = new VaultLinks(host.index().notes);

@@ -4,8 +4,8 @@ import { briefPage, type Brief } from './brief';
 import type { Delivery } from './budget';
 import type { BotHost } from './host';
 import { schedule } from './scheduler';
-import { briefFields, connections, preview } from './setup';
-import { load } from './store';
+import { briefFields, preview } from './setup';
+import { readGrant, running, waitingRoute } from './gate';
 
 /** What an automatic brief was prepared from, kept with it until it can be shown. */
 export interface Receipt {
@@ -22,10 +22,10 @@ export interface Waiting extends Receipt { id: string; brief: Brief }
 
 /** Consent, pause, brief time and day are all unchanged. Each reviewed or background access change renews the consent. */
 export function holds(host: BotHost, { brief, epoch, briefEpoch }: Waiting) {
-  const grants = load(host);
+  const grants = readGrant(host);
   const settings = schedule(host);
-  return !!grants && grants !== 'removing' && grants.automaticBrief === true && !!brief.consent && grants.briefConsent === brief.consent
-    && brief.day === host.today() && settings.active && settings.brief && settings.epoch === epoch && settings.briefEpoch === briefEpoch;
+  return grants?.automaticBrief === true && !!brief.consent && grants.briefConsent === brief.consent
+    && brief.day === host.today() && running(() => settings, { epoch, briefEpoch }).brief;
 }
 
 /**
@@ -35,10 +35,10 @@ export function holds(host: BotHost, { brief, epoch, briefEpoch }: Waiting) {
  */
 async function recheck(host: BotHost, waiting: Waiting) {
   const check = () => {
-    const grants = load(host);
-    if (!grants || grants === 'removing' || !holds(host, waiting)) throw new AccessChanged();
-    const connection = connections(host).find(item => item.id === grants.connection);
-    if (connection && (connection.model !== grants.model || connection.recipient !== grants.recipient)) throw new AccessChanged();
+    const grants = readGrant(host);
+    if (!grants || !holds(host, waiting)) throw new AccessChanged();
+    const connection = waitingRoute(host, grants);
+    if (connection === 'changed') throw new AccessChanged();
     return { grants, available: !!connection && host.index().ready };
   };
   const { grants, available } = check();
