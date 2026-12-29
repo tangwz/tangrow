@@ -40,7 +40,6 @@ async function fixture(turns: unknown[], key = 'main') {
 for (const key of ['main', 'chat/A']) test(key + ' keeps damaged turns intact while saving new answers and drafts', async () => {
   const partial = turn('partial');
   const bad = [{}, { ...partial, outcome: { ...partial.outcome, listed: null } },
-    { question: 'partial', selected: [], progress: { sent: [null] }, history: { read: [], listed: [], steps: [] } },
     { question: 'partial', selected: [], progress: { step: 1, sent: [] } }];
   const { host, open } = await fixture([turn('before'), ...bad, turn('after')], key);
   const { q, root, view, input } = await open();
@@ -83,6 +82,18 @@ test('readable turns keep their replies or interrupted status even with incomple
   assert.match(root.text, /Reply 0.*Reply 1.*Reply 2.*Interrupted.*Reply 4/s);
   assert.doesNotMatch(root.text, /damaged|source or connection/);
 });
+
+for (const key of ['main', 'chat/A']) for (const progress of [{ step: 1 }, { sent: [null] }, { step: 1, sent: [] }]) {
+  test(key + ' recovers an interrupted question from its history whatever its progress holds: ' + JSON.stringify(progress), async () => {
+    const history = { read: [], listed: [], steps: [] };
+    const { open } = await fixture([turn('before'), { ...turn('asked'), outcome: undefined, history, progress }], key);
+    const { root, thread, input } = await open();
+    assert.equal(thread.turns[1]!.outcome?.state, 'stopped');
+    assert.equal(thread.turns[1]!.outcome?.requests, progress.step ?? 0);
+    assert.equal(input.value, 'asked');
+    assert.equal(root.text.includes(damaged), false);
+  });
+}
 
 test('an ordinary conversation survives a null turn', async () => {
   const { open } = await fixture([turn('before'), null, turn('after')], 'chat/A');

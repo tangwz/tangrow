@@ -54,8 +54,11 @@ function recoverInterrupted(thread: Thread) {
     if (turn?.outcome) continue;
     try {
       const { progress: last, history, ...question } = turn;
-      const read = last?.sent.filter(part => part.how !== 'title') ?? [];
-      const dispatch = history ?? { steps: last ? [last] : [], read, listed: last?.sent.filter(part => part.how === 'title') ?? [] };
+      const dispatch = history ?? {
+        steps: last ? [last] : [],
+        read: last?.sent.filter(part => part.how !== 'title') ?? [],
+        listed: last?.sent.filter(part => part.how === 'title') ?? []
+      };
       const recovered: Turn = { ...question, selected: question.selected.slice(), outcome: { state: 'stopped', blocks: [], missing: '', ...dispatch,
         requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 } };
       restoreDraft(thread, turn);
