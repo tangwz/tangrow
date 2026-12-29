@@ -179,6 +179,7 @@
   "Task change": "修改方式",
   "Review task changes · {count}": "审阅 {count} 条任务改动",
   "No change for this task. Choose another date, action or task.": "这条任务没有可用改动，请调整日期、修改方式或所选任务。",
+  "The note changed. Select the task line again and review a new preview.": "笔记已有变化，请重新选择任务行并预览。",
   "Task changed. The plan was not applied.": "任务原文有变，计划日期未修改。",
   "When approved": "批准时的原文",
   "Checking the task line…": "正在核对任务原行…",

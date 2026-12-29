@@ -128,8 +128,12 @@ function mergedValue(existing: unknown, value: unknown, merge: boolean): unknown
   return list;
 }
 
-// Keep the writing receipt on a save failure. Recovery may recognize a
-// persisted row, but must never flush unrelated edits to prove an old write.
+// A repeated row is bound to the indexed disk file, including other approved rows in the same note.
+function requiresSavedTask(record: ChangeSetRecord, target: string) {
+  return record.changes.some(c => c.kind === 'edit-task' && c.target === target && !!c.rowRevision);
+}
+
+// A failed save leaves the writing receipt available for recovery.
 async function confirmTask(host: EngineHost, path: string, expected: string, verifyOnly: boolean) {
   if (!host.saveTask) return;
   const permitted = () => !!host.allowTaskEdit?.(path, expected);
@@ -168,7 +172,7 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
   }
   if (current === null) throw new WriteConflict();
   if (change.kind === 'edit-task') {
-    const next = patchedContent(host, current, change);
+    const next = patchedContent(host, current, change, false, record);
     const allowed = () => !!host.allowTaskEdit?.(change.target, current)
       && (!change.relaySchedule || !!host.allowRelaySchedule?.(change.original))
       && (!change.briefConsent || !!host.allowBriefPlan?.(change.briefConsent, change.edit))
@@ -183,7 +187,8 @@ function planWrite(host: EngineHost, record: ChangeSetRecord, change: Change, it
         const valid = () => allowed() && taskWindowOpen(record, host.taskNow!())
           && (!host.taskReady || host.taskReady(change) === 'ready')
           && (change.edit.kind !== 'tag' || !change.edit.present || !host.laterTag || change.edit.tag === host.laterTag().replace(/^#/u, ''));
-        if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+        const check = Object.assign(valid, { diskOnly: requiresSavedTask(record, change.target) });
+        if (!check() || !await host.replace(change.target, current, next, check)) throw new WriteConflict();
         return;
       }
       if (!allowed() || !await host.replace(change.target, current, next, allowed)) throw new WriteConflict();
@@ -264,7 +269,7 @@ function alreadyApplied(host: EngineHost, record: ChangeSetRecord, change: Chang
   }
   // A host error can arrive after the write landed. A deletion has no visible marker.
   if (change.kind === 'update-bot-memory') return revisionOf(host, current) === record.items[change.id]?.predicted;
-  if (change.kind === 'edit-task') return patchedContent(host, current, change, true) !== null;
+  if (change.kind === 'edit-task') return patchedContent(host, current, change, true, record) !== null;
   if (change.kind === 'create-note') {
     const fields = bodyOf(host, current).fields;
     return fields?.tangrow_derivation_id === record.id && fields.tangrow_id === change.objectId;
@@ -354,12 +359,16 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
     // Otherwise keep the pre-write revision to distinguish an already applied row from a conflict.
     let expected = record.chain[change.target];
     if (change.kind === 'edit-task') {
-      const originalIntact = item.status !== 'writing' || (current !== null && patchedContent(host, current, change) !== null);
+      const originalIntact = item.status !== 'writing' || (current !== null && patchedContent(host, current, change, false, record) !== null);
       expected = originalIntact ? revision : item.before;
     }
     if (item.status === 'writing') {
-      ownerBot: if (change.kind === 'edit-task' && current !== null && patchedContent(host, current, change, true) !== null) {
-        await confirmTask(host, change.target, current, true);
+      ownerBot: if (change.kind === 'edit-task' && current !== null) {
+        const reversible = patchedContent(host, current, change, true, record) !== null;
+        // A normalized YAML revision can match even though the reviewed raw file does not.
+        const predicted = revision === item.predicted && requiresSavedTask(record, change.target);
+        if (reversible || predicted) await confirmTask(host, change.target, current, true);
+        if (predicted && !reversible) { await pause('conflict'); continue; }
       }
       if (item.predicted !== undefined && revision === item.predicted) {
         ownerBot: if (change.kind === 'update-bot-memory' && !await persistedMemory(host, change.target, item.predicted)) {
@@ -432,9 +441,9 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       }
     }
     ownerBot: if (change.kind === 'edit-task' && current !== null) {
-      const expectedTask = patchedContent(host, current, change);
+      const expectedTask = patchedContent(host, current, change, false, record);
       if (expectedTask === null) throw new WriteConflict();
-      await confirmTask(host, change.target, expectedTask, false);
+      await confirmTask(host, change.target, expectedTask, requiresSavedTask(record, change.target));
     }
     const actual = await host.read(change.target);
     const after = revisionOf(host, actual);
@@ -617,9 +626,9 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
 
       }
     } else if (change.kind === 'edit-task') {
-      const next = patchedContent(host, current, change, true);
+      const next = patchedContent(host, current, change, true, record);
       if (next === null) {
-        if (resuming && patchedContent(host, current, change) !== null) await finish();
+        if (resuming && patchedContent(host, current, change, false, record) !== null) await finish();
         else await skip();
         continue;
       }
@@ -629,7 +638,8 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
           // must remain finishable after a crash, even when its week has elapsed.
           const valid = () => !!host.allowTaskEdit?.(change.target, current)
             && (!host.taskReady || host.taskReady(change) === 'ready');
-          if (!valid() || !await host.replace(change.target, current, next, valid)) throw new WriteConflict();
+          const check = Object.assign(valid, { diskOnly: requiresSavedTask(record, change.target) });
+          if (!check() || !await host.replace(change.target, current, next, check)) throw new WriteConflict();
           return next;
         }
         if (!await host.replace(change.target, current, next, () => true)) throw new WriteConflict();
@@ -734,7 +744,7 @@ export async function undoChangeSet(record: ChangeSetRecord, host: EngineHost, n
       ownerBot: if (change.kind === 'edit-task' && host.taskReady?.(change) === 'busy') throw new WriteConflict();
       await skip(); continue;
     }
-    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, false);
+    ownerBot: if (change.kind === 'edit-task' && written !== null) await confirmTask(host, change.target, written, requiresSavedTask(record, change.target));
     if (index !== undefined) {
       const after = written ?? await host.read(change.target);
       carried.set(change.target, after === null ? null : carriedIndex(host, index, current, after));

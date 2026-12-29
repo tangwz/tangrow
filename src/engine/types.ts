@@ -14,6 +14,8 @@ export type MemoryChange = ChangeBase & import('./memory-patch').MemoryEdit & {
 };
 export interface EditTaskChange extends ChangeBase {
   kind: 'edit-task';
+  /** Exact raw note digest when the original task occurs more than once. */
+  rowRevision?: string;
   /** Only brief suggestions expire on day or consent changes. */
   briefConsent?: string;
   /** A relay shortcut promises a scheduled list, so Later must not take precedence. */
@@ -240,7 +242,7 @@ export interface EngineHost {
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: (() => boolean) & { created?(file: object): void }): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
-  replace(path: string, expected: string, next: string, taskGuard?: () => boolean): Promise<boolean>;
+  replace(path: string, expected: string, next: string, taskGuard?: (() => boolean) & { diskOnly?: boolean }): Promise<boolean>;
   /**
    * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
    * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,
