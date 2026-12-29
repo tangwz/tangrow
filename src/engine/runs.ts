@@ -4,7 +4,7 @@
 import { receipt, type AssignmentReceipt } from './assignment-history';
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
-import { readChange } from './validate';
+import { isSafeId, readChange } from './validate';
 import { readRunReport, type RunReport } from './run-report';
 import { readWikiState, type WikiState } from './wiki-state';
 import type { ProviderUsage } from './providers/types';
@@ -22,6 +22,8 @@ export const MAX_BOT_CHANGE_SETS = 200;
 
 export interface StoredProposal {
   proposal: Proposal;
+  /** Local grouping hint only. It never grants access or approval. */
+  briefPlanId?: string;
   /** Notes that were sent, with the instruction-like text flag (section 9.4). */
   sources: ContextSource[];
   usage: ProviderUsage | null;
@@ -235,11 +237,15 @@ function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | n
   const report = readRunReport(value.report);
   if (!proposal.changes.length && !followUps.length && !report) return null;
   const edited = readEdited(value.edited, proposal.changes.map((change) => change.id));
-  return {
+  const stored: StoredProposal = {
     proposal, sources, usage, ...(typeof value.todayJournal === 'string' ? { todayJournal: value.todayJournal } : {}),
     ...(Object.keys(hints).length ? { hints } : {}), ...(followUps.length ? { followUps } : {}), ...(report ? { report } : {}),
     ...(edited.length ? { edited } : {})
   };
+  ownerBot: if (proposal.source === 'bot' && proposal.taskId === 'edit-task' && isSafeId(value.briefPlanId)) {
+    stored.briefPlanId = value.briefPlanId;
+  }
+  return stored;
 }
 
 /** Something to confirm or start: changes or follow-up tasks. A read-only result alone is not. */

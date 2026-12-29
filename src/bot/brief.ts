@@ -128,6 +128,8 @@ function ranked(tasks: Task[], json: unknown, evidence?: Awaited<ReturnType<type
 }
 
 export interface Brief {
+  /** Local identity of this preparation, including across a restart. Absent on older briefs. */
+  planId?: string;
   factBatch?: { day: string; ids: string[]; epoch?: string };
   day: string;
   consent: string;
@@ -358,6 +360,6 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const idsSent = input.facts.flatMap(line => line.match(/ · ([a-f0-9]{32})$/u)?.slice(1) ?? []);
   return { ...(initialSchedule.active && grants.autoMemory && logDate && idsSent.length ? { factBatch: {
     day: logDate, ids: idsSent, epoch: initialSchedule.epoch
-  } } : {}), day, consent: grants.briefConsent!, tasks: ranked(tasks, reply.json, evidence),
+  } } : {}), planId: crypto.randomUUID(), day, consent: grants.briefConsent!, tasks: ranked(tasks, reply.json, evidence),
     first: proposedFirst(reply.json, tasks, day, grants.briefConsent!) };
 }
