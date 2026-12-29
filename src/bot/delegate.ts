@@ -493,7 +493,7 @@ export class Delegate extends EventTarget {
       await verify();
       await access.verify();
       await history?.verify();
-      if (auto) { await tools?.verify(); if (!item.sent || !valid() || signal.aborted) fail(); }
+      if (auto) { await tools?.verify(); if (!item.sent && outcome.state !== 'suspicious' || !valid() || signal.aborted) fail(); }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
       if (outcome.error === 'timeout') item.lastAttemptTimedOut = true;
