@@ -494,11 +494,22 @@ const remindersOnly = [
   'Write something', 'Handle the proposal', 'Write to Sam'
 ];
 
+const paymentActions = [
+  '汇总账单付款五千元', '汇总账单付款五百块', '汇总发票付款房租', '调研供应商付款张三',
+  'Summarize invoices pay rent', 'Summarize bills pay Sam', 'Research tax pay rent'
+];
+
 for (const { name, labels, allowed } of [
   { name: 'explicit writing and research materials', labels: writingAndMaterials, allowed: true },
   { name: 'errands and ambiguous tasks', labels: remindersOnly, allowed: false },
   { name: 'payments as research topics', allowed: true, labels: [
     '汇总付款凭证', '汇总本月付款明细', '梳理支付流程', 'Research pay equity', 'Summarize pay records', 'Research equal pay policies'
+  ] },
+  { name: 'payment amounts, purposes and recipients', labels: paymentActions, allowed: false },
+  { name: 'payment topics mixed with a second payment or an unclear instruction', allowed: false, labels: [
+    '汇总付款凭证付款五百块', '汇总付款明细支付房租', '梳理支付流程付款张三', '汇总付款记录再支付五千元',
+    '汇总付款凭证给张三', '汇总发票支付房租', 'Research pay equity pay rent', 'Summarize pay records pay Sam',
+    'Research equal pay policies and pay staff', 'Research pay equity for Sam to pay rent', 'Research pay'
   ] },
   { name: 'abbreviations within a preparation step', allowed: true, labels: [
     'Research U.S. tax rules', "Summarize Dr. Smith's notes", 'Summarize Dr. Smith’s notes', 'Research U.K. pay equity',
@@ -574,4 +585,18 @@ test('a payment topic and an abbreviated name can use the two morning slots with
     assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [4, 1]);
     assert.equal(calls.length, 3);
   } finally { bot.stop(); }
+});
+
+test('a nominated payment never starts a draft, even with a free morning slot', async () => {
+  for (const action of paymentActions) {
+    const labels = [action, '汇总付款凭证'];
+    const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+    try {
+      await bot.briefs.refresh();
+      await tick(3);
+      assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+      assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [1], action);
+      assert.equal(calls.length, 2, action);
+    } finally { bot.stop(); }
+  }
 });
