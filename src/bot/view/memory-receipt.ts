@@ -1,5 +1,5 @@
-import type { MemoryReceipt } from '../memory';
-import { note } from './controls';
+import type { MemoryPage, MemoryReceipt } from '../memory';
+import { check, note } from './controls';
 import type { Translate } from './labels';
 
 export function memoryReceipt(parent: HTMLElement, { edit, time, laterRule }: MemoryReceipt, language: string | undefined,
@@ -42,4 +42,32 @@ export function memoryRetries() {
     }
   }
   return { cards, drafts, matching, settled };
+}
+
+type ProjectLink = NonNullable<ReturnType<MemoryPage['disconnects']['get']>>;
+
+// Both entry points preview the same scope and leave ID removal opt-in.
+export function unlinkPreview(card: HTMLElement, title: string, link: ProjectLink, t: Translate) {
+  card.createEl('strong', { text: title });
+  let restore = !link.linked;
+  if (link.linked) {
+    note(card, t('Bot will stop using this section and its matching log entries. The heading and memory entries stay in the note.'));
+    note(card, link.synced ? t('This change syncs with the memory note.') : t('This affects only the current session.'));
+    if (link.restore) check(card, t('Also remove the project ID added to {path}', { path: link.restore }),
+      false, checked => { restore = checked; });
+  } else if (link.restore) {
+    note(card, t('Remove the added project ID and restore {path} without linking any memory.', { path: link.restore }));
+  }
+  return {
+    label: link.linked ? t('Confirm unlink') : t('Confirm ID removal'),
+    async apply() {
+      const removeId = restore;
+      const result = await link.disconnect(removeId).catch(() => 'check');
+      if (result === 'check') return t('Check the project note and Bot memory to see what changed.');
+      if (result === 'retained') return t('Project memory unlinked. The project ID was kept.');
+      if (!result) return;
+      if (!link.linked) return t('Project note restored.');
+      return removeId ? t('Project memory unlinked and project note restored.') : t('Project memory unlinked.');
+    }
+  };
 }

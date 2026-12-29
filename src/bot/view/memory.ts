@@ -3,8 +3,8 @@ import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import { sourceDate, type MemoryPage, type MemoryReceipt } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
-import { button, check, note } from './controls';
-import { memoryReceipt, memoryRetries } from './memory-receipt';
+import { button, note } from './controls';
+import { memoryReceipt, memoryRetries, unlinkPreview } from './memory-receipt';
 import type { Translate } from './labels';
 
 export { journalNotice } from './journal-notice';
@@ -258,25 +258,13 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         status.empty();
         cancel();
         const card = preview.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
-        card.createEl('strong', { text: title });
-        let restore = !link.linked;
-        if (link.linked) {
-          note(card, t('Bot will stop using this section and its matching log entries. The heading and memory entries stay in the note.'));
-          note(card, link.synced ? t('This change syncs with the memory note.') : t('This affects only the current session.'));
-          if (link.restore) check(card, t('Also remove the project ID added to {path}', { path: link.restore }),
-            false, checked => { restore = checked; });
-        } else if (link.restore) {
-          note(card, t('Remove the added project ID and restore {path} without linking any memory.', { path: link.restore }));
-        }
-        confirmAction(card, link.linked ? t('Confirm unlink') : t('Confirm ID removal'), async () => {
+        const review = unlinkPreview(card, title, link, t);
+        confirmAction(card, review.label, async () => {
           if (dirty()) return;
-          const result = await link.disconnect(restore).catch(() => 'check');
+          const message = await review.apply();
           if (!current(page)) return;
-          if (result === 'check') status.textContent = t('Check the project note and Bot memory to see what changed.');
-          else if (result === 'retained') status.textContent = t('Project memory unlinked. The project ID was kept.');
-          else if (!result) warn();
-          else if (!link.linked) status.textContent = t('Project note restored.');
-          else status.textContent = restore ? t('Project memory unlinked and project note restored.') : t('Project memory unlinked.');
+          if (message) status.textContent = message;
+          else warn();
           await refresh();
         }, { opener: open, sameProject: link.sameProject });
         checkAccess();
