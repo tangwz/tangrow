@@ -1067,6 +1067,16 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-sessions-heading:empty { display: none; }
 .tangrow-ai-sessions-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
 .tangrow-ai-sessions-heading .tangrow-button { min-height: 22px; padding: 0 4px; font-size: inherit; }
+.tangrow-ai-search-label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
 .tangrow-ai-sessions-search { width: 100%; min-width: 0; font-size: var(--font-ui-small); }
 .tangrow-ai-session-rows { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow-y: auto; }
 .tangrow-ai-sessions-empty { margin: 0; padding: 6px; font-size: var(--font-ui-smaller); }
@@ -1097,7 +1107,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-model-bar .tangrow-ai-model-button > span:not(.tangrow-icon):not(.tangrow-ai-model-caret) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tangrow-ai-model-bar .tangrow-icon svg { width: 12px; height: 12px; }
 .tangrow-ai-model-caret { flex: 0 0 auto; color: var(--text-faint); }
-.tangrow-ai-model-bar .tangrow-ai-model-button[data-state="off"] { color: var(--text-accent); }
+.tangrow-ai-model-bar .tangrow-ai-model-button[data-state="off"] { color: color-mix(in srgb, var(--text-accent) 75%, var(--text-normal)); }
 .tangrow-ai-model-bar .tangrow-ai-model-button[data-state="missing"] { color: var(--text-warning); }
 .tangrow-ai-effort-button::before, .tangrow-ai-context::before { content: "·"; margin-inline-end: 2px; color: var(--text-faint); }
 .tangrow-ai-context { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 0 2px; font-size: var(--font-ui-smaller); color: var(--text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -2504,12 +2514,18 @@ button.tangrow-tag-tree-label {
 .tangrow-bot-view button.tangrow-bot-action.is-primary:not(:disabled):hover,
 .tangrow-bot-view button.tangrow-bot-action[aria-pressed="true"]:hover { background: var(--text-muted); }
 .tangrow-bot-view button.tangrow-bot-action:disabled { opacity: 0.56; cursor: default; }
-.tangrow-bot-view button.tangrow-bot-action.is-danger { color: var(--text-error); }
+.tangrow-bot-view button.tangrow-bot-action.is-danger { color: color-mix(in srgb, var(--text-error) 65%, var(--text-normal)); }
 .tangrow-bot-view :is(button, input, summary, select):focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 1px; }
 .tangrow-bot-view :is(.tangrow-bot-body, .tangrow-bot-intro, .tangrow-ai-sessions) > button.tangrow-bot-action { width: 100%; }
 .tangrow-bot-view .tangrow-bot-header button.tangrow-bot-icon { border: none; padding: 0; }
 .tangrow-bot-view .tangrow-bot-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .tangrow-bot-actions .tangrow-bot-action { flex: 1 1 96px; }
+.tangrow-bot-view .tangrow-bot-setting > input {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  margin-bottom: 6px;
+}
 .tangrow-bot-view .tangrow-bot-memory input[type="text"] {
   width: 100%;
   max-width: 100%;
@@ -2526,6 +2542,13 @@ button.tangrow-tag-tree-label {
 }
 .tangrow-bot-field { display: grid; gap: 6px; margin: 16px 0 6px; }
 .tangrow-bot-field select { width: 100%; min-width: 0; max-width: 100%; font-size: max(12px, var(--font-ui-small)); }
+.tangrow-bot-consent .tangrow-bot-field select {
+  height: auto;
+  min-height: var(--input-height);
+  padding-block: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .tangrow-bot-view .tangrow-bot-check {
   display: flex;
   gap: 8px;

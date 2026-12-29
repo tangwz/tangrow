@@ -54,13 +54,14 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     return el;
   }
   function choose(goal: string) {
+    const moveFocus = listing && parent.contains(parent.ownerDocument.activeElement);
     reset();
     const field = input(goal);
+    if (moveFocus) field.focus();
     button(parent, t('Find tasks'), () => choose(field.value));
     const options = Array.isArray(target) ? service.outlineMatches(goal) : service.candidates(goal);
-    for (const row of options) {
+    for (const row of options)
       button(parent, row.path + ' · ' + (row.line + 1) + '\n' + row.original, () => card(field.value.trim() || row.original, row));
-    }
     button(parent, t('None of these · Add a new task'), () => card(field.value));
     button(parent, t('Cancel'), list);
   }
