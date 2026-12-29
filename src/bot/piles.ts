@@ -2,13 +2,15 @@ import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import type { BotHost, PilePort } from './host';
 import { Pile, type Decision, type DecisionResult, type Prepared, type Receipt } from './pile';
-import { candidates, prepare } from './pile-preparation';
-import { schedule, Scheduler } from './scheduler';
+import { candidates, pilePlan, prepare, reservedTargets, takeBack } from './pile-preparation';
+import { dayKey } from '../model';
+import type { Briefs } from './briefs';
+import { schedule } from './scheduler';
 import { load, type Authorization } from './store';
 import { consume, discover, pressure, renameQueued, type Queue } from './pile-queue';
 import { drafts } from './drafts';
 import { budget } from './budget';
-import { readBatches, releaseBatches, saveBatches } from './storage/piles';
+import { readBatches, saveBatches, stageBatches } from './storage/piles';
 
 type Log = Omit<Decision, 'edits'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
 export interface Batch {
@@ -29,7 +31,8 @@ type Screen = { batch: Batch; day: string; pile: Pile; paths: string[] };
 /** The vault lock covers admission, decisions and undo. Reload the local journal
  * inside it, never trust a cursor from another view. Intent precedes engine I/O. */
 export class Piles extends EventTarget {
-  private scheduler?: Scheduler;
+  private controller?: AbortController;
+  private resume?: () => void;
   private unwatch?: () => void;
   private running = false;
   private renames = 0;
@@ -64,21 +67,22 @@ export class Piles extends EventTarget {
     await this.tick();
   }
 
-  constructor(private host: BotHost, private authorization: () => Authorization | null) { super(); }
+  constructor(private host: BotHost, private authorization: () => Authorization | null, private briefs?: Briefs) { super(); }
   get choice() { return this.host.pile ? this.authorization()?.automaticPile === true : undefined; }
   start() { this.started = true; this.invalidate(); }
   stop() { this.started = false; this.invalidate(); }
   invalidate() {
     this.unwatch?.();
-    this.scheduler?.stop();
-    this.scheduler = undefined;
+    this.controller?.abort();
+    this.resume?.();
+    this.controller = undefined;
     this.override = undefined;
     this.present([]);
     const clock = this.host.automatic;
     if (!this.started || !clock || !this.host.pile) return;
     const saved = load(this.host);
     if (!saved || saved === 'removing') return;
-    this.scheduler = new Scheduler(this.host, clock);
+    this.controller = new AbortController();
     if (saved.automaticPile === true) this.unwatch = clock.watch(() => void this.tick());
     void this.tick();
   }
@@ -86,7 +90,7 @@ export class Piles extends EventTarget {
   private scope(port: PilePort) {
     const auth = this.authorization();
     const state = schedule(this.host);
-    if (this.scheduler && auth?.automaticPile === true && auth.briefConsent && auth.folders.length && state.active) {
+    if (this.controller && auth?.automaticPile === true && auth.briefConsent && auth.folders.length && state.active) {
       return JSON.stringify([auth.pileConsent ?? auth.briefConsent, null, port.exclusions(), port.settings()]);
     }
     return '';
@@ -255,28 +259,32 @@ export class Piles extends EventTarget {
 
   async tick() {
     const { pile: port, automatic: clock } = this.host;
-    const scheduler = this.scheduler;
-    if (!port || !clock || !scheduler || this.running) return;
+    const controller = this.controller;
+    if (this.resume && (!port || !clock || !this.scope(port))) this.resume();
+    if (!port || !clock || !controller || this.running) return;
     this.running = true;
-    // Retire yesterday's main-thread receipt even during a quiet tick when
-    // preparation and presentation of new proposals are both deferred.
+    // Even a quiet tick must retire yesterday's main-thread receipt.
     const screenDay = this.host.today();
     if (this.screenDay !== screenDay) {
       this.screenDay = screenDay;
       if (this.screens.length) this.dispatchEvent(new Event('change'));
     }
-    const renames = this.renames;
+    let offered: number | undefined, interrupted = false, renames = this.renames;
+    let interrupt!: () => void;
+    const cancelled = new Promise<void>(resolve => { interrupt = () => { interrupted = true; resolve(); }; });
     try {
-      // Serialize producers independently. A slow model must never hold the
-      // review lock. Each short merge re-reads decisions made during the call.
-      await port.preparing(async () => {
-        if (scheduler !== this.scheduler || !this.installed()) return this.present([]);
+      // A slow model must never hold the review lock. Merge any concurrent decisions.
+      const run = () => port.preparing(async () => {
+        if (interrupted) return;
+        this.resume = undefined;
+        if (controller.signal.aborted || !this.installed()) return this.present([]);
+        const vault = this.host.vaultId();
         const scope = this.scope(port);
         const savedAuth = this.authorization();
         const auth = savedAuth?.pileFolders ? { ...savedAuth, folders: savedAuth.pileFolders } : savedAuth;
         const day = this.host.today();
         const stored = await port.exclusive(() => this.read());
-        if (scheduler !== this.scheduler || !this.installed() || renames !== this.renames) return;
+        if (controller.signal.aborted || !this.installed() || renames !== this.renames) return;
         if (!scope || !auth) return this.present(this.retained(stored, port), undefined,
           auth && (auth.autoTag || auth.proactive) ? await this.pressureOf(stored, port) : undefined);
         if (!clock.desktop() || !this.host.index().ready) return;
@@ -284,9 +292,10 @@ export class Piles extends EventTarget {
           day, scope, created: clock.now().getTime(), id: crypto.randomUUID(),
           attempted: stored.find(b => b.day === day)?.attempted ?? [], prepared: [], log: [], complete: false
         };
-        const state = schedule(this.host);
-        const valid = () => scheduler === this.scheduler && this.valid(batch, port) && this.host.today() === day
-          && schedule(this.host).epoch === state.epoch;
+        const state = schedule(this.host), grant = JSON.stringify(savedAuth);
+        const valid = () => !controller.signal.aborted && this.valid(batch, port) && this.host.today() === day
+          && this.host.vaultId() === vault && dayKey(clock.now().getTime()) === day && clock.desktop()
+          && schedule(this.host).epoch === state.epoch && JSON.stringify(this.authorization()) === grant;
         const { queue, original } = await discover(this.host, auth, scope, this.host.index(), port.settings().inboxFolder);
         if (this.override?.scope === scope && this.override.day === day) queue.continued = day;
         this.override = undefined;
@@ -295,64 +304,58 @@ export class Piles extends EventTarget {
           const latest = await this.read();
           if (!valid()) throw new Error('Access changed.');
           const rest = this.retained(latest.filter(b => b.id !== batch.id), port);
-          await this.save([batch, ...rest], batch, port, versions, queue);
+          if (!versions) return saveBatches(this.host, [batch, ...rest], valid, [], queue);
+          const charged = await budget(this.host, day, {
+            job: 'knowledge', limit: () => schedule(this.host).limit, active: () => valid() && !clock.quiet(),
+            stagePile: shared => stageBatches(shared, [batch, ...rest], versions, queue)
+          });
+          if (!charged.granted) throw new Error('Delivery deferred.');
         });
-        const now = clock.now();
-        const due = (state.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= state.time;
+        const due = pilePlan(clock, state, batch, queue).allowed;
         const backlog = queue.continued !== day && await this.pressureOf(stored, port);
         const { jobs, rewrite } = candidates(this.host, port, auth, queue);
-        const idle = () => !clock.quiet() && !port.busy?.();
-        if (!batch.complete && !backlog && due && idle()) {
-          const reserved = new Set<string>();
-          function reserveTargets(item: Prepared) {
-            for (const change of item.proposal.changes) {
-              if (change.kind === 'create-note') reserved.add(change.target.toLowerCase());
-            }
-          }
-          for (const earlier of stored) {
-            if (this.valid(earlier, port)) earlier.prepared.forEach(reserveTargets);
-          }
+        if (!batch.complete && !backlog && due && !clock.quiet() && (!port.busy?.() || this.briefs?.beforePile())) {
+          const { reserved, reserveTargets } = reservedTargets(stored.filter(b => this.valid(b, port)));
           // Version checks may skip many inputs without spending a request.
           let deferred = false;
           const filing = jobs.some(job => job.task === 'para-file') && !batch.attempted.includes('filing');
           for (const job of jobs) {
             const name = job.task === 'para-file' ? 'filing' : job.source;
-            if (batch.attempted.includes(name)) continue;
-            if (!valid() || !idle()) { deferred = true; break; }
+            if (!valid() || clock.quiet()) { deferred = true; break; }
             const usage = await budget(this.host, day);
-            const left = Math.min(12 - usage.knowledge, schedule(this.host).limit - usage.used);
-            if (left <= 0) break;
-            if (filing && job.task === 'distill-cards' && left === 1) continue;
-            if (!valid() || !idle()) { deferred = true; break; }
-            const outcome = await scheduler.tick('knowledge', permit => prepare(this.host, port, auth, job, permit,
+            if (!valid() || clock.quiet() || !this.host.index().ready) { deferred = true; break; }
+            const settings = schedule(this.host);
+            const next = pilePlan(clock, settings, batch, queue, name, usage, auth.automaticBrief);
+            if (next.skip) continue;
+            const wait = this.briefs?.beforePile(next.due === offered ? undefined : next.due);
+            if (wait) return { wait, due: next.due };
+            if (port.busy?.()) { deferred = true; break; }
+            if (!next.allowed) { deferred = next.deferred; break; }
+            if (filing && job.task === 'distill-cards' && next.last) continue;
+            let committed = false;
+            const outcome = await prepare(this.host, port, auth, job, controller.signal,
               reserved, valid, queue, async (versions, sources, dispatch) => {
                 const previous = structuredClone(queue.items);
                 batch.attempted.push(name);
                 consume(queue, job.task, sources);
                 try {
+                  if (!valid() || clock.quiet()) throw new Error('Delivery deferred.');
                   await merge(versions);
+                  committed = true;
                   await dispatch();
                 } catch (error) {
-                  // The provider has not started. Roll back this reservation only;
-                  // later network failures remain charged and are never replayed.
+                  // Only a refusal before handoff can release this reservation.
                   deferred = true;
                   batch.attempted.pop();
+                  const release = () => takeBack(this.host, vault, auth, batch, name, versions, { ...queue, items: previous });
+                  if (committed && !await port.exclusive(release)) throw error;
                   queue.items = previous;
-                  await port.exclusive(async () => {
-                    const saved = load(this.host);
-                    if (!saved || saved === 'removing' || saved.briefConsent !== auth.briefConsent) return;
-                    const latest = await this.read();
-                    const staged = latest.find(b => b.id === batch.id);
-                    if (!staged?.attempted.includes(name)) return;
-                    staged.attempted = batch.attempted;
-                    await releaseBatches(this.host, latest, () => {
-                      const live = load(this.host);
-                      return !!live && live !== 'removing' && live.briefConsent === auth.briefConsent;
-                    }, versions, queue);
-                  });
+                  if (!committed && valid()) await merge();
+                  committed = false;
                   throw error;
                 }
-              })).catch(() => undefined);
+              }).catch(() => undefined);
+            if (deferred && committed) return;
             if (deferred) break;
             if (outcome && valid()) {
               reserveTargets(outcome);
@@ -362,7 +365,7 @@ export class Piles extends EventTarget {
           }
           // Freeze item order as soon as review is offered.
           batch.complete = !deferred && !!batch.attempted.length;
-          if (batch.complete) await merge();
+          if (batch.complete && valid()) await merge();
         }
         await port.exclusive(async () => {
           if (!valid()) return;
@@ -377,10 +380,21 @@ export class Piles extends EventTarget {
           this.present(all.filter(b => b.complete || b.day !== day), due ? rewrite : undefined, waiting);
         });
       });
+      for (;;) {
+        this.resume = interrupt;
+        const next = await Promise.race([run(), cancelled]);
+        if (!next || controller.signal.aborted) break;
+        offered = next.due;
+        this.resume = interrupt;
+        await Promise.race([next.wait(), cancelled]);
+        if (interrupted || controller.signal.aborted || !this.scope(port)) break;
+        renames = this.renames;
+      }
     } catch { this.present([]); }
     finally {
+      this.resume = undefined;
       this.running = false;
-      if (this.scheduler && scheduler !== this.scheduler) void this.tick();
+      if (this.controller && controller.signal.aborted) void this.tick();
     }
   }
 }

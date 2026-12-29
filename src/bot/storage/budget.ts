@@ -46,7 +46,7 @@ function mirror(store: IDBObjectStore, day: string, legacy: IDBRequest, usage: U
 // Array keys cannot collide with string thread IDs. The transaction serializes
 // different windows, and removal deletes this ledger with the rest of Bot.
 export async function updateBudget(host: BotHost, day: string,
-  reserve: (usage: Usage, previous: { count: number; brief: boolean }) => boolean) {
+  reserve: (usage: Usage, previous: { count: number; brief: boolean }, shared: SharedTransaction) => boolean) {
   let granted = false;
   let previous = { count: 0, brief: false, tokens: 0, reported: 0 };
   let usage: Usage = { used: 0, knowledge: 0, brief: false };
@@ -62,7 +62,7 @@ export async function updateBudget(host: BotHost, day: string,
       // A day started before this upgrade may have only the array ledger.
       if ((usage.used > 0 || legacy.result?.ownerBrief) && !prior.brief && (legacy.result?.mirrored !== usage.used
         || !!legacy.result?.ownerBrief !== usage.brief)) mirror(store, day, legacy, usage, prior);
-      if (!reserve(usage, previous)) return;
+      if (!reserve(usage, previous, store)) return;
       mirror(store, day, legacy, usage, prior);
       store.put(usage, key);
       granted = true;
@@ -124,7 +124,7 @@ export function changeUsage(host: BotHost, day: string, current: () => boolean,
 }
 
 export function refundBudget(host: BotHost, day: string, current: () => boolean,
-  matches: (value: Usage) => boolean, refund: (value: Usage) => void) {
+  matches: (value: Usage) => boolean, refund: (value: Usage, shared: SharedTransaction) => void) {
   return withStore(host, 'readwrite', store => {
     const key = budgetKey(day);
     const legacy = store.get(legacyKey(day));
@@ -134,7 +134,7 @@ export function refundBudget(host: BotHost, day: string, current: () => boolean,
       if (!current() || !value || !matches(value)) return;
       const prior = legacyUsage(legacy.result, value);
       if (!prior) { store.transaction.abort(); return; }
-      refund(value);
+      refund(value, store);
       mirror(store, day, legacy, value, prior);
       store.put(value, key);
     };

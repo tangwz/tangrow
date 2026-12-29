@@ -1,7 +1,8 @@
 import type { BotHost } from '../host';
 import type { Queue } from '../pile-queue';
 import type { Batch } from '../piles';
-import { withStore } from './database';
+import { refundBudget } from './budget';
+import { storeOf, withStore, type SharedTransaction } from './database';
 
 // One list of prepared batches with their decisions, one queue of waiting notes,
 // and one entry for each version of a note that was already used.
@@ -15,28 +16,36 @@ export async function readBatches(host: BotHost): Promise<Batch[]> {
   return request.result ?? [];
 }
 
+export function stageBatches(shared: SharedTransaction, all: Batch[], versions: string[], queue?: Queue) {
+  const store = storeOf(shared);
+  store.put(all, batches);
+  if (queue) store.put(queue, queued);
+  for (const version of versions) store.put(true, versionKey(version));
+}
+
 /** Saves the batches, and with them the queue and the used versions if given.
  * Fails without saving if `allowed` no longer holds once the transaction starts. */
 export function saveBatches(host: BotHost, all: Batch[], allowed: () => boolean, versions: string[], queue?: Queue) {
   return withStore(host, 'readwrite', store => {
     if (!allowed()) store.transaction.abort();
-    else {
-      store.put(all, batches);
-      if (queue) store.put(queue, queued);
-      for (const version of versions) store.put(true, versionKey(version));
-    }
+    else stageBatches(store, all, versions, queue);
   }, 'strict');
 }
 
 /** Takes back a reservation that was never sent: restores the batches and the queue, and forgets the versions.
  * Does nothing if `allowed` no longer holds once the transaction starts. */
-export function releaseBatches(host: BotHost, all: Batch[], allowed: () => boolean, versions: string[], queue: Queue) {
-  return withStore(host, 'readwrite', store => {
-    if (!allowed()) return;
+export async function releaseBatches(host: BotHost, day: string, all: Batch[], allowed: () => boolean, versions: string[], queue: Queue) {
+  let released = false;
+  await refundBudget(host, day, allowed, value => value.used > 0 && value.knowledge > 0, (value, shared) => {
+    released = true;
+    value.used--;
+    value.knowledge--;
+    const store = storeOf(shared);
     store.put(all, batches);
     store.put(queue, queued);
     for (const version of versions) store.delete(versionKey(version));
-  }, 'strict');
+  });
+  return released;
 }
 
 export async function readQueue(host: BotHost): Promise<Queue | undefined> {

@@ -3,11 +3,13 @@ import { revisionOfParts } from '../engine/revision';
 import { exclusionReason } from '../engine/context';
 import { allowedSource, LookupAccess } from './access';
 import type { BotHost, PilePort } from './host';
-import { usedVersion } from './storage/piles';
-import type { Permit } from './scheduler';
-import { requestWithUsage } from './budget';
-import type { Authorization } from './store';
-import { cardDraftStatus } from './pile';
+import { readBatches, releaseBatches, usedVersion } from './storage/piles';
+import type { Schedule } from './scheduler';
+import { requestWithUsage, type budget } from './budget';
+import { plan, type PlanInput } from './work-plan';
+import type { Batch } from './piles';
+import { load, type Authorization } from './store';
+import { cardDraftStatus, type Prepared } from './pile';
 
 type Job = Parameters<PilePort['prepare']>[0];
 const scope = (auth: Authorization) => ({ folders: auth.folders, channel: 'main' as const, memory: false, log: false });
@@ -33,11 +35,67 @@ export function candidates(host: BotHost, port: PilePort, auth: Authorization, q
   } : undefined };
 }
 
+export function reservedTargets(batches: Batch[]) {
+  const reserved = new Set<string>();
+  function reserveTargets(item: Prepared) {
+    for (const change of item.proposal.changes) {
+      if (change.kind === 'create-note') reserved.add(change.target.toLowerCase());
+    }
+  }
+  for (const batch of batches) batch.prepared.forEach(reserveTargets);
+  return { reserved, reserveTargets };
+}
+
+// Offer one source at a time to keep the queue's oldest-first order. The
+// rewrite reminder uses the same time window but needs no request slot.
+export function pilePlan(clock: NonNullable<BotHost['automatic']>, settings: Schedule, batch: Batch, queue: Queue,
+  name = batch.id, usage?: Awaited<ReturnType<typeof budget>>, brief = false) {
+  const { day } = batch;
+  const now = clock.now().getTime();
+  const retry = usage?.pending?.due;
+  const pile = { id: name, kind: 'pile' as const, sourceDay: queue.through };
+  const desktop = clock.desktop(), quiet = !!usage && clock.quiet();
+  const empty = { used: 0, knowledge: 0 };
+  const pick = (withBrief: boolean, quota: PlanInput['usage'] = usage ?? empty) => plan({
+    now, settings, desktop, quiet, usage: quota, running: new Set(),
+    records: new Map([
+      [name, { kind: 'pile', day, state: batch.attempted.includes(name) ? 'sent' : 'todo' }],
+      ['brief', { kind: 'brief', day, state: usage?.brief && !retry ? 'done' : 'todo', due: retry }]
+    ]),
+    candidates: withBrief ? [pile, { id: 'brief', kind: 'brief', day }] : [pile]
+  });
+  // The existing brief scheduler honors the exact retry time even after a clock rollback.
+  const selected = pick(brief && (!retry || retry <= now));
+  const due = selected.model === 'brief' ? retry ?? new Date(day + 'T' + settings.time).getTime() : undefined;
+  const allowed = (due === undefined ? selected : pick(false)).model === name;
+  // Filing gets the last slot if a card would leave it no turn.
+  const last = allowed && usage && !pick(false, { used: usage.used + 1, knowledge: usage.knowledge + 1 }).model;
+  const deferred = !allowed && !pick(false, empty).model;
+  return { due: allowed ? due : undefined, skip: selected.unknown.includes(name), allowed, deferred, last };
+}
+
+// The producer lock still owns this attempt. Reload decisions under the review lock
+// and subtract only our slot from the original day's live counters.
+export async function takeBack(host: BotHost, vault: string, auth: Authorization, batch: Batch,
+  name: string, versions: string[], queue: Queue) {
+  const allowed = () => {
+    const live = load(host);
+    return host.vaultId() === vault && !!live && live !== 'removing' && live.briefConsent === auth.briefConsent && live.pileConsent === auth.pileConsent;
+  };
+  if (!allowed()) return;
+  const latest = await readBatches(host);
+  const staged = latest.find(b => b.id === batch.id && b.scope === batch.scope && b.day === batch.day);
+  if (staged?.attempted.at(-1) !== name) return;
+  staged.attempted.pop();
+  return releaseBatches(host, batch.day, latest, allowed, versions, queue);
+}
+
 export async function prepare(host: BotHost, port: PilePort, auth: Authorization, job: Job,
-  permit: Permit, reserved: ReadonlySet<string>, valid: () => boolean, queue: Queue, reserve: (versions: string[], paths: string[], dispatch: () => Promise<void>) => Promise<void>) {
+  signal: AbortSignal, reserved: ReadonlySet<string>, valid: () => boolean, queue: Queue, reserve: (versions: string[], paths: string[], dispatch: () => Promise<void>) => Promise<void>) {
   const connection = host.connections().find(c => c.id === auth.connection && c.recipient === auth.recipient && c.model === auth.model);
   if (!connection || !auth.briefConsent) throw new Error('Connection changed.');
-  const access = new LookupAccess(host, () => valid() ? scope(auth) : null, permit.signal);
+  const access = new LookupAccess(host, () => valid() ? scope(auth) : null, signal);
+  let attempted = false, sent = false;
   const epoch = auth.briefConsent;
   const modified = new Map(access.index.notes.map(note => [note.path, note.modified]));
   const versions: string[] = [];
@@ -70,18 +128,19 @@ export async function prepare(host: BotHost, port: PilePort, auth: Authorization
       if (!request) throw new Error('Connection unavailable.');
       const reply = await request(connection, { ...prompt, signal }, async () => {
         check();
+        if (attempted) throw new Error('Delivery deferred.');
+        attempted = true;
         await reserve(versions, sources, async () => {
           await access.verify();
           check();
-          await permit.dispatch();
-          check();
-          if (host.automatic?.quiet()) throw new Error('Delivery deferred.');
+          if (!valid() || host.automatic?.quiet()) throw new Error('Delivery deferred.');
         });
+        sent = true;
       }, true);
       return reply.json;
     },
     id: () => crypto.randomUUID(), locale: port.language(), resolveLink: port.resolveLink,
     exists: path => reserved.has(path.toLowerCase()) || port.exists(path)
-  }, permit.signal);
-  return prepared;
+  }, signal);
+  if (sent && valid()) return prepared;
 }
