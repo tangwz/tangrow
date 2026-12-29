@@ -195,12 +195,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const notes = localNotes(local, t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
+    // The panel also renders returned assignments outside the brief, even after they were opened.
+    const returned = !page && bot.delegate?.enabled && bot.delegate.list.some(item => item.state === 'returned');
     const batch = page && briefs.factBatch;
     const changes = prior && batch?.day === prior.date ? bot.facts?.count(batch) ?? 0 : 0;
     const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
     const state = JSON.stringify([recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, briefs.held, pending, loading, feedback, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, briefs.held, pending, loading, feedback, returned, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     parent.empty();
@@ -273,7 +275,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
       note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
-    } else if (!feedback && !busy && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
+    } else if (!feedback && !busy && !returned && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
       list.open = !page || priorities.length > 0;

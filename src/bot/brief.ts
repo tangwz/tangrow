@@ -106,6 +106,25 @@ const schema = {
   required: ['order', 'planToday', 'firstTask', 'firstStep']
 };
 
+// A model nomination is only a hint. Require an explicit preparation action on
+// the verified line, not a matching word in the material or a saved title.
+function preparationTask(raw: string) {
+  const label = openTaskLabel(raw)?.normalize('NFKC').trim();
+  if (!label) return false;
+  // Each step must be preparation. A mixed request such as “draft and send”
+  // remains a reminder. A topic such as “summarize call notes” is fine.
+  const steps = label.split(/[,;。]|然后|并且?|之后|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系)|\b(?:and|then)\b/iu);
+  return steps.every(step => {
+    const action = step.trim();
+    if (/打(?:个|一通)?电话|拨打|致电|发给|发送|发(?:邮件|消息|短信)|\bto (?:call|phone|send|email|text|message)\b/iu.test(action)) return false;
+    return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|起草|撰写|拆解|拆分)/u.test(action)
+      || /^(?:[给为][\p{Script=Han}a-zA-Z0-9]{1,40}?)?(?:列出?|拟|写)(?:一?[个份])?(?:提纲|大纲|要点)/u.test(action)
+      || /^(?:准备|整理|查找|找|搜集).*?(?:材料|资料|笔记|记录|纪要|提纲|大纲)/u.test(action)
+      || /^(?:research|summari[sz]e|outline|draft|break down|synthesi[sz]e)\b/iu.test(action)
+      || /^(?:find|gather|review|prepare) (?:.* )?(?:notes|materials|outline|summary)\b/iu.test(action);
+  });
+}
+
 function ranked(tasks: Task[], json: unknown, evidence?: Awaited<ReturnType<typeof collectEvidence>>) {
   if (!json || typeof json !== 'object') throw new Error('Invalid brief');
   const reply = json as Record<string, unknown>;
@@ -123,7 +142,8 @@ function ranked(tasks: Task[], json: unknown, evidence?: Awaited<ReturnType<type
     const planToday = plan.has(id);
     const group: Group = task.current ? 'urgent' : planToday ? 'ready' : 'later';
     const completed = evidence && evidenceFor(id, reply.possibleDone, evidence.rows);
-    return { ...task, group, planToday, ...(completed ? { completed } : {}), ...(!completed && selected?.has(id) ? { prepare: true } : {}) };
+    const prepare = !completed && selected?.has(id) && preparationTask(task.raw);
+    return { ...task, group, planToday, ...(completed ? { completed } : {}), ...(prepare ? { prepare: true } : {}) };
   });
 }
 
@@ -205,6 +225,8 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
     .sort((a, b) => priority(a) - priority(b));
   if (!tasks.length) return;
   for (const task of tasks) {
+    // Discard stale nominations only on the page copy, leaving older briefs readable.
+    if (task.prepare && !preparationTask(task.raw)) delete task.prepare;
     const source = task.completed;
     if (!source) continue;
     const file = host.note(source.path);

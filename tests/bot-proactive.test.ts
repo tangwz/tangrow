@@ -5,7 +5,7 @@ import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
 import { budget } from '../src/bot/budget';
 import { dayKey } from '../src/model';
-import { prepareBrief } from '../src/bot/brief';
+import { briefPage, prepareBrief } from '../src/bot/brief';
 import { Scheduler } from '../src/bot/scheduler';
 import { drafts, persist, markOpened } from '../src/bot/drafts';
 
@@ -416,4 +416,49 @@ test('another window cannot clear a read or mark a later delivery using an old s
   assert.equal(await markOpened(host, old, () => true), false);
   assert.equal((await drafts(host)).items[0]!.opened, false);
   bot.stop();
+});
+
+test('a brief cannot start real-world errands even when the model picks them before preparation work', async () => {
+  const rows = ['给客户打电话', '汇总电话会议记录', '取快递', '摘录资料', 'Send the report', '汇总后打电话']
+    .map(label => label + ' ⏳ 2026-12-25');
+  const { bot, host, calls, tick } = await fixture(rows);
+  try {
+    await bot.briefs.refresh();
+    await tick(4);
+    assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [1]);
+    const tasks = bot.briefs.page(true)!.visible;
+    assert.deepEqual(tasks.map(t => t.line), [0, 1, 2, 3, 4, 5]);
+    assert.deepEqual(tasks.filter(t => t.prepare).map(t => t.line), [1]);
+    assert.equal(calls.length, 2);
+    assert.equal((await budget(host, host.today())).used, 1);
+    assert.equal(bot.delegate.list[0]!.patch.after, '- [ ] ' + rows[1]);
+  } finally { bot.stop(); }
+});
+
+test('new and restored briefs screen preparation against the original task without changing old records', async () => {
+  const labels = ['Call a client', '列出提纲', 'Draft and send the report', 'Research notes', 'Summarize call notes', '发消息确认时间'];
+  const { bot, host } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    const brief = await prepareBrief(host, { day: host.today(), signal: new AbortController().signal, explicit: true });
+    assert.ok(brief);
+    assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.title), [labels[1], labels[4]]);
+    const old = structuredClone(brief);
+    for (const task of old.tasks) task.prepare = true;
+    old.tasks[0]!.title = 'Research notes';
+    const before = structuredClone(old);
+    const page = briefPage(old, host, true)!;
+    assert.deepEqual(page.visible.filter(t => t.prepare).map(t => t.line), [1, 3, 4]);
+    assert.deepEqual(old, before);
+  } finally { bot.stop(); }
+});
+
+test('compound reminders must not smuggle a second action into an automatic draft', async () => {
+  const labels = ['汇总材料后给老周打个电话', 'Summarize notes, call Bob', '给第二章列一份提纲', '查阅资料',
+    '汇总发布记录并起草通知', '汇总材料并拨打客户电话'];
+  const { bot, host } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    const brief = await prepareBrief(host, { day: host.today(), signal: new AbortController().signal, explicit: true });
+    assert.ok(brief);
+    assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.title), [labels[2], labels[4]]);
+  } finally { bot.stop(); }
 });
