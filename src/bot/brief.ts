@@ -106,17 +106,17 @@ function writingOrMaterials(title: string) {
     || /^(?:organi[sz]e|compile|collect) (?:(?:the|my|some) )?(?:(?:project|meeting|research|interview|reference) )?(?:materials|notes|minutes|references)\.?$/iu.test(title);
 }
 
-// Check the verified raw line even for a model nomination in a saved brief.
+// Check the original line, including links, comments and recurrence, even for a saved brief.
 function preparationTask(raw: string) {
-  // Keep links, comments and recurrence text so they cannot hide a second action.
   const label = openTaskLabel(raw)?.normalize('NFKC').replace(TASK_TOKENS, (token, ...matches) => {
     const { date, priority, tag } = matches.at(-1);
     return date || priority || tag ? ' ' : token;
   }).replace(/\s+/g, ' ').trim();
-  if (!label) return false;
-  const steps = label.split(/[,;。]|(?<!\b(?:[a-z]\.[a-z]|Dr|Mr|Mrs|Ms|Prof))\.\s+|\s+[/&]\s+|然后|并且?|之后|接着|再|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系|付款|支付|向)|\b(?:and|then)\b/iu)
-    .map(part => part.trim()).filter(Boolean);
-  return steps.length > 0 && steps.every(action => {
+  const nextAction = /(?:(?<=\b[a-z]\.[a-z]\.) | ?[:+—–-] *)(?=(?:(?:please|also|to) )?(?:research|summari[sz]e|synthesi[sz]e|draft|outline|write|prepare|collect|book|schedule|mail|file|print|post|order|sign|drive|purchase|attend|arrange|deliver|go)\b)/iu;
+  const steps = label?.split(/[,;。]|(?<!\b(?:[a-z]\.[a-z]|Dr|Mr|Mrs|Ms|Prof))\.\s+|\s+[/&]\s+|然后|并且?|之后|接着|再|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系|付款|支付|向)|\b(?:and|then)\b/iu)
+    .flatMap(part => /\b[a-z]\.[a-z]\./iu.test(part) ? part.trim().split(nextAction) : part.trim()).filter(Boolean);
+  return !!steps?.length && steps.every(action => {
+    if (/\b[a-z]\.[a-z]\. .*\b(?:visit|renew|meet|contact|forward|call|phone|email|text|message|(?:book|schedule|mail|file|print|post|order|sign|collect|deliver) (?:the|an?|my|our|your|these|those))\b/iu.test(action)) return false;
     if (/(?:打|回)(?:一?[个通])?电话|拨打|致电|发(?:给|送|到|至|邮件|消息|短信|微信)|(?:\bto|\.) (?:call|phone|email|text|message)\b/iu.test(action)) return false;
     if (/提交(?!记录)|付钱|转账|上交|交给|取件|取快递|取东西|\b(?:send|submit|pick up)\b/iu.test(action)) return false;
     if (/付款|支付|还款|汇款|打款|缴费|缴纳|结清|买单/u.test(action)) return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|整理)(?:[本上这][周月季年]的?)?(?:(?:付款|还款|汇款|打款|缴费|缴纳|结清|买单)(?:凭证|明细|记录)|支付(?:流程|记录))$/u.test(action);

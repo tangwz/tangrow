@@ -547,6 +547,44 @@ for (const { name, labels, allowed } of [
   { name: 'records, punctuation and tags', allowed: true, labels: [
     '整理会议资料 #付款', '汇总本周提交记录', '写周报。', '汇总本周付款记录', '整理材料、笔记'
   ] },
+  { name: 'abbreviations in topics, names and consecutive preparation steps', allowed: true, labels: [
+    'Research U.S. tax law', 'Summarize notes by Dr. Smith', 'Research tax law in the U.S.',
+    'Research U.S. trade policy', 'Research tax law in the U.S. Summarize notes by Dr. Smith',
+    'Research U.S. tax policy', 'Research U.S. federal tax law', 'Research U.K. company law',
+    'Research U.S. tax rules for 2026', 'Summarize the U.S. report', 'Research U.S. tax law. Summarize notes'
+  ] },
+  { name: 'errands after a sentence ending in an abbreviation', allowed: false, labels: [
+    'Research tax law in the U.S. Buy stamps', 'Research tax law in the U.S. Visit the accountant',
+    'Research tax law in the U.S. Call John', 'Research tax law in the U.K. visit the accountant',
+    'Research tax law in the U.S. Renew passport', 'Summarize the trip to the E.U. Meet the team',
+    'Research U.S. Visit the accountant', 'Research U.S. buy stamps', 'Summarize notes by Dr. Smith. Visit the accountant',
+    'Research tax law in the U.S. Collect rent', 'Research tax law in the U.S. Renew reports',
+    'Research tax law in the U.S. Visit the E.U. tax office', 'Summarize reports from the U.K. Contact John'
+  ] },
+  { name: 'open-ended subjects and names after initials', allowed: true, labels: [
+    'Research U.S. immigration policy', 'Research U.S. healthcare', 'Research U.S. election results',
+    'Summarize U.S. market data', 'Summarize the U.S. sales report', 'Research U.K. housing market',
+    'Research A.I. safety papers', 'Summarize notes by J.K. Rowling', 'Draft U.S. visa checklist',
+    'Research the U.S. economy', 'Research U.S. education policy', 'Research U.K. visitor statistics',
+    'Research U.S. school book sales', 'Summarize U.S. rail schedule changes',
+    'Research U.S. tax file formats', 'Summarize U.K. annual mail volume',
+    'Research tax law in the U.S. Summarize call notes', 'Research tax law in the U.S. Summarize pay records',
+    'Research tax law in the U.S. Research pay equity'
+  ] },
+  { name: 'ambiguous or external steps alongside abbreviated subjects', allowed: false, labels: [
+    'Research U.S. contact details', 'Research U.S. immigration policy and contact the embassy',
+    'Research U.S. healthcare. Visit the clinic', 'Research U.K. housing market. Submit an offer',
+    'Summarize U.S. market data send to Sam', 'Draft U.S. visa checklist pay the fee',
+    'Summarize notes by J.K. Rowling. Email the editor', 'Research taxes in the E.U. book an appointment',
+    'Research taxes in the U.K. please visit the accountant', 'Research tax law in the U.S. Schedule a meeting',
+    'Research U.S. visa rules — contact the embassy', 'Research tax law in the U.K. transfer rent',
+    'Research U.S. healthcare visit the clinic', 'Summarize U.S. market data email Sam',
+    'Research tax law in the U.S. Mail the forms', 'Research tax law in the U.S. File the return',
+    'Research tax law in the U.S. Print the tax forms', 'Draft U.S. visa checklist — file the application',
+    'Research U.S. election results: mail the forms', 'Summarize U.K. tax records + print the return',
+    'Research U.S. tax rules file the return', 'Summarize U.S. market data mail the results to Sam',
+    'Draft U.S. visa checklist print my form', 'Research U.S. healthcare book an appointment'
+  ] },
   { name: 'external actions without a conjunction', allowed: false, labels: [
     '起草方案发到群里', '整理资料发至群里', 'Draft the report. Send it to Sam', '写周报 🔁 every Monday send to Sam',
     '起草周报 / 发微信', 'Draft a report / call Sam', 'Draft the report before sending it to Sam',
@@ -578,6 +616,19 @@ for (const { name, labels, allowed } of [
     } finally { bot.stop(); }
   });
 }
+
+test('a sentence ending in an abbreviation cannot hide an errand and take a preparation slot', async () => {
+  const labels = ['Research tax law in the U.S. Buy stamps', 'Research tax law in the U.S. Visit the accountant',
+    'Research tax law in the U.S. Call John', '取快递', 'Research U.S. tax law', 'Summarize notes by Dr. Smith'];
+  const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    await bot.briefs.refresh();
+    await tick(4);
+    assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+    assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [5, 4]);
+    assert.equal(calls.length, 3);
+  } finally { bot.stop(); }
+});
 
 test('only nominated writing or materials tasks consume preparation slots', async () => {
   const labels = ['写周报发给主管', '写方案', '整理资料后付款', '写发言稿', '整理访谈记录', 'Submit the report'];
