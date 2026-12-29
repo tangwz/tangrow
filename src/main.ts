@@ -7,7 +7,7 @@ import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
 import { openOwnerHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
-import { createBot, removalPending } from './bot/entry';
+import { createBot, manualTaskRows, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -82,7 +82,7 @@ import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
-import { TASK_LINE, appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
+import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -110,7 +110,7 @@ import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, R
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
 import type { NotMaterial } from './chat-organize';
-import { editTaskDialog } from './engine/task-dialog';
+import { editTaskDialog, taskSubmissions } from './engine/task-dialog';
 import * as taskDates from './task-lists';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
@@ -501,7 +501,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return save;
       };
       this.editTaskDialog = (id, change) => editTaskDialog(Modal, Notice, taskDates, this.app, this.engine, id, change,
-        this.settings.laterTag, key => this.t(key));
+        this.settings.laterTag, key => this.t(key), { subscribe: listener => this.subscribe(listener), refresh: () => this.notify() });
       this.engineHost.laterTag = () => this.settings.laterTag;
       this.engineHost.allowTaskEdit = (path, content) => {
         if (!this.alive || !this.bot?.taskAccess()) return false;
@@ -618,7 +618,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.app.workspace.getLeavesOfType('markdown').every(({ view }) => !(view instanceof MarkdownView)
           || view.file !== file || !!this.engineHost.allowTaskEdit?.(path, view.getViewData()));
       };
-      const review = taskReview(this.engine, this.engineHost, canReadTask);
+      const review = taskReview(this.engine, this.engineHost, canReadTask,
+        (previous, next, change) => this.bot?.linkReplan(previous, next, change));
       this.engine.taskScope = review;
       botHost = {
         ownerTrial: true,
@@ -828,24 +829,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           tasks: {
             ...review,
-            discardPending: () => this.engine.discardBotProposals({ removeLocalHistory: true }),
-            completeProject: async (target, consent) => {
-              await this.engine.submitProjectCompletion(target, consent);
-              await this.bot?.tab?.openTasks();
-            },
-            manualRows: () => {
-              const index = botHost?.index();
-              if (!index?.ready || !this.bot?.taskAccess()) return [];
-              const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
-              return index.tasks.flatMap(task => {
-                if (task.done || task.labelPending || !allowed.has(task.path)) return [];
-                const original = index.original(task);
-                const match = original && TASK_LINE.exec(original);
-                if (!original || !match || ![' ', '/'].includes(match[2]!)) return [];
-                return [{ path: task.path, line: task.line, label: match[4] ?? '', status: match[2]!, original,
-                  rowRevision: index.duplicateRevision?.(task) }];
-              });
-            },
+            ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key), () => this.bot?.briefs.unreadItem),
+            manualRows: () => this.bot?.taskAccess() ? manualTaskRows(botHost?.index()) : [],
             taskLines: () => {
               const index = botHost?.index();
               if (!index?.ready || !this.bot?.taskAccess()) return [];
@@ -854,23 +839,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
               return [...new Set(index.tasks.map(task => task.path))].flatMap(path => allowed.has(path)
                 ? [...this.taskLabels.get(path)?.lines ?? []].map(([line, original]) => ({ path, line, original })) : []);
             },
-            manualBatch: async requests => {
-              await this.engine.submitBot(requests);
-              await this.bot?.tab?.openTasks();
-            },
-            submitBatch: async (requests, consent) => {
-              const stored = await this.engine.submitBot(requests, consent);
-              await this.bot?.tab?.openTasks();
-              return stored.proposal.id;
-            },
-            submit: async request => {
-              await this.engine.submitBot([request]);
-              await this.bot?.tab?.openTasks();
-            },
-            review: id => this.openEngineReview(id),
-            apply: (id, selected) => this.engine.apply(id, selected),
-            undo: id => this.engine.undo(id),
-            dismiss: id => this.engine.dismiss(id)
+            review: id => this.openEngineReview(id)
           },
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),

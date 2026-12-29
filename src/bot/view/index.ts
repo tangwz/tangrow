@@ -35,7 +35,9 @@ export function registerTab(host: ViewHost, bot: Bot) {
     settings() { this.panel?.openSettings(); }
     results() { this.panel?.openResults(); }
     decisions() { this.panel?.openDecisions(); }
-    showTasks() { this.panel?.showTasks(); }
+    showTasks() {
+      if (!this.panel?.showTasks()) throw Error('Task review unavailable');
+    }
     ask(source: ChatSource) { this.panel?.ask(source); }
     async onClose() {
       this.panel?.destroy();
@@ -167,8 +169,11 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (!disposed && leaf.view instanceof BotView) leaf.view.settings();
     },
     async openTasks() {
+      if (disposed) return;
       const leaf = await reveal();
-      if (!disposed && leaf.view instanceof BotView) leaf.view.showTasks();
+      if (disposed) return;
+      if (!(leaf.view instanceof BotView)) throw Error('Task review unavailable');
+      leaf.view.showTasks();
     },
     async open(source?: ChatSource) {
       if (disposed) return;

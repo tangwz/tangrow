@@ -12,7 +12,7 @@ import { projectRenames } from './project-rename';
 import { Questions } from './questions';
 import { registerTab } from './view';
 import type { BotHost, Connection } from './host';
-import { connections, consentReview, permitted, preview, previewVersion, visibleReview, type Review, type ReviewScope, type Source } from './setup';
+import { connections, consentReview, permitted, preview, previewVersion, taskKey, visibleReview, type Review, type ReviewScope, type Source } from './setup';
 import { calibration, saveFocus } from './focus';
 import { rules } from '../engine/memory-patch';
 import { clear, covers, load, lookupFolders, save, saveLookup, type Authorization, type Grants } from './store';
@@ -20,6 +20,7 @@ import { planToday, type BriefTaskRow } from './task-approval';
 import { currentSuggestion, type BriefStart } from './brief';
 
 export { removalPending } from './store';
+export { manualTaskRows } from './task-approval';
 
 export function createBot(input: BotHost | null) {
   if (!input) return null;
@@ -45,6 +46,17 @@ function controller(host: BotHost) {
   const active = () => stopped ? null : persisted() ?? null;
   const briefs = new Briefs(host, () => active()?.briefConsent, () => notes.logs.capture(),
     async brief => { await learned.settle(brief); }, () => { initialFocus = undefined; });
+  const plans = new WeakMap<object, { day: string; consent: string; proposals: Set<string> }>();
+  async function submitPlan(day: string, rows: readonly BriefTaskRow[], consent: string) {
+    const source = briefs.unreadItem;
+    const id = await planToday(host, day, rows, consent);
+    if (source && id) {
+      const plan = plans.get(source) ?? { day, consent, proposals: new Set<string>() };
+      plan.proposals.add(id);
+      plans.set(source, plan);
+    }
+    return id;
+  }
   const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
   briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
   function changeFolders(connection: Connection, added: string[], change?: string, background = false) {
@@ -166,17 +178,35 @@ function controller(host: BotHost) {
     allowsPlan(day: string, consent: string) {
       return day === host.today() && briefs.approved && saved?.briefConsent === consent && authorized();
     },
+    get taskPlan() {
+      const source = briefs.unreadItem;
+      const plan = source && plans.get(source);
+      return plan && plan.day === host.today() && plan.consent === saved?.briefConsent && authorized() ? plan : undefined;
+    },
+    get taskBrief() {
+      const plan = this.taskPlan;
+      return plan && briefs.page(false) ? plan : undefined;
+    },
+    linkReplan(previous: string, next: string, change: import('../engine/types').EditTaskChange) {
+      const plan = this.taskPlan;
+      const { edit, target, line, original } = change;
+      if (!plan?.proposals.has(previous) || change.relaySchedule || change.briefConsent !== plan.consent
+        || edit.kind !== 'date' || edit.marker !== '⏳' || edit.date !== plan.day) return;
+      const key = taskKey({ path: target, line });
+      const page = briefs.page(true);
+      if (page?.visible.some(row => row.key === key && row.raw === original && !row.duplicate)) plan.proposals.add(next);
+    },
     async planToday(day: string, rows: readonly BriefTaskRow[]) {
       const page = briefs.page(true);
       if (!page || !authorized() || briefs.busy || day !== page.day || !rows.length
         || JSON.stringify(rows) !== JSON.stringify(page.planToday)) return null;
-      return planToday(host, day, rows, page.consent);
+      return submitPlan(day, rows, page.consent);
     },
     async planSuggested(selected: BriefStart) {
       if (!authorized() || briefs.busy) return null;
       const task = currentSuggestion(briefs.page(false), selected);
       if (!task || task.planned === selected.day) return null;
-      return planToday(host, selected.day, [task], selected.consent);
+      return submitPlan(selected.day, [task], selected.consent);
     },
     async permits(source: Source, selected?: readonly string[]) {
       const grants = saved;
