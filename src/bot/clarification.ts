@@ -11,12 +11,12 @@ export function typedReply(value: string): Reply | undefined {
 }
 
 function plain(value: string, size: number) {
-  return value.length <= size && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>[\]{}\x60]|:\/\//u.test(value) && !suspiciousTask(value);
+  return value.length <= size && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>[\]{}\x60]|\/\/|\b(?:www\.|mailto:)/iu.test(value) && !suspiciousTask(value);
 }
 
 export function clarification(missing: string, options: unknown, english: boolean): Question {
   const question = missing.trim();
-  if (!plain(question, 120) || !/^[^?？]+[?？]$/u.test(question)) {
+  if (!plain(question, 120) || !/^[^?？]+[?？]?$/u.test(question)) {
     return { question: english ? 'What should I prepare first?' : '先准备哪一部分？',
       options: english ? ['Outline', 'Key points'] : ['提纲', '要点'] };
   }
