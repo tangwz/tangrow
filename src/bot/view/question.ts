@@ -1,4 +1,4 @@
-import { renderTurn } from './turn';
+import { questionForMemory, renderTurn } from './turn';
 import type { Row } from '../../engine/assignment';
 import { factNotice } from './fact';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
@@ -14,7 +14,7 @@ import { renderTaskCards, scheduleTaskExpiry } from './tasks';
 import type { ViewHost } from '../host';
 import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
-import type { Thread, Turn } from '../threads';
+import { recoveries, type Thread, type Turn } from '../thread-session';
 import { distinctFolders, taskKey } from '../setup';
 import { button, check, note, accessEffects } from './controls';
 import type { Translate } from './labels';
@@ -289,8 +289,7 @@ export class QuestionView {
 
   private refresh(earlier = false) {
     if (this.disposed || !this.thread) return;
-    const t = this.t;
-    const conversation = this.conversation;
+    const { t, conversation } = this;
     const running = this.q.busy === this.key;
     this.releaseReceipt?.();
     this.releaseReceipt = undefined;
@@ -341,15 +340,23 @@ export class QuestionView {
         } finally { more.disabled = false; }
       });
     }
-    for (const turn of thread.turns) {
-      this.latestAnswer = renderTurn(this.feed, turn, this.host, t, this.q, this.status, () => this.error(), () => {
+    for (const [index, turn] of thread.turns.entries()) {
+      const retry = () => {
         if (this.composition || this.input.disabled || (this.input.value.trim() && this.input.value.trim() !== turn.question)) return;
         this.thread!.selected = turn.selected.slice();
         this.input.value = turn.question;
         this.edit();
         this.chosen();
         this.input.focus();
-      });
+      };
+      const start = this.feed.childElementCount;
+      const pair = recoveries.get(turn);
+      try { this.latestAnswer = renderTurn(this.feed, pair?.recovered ?? turn, this.host, t, this.q, this.status, () => this.error(), retry); }
+      catch {
+        if (pair) thread.turns[index] = pair.original;
+        while (this.feed.childElementCount > start) this.feed.children[start]!.remove();
+        this.latestAnswer = note(this.feed, t('This question and answer cannot be displayed because the record is damaged. Other questions and answers are unaffected.'));
+      }
     }
     if (this.q.failedFor(this.key)) note(this.feed, t(!conversation && this.q.mainDamaged ? 'The main conversation on this device is damaged, so new messages cannot be saved. The saved record was not changed. To start over, open Ordinary conversations, then More actions, then Clear all conversations. This also deletes ordinary conversations.' : 'Could not save on this device. Keep this tab open.')).setAttribute('role', 'alert');
     if (!conversation && this.bot && this.navigation) this.summary = mainBrief(this.feed.createDiv(), this.bot, this.host, t, this.navigation);
@@ -554,13 +561,8 @@ export class QuestionView {
       return;
     }
     const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());
-    const previous = this.thread.turns.at(-1);
-    if (/^(?:记住|remember)$/iu.test(draft.trim()) && !this.conversation && !this.thread.selected.length && this.remember) {
-      const quote = previous?.outcome?.state === 'done' && !previous.selected.length &&
-        !previous.outcome.steps.some(step => step.suspicious) ? confirmedDetail(previous.question) : undefined;
-      this.remember(quote || '', draft);
-      return;
-    }
+    if (/^(?:记住|remember)$/iu.test(draft.trim()) && !this.conversation && !this.thread.selected.length && this.remember)
+      return this.remember(confirmedDetail(questionForMemory(this.thread.turns.at(-1))) || '', draft);
     if (!continueAsQuestion && !local && this.remember && !this.conversation && !this.thread.selected.length && preference(draft.trim())) {
       this.offerRule(draft.trim(), draft);
       return;
@@ -589,9 +591,7 @@ export class QuestionView {
       const quote = draft.trim();
       const rule = suggestedRule(quote);
       const now = Date.now();
-      const matches = (turn: Turn) => turn.at <= now && turn.at > now - 7 * 86400000
-        && !turn.selected.length && turn.outcome?.state === 'done' && turn.outcome.requests > 0
-        && !turn.outcome.steps.some(step => step.suspicious) && suggestedRule(turn.question.trim()) === rule;
+      const matches = (turn: Turn) => suggestedRule(questionForMemory(turn, now)) === rule;
       let repeated = !!rule && this.thread.turns.some(matches);
       if (rule && !repeated && this.q.hasEarlier(this.thread)) {
         this.waiting = true;

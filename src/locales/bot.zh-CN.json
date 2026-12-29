@@ -245,6 +245,7 @@
   "Main thread": "主线",
   "Show earlier messages": "查看更早的消息",
   "Could not load earlier messages. Reopen the thread to try again.": "未能读取更早的消息。请重新打开主线再试。",
+  "This question and answer cannot be displayed because the record is damaged. Other questions and answers are unaffected.": "这条问答的记录已损坏，无法显示。其他问答不受影响。",
   "Conversations": "对话",
   "Back": "上一步",
   "Close": "关闭",
