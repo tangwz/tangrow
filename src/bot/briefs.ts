@@ -76,7 +76,7 @@ export class Briefs extends EventTarget {
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
-  get unreadItem(): object | undefined { return this.current; }
+  get unreadItem(): Pick<Brief, 'planId' | 'preparedAt'> | undefined { return this.current; }
   get unread() { return !!this.current?.unread && !!this.page(false); }
 
   private local() {

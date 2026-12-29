@@ -824,6 +824,25 @@ test('existing question-only grants can pause but never opt in through schedule 
   bot.stop();
 });
 
+test('a saved brief keeps its local plan identity on restart and refresh replaces it even at the same time', async () => {
+  const { bot, host, sent } = await isolated();
+  await bot.briefs.refresh(true);
+  const first = bot.briefs.unreadItem!;
+  assert.ok(first.planId);
+  const second = createBot(host)!;
+  await second.briefs.restore();
+  assert.equal(second.briefs.unreadItem?.planId, first.planId);
+  assert.equal(sent.length, 1);
+  await second.briefs.refresh(true);
+  const fresh = second.briefs.unreadItem!;
+  assert.equal(fresh.preparedAt, first.preparedAt);
+  assert.ok(fresh.planId);
+  assert.notEqual(fresh.planId, first.planId);
+  assert.equal(sent.some(prompt => prompt.includes(first.planId!)), false);
+  second.stop();
+  bot.stop();
+});
+
 test('only live, authorized suggestions from the displayed brief reach task review', async () => {
   const { host, bot, tasks, confirm, state } = await fixture();
   const pending: unknown[] = [];
