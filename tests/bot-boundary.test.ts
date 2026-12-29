@@ -199,7 +199,7 @@ const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.
   'bot/view/memory.ts': 542, 'bot/view/panel.ts': 529,
   'bot/view/question.ts': 740 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
-const MAIN_WIRING = 299;
+const MAIN_WIRING = 273;
 
 function audit(files: Map<string, Shape>, wired: number) {
   const worse: string[] = [];
