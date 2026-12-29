@@ -463,12 +463,16 @@ export class TangrowTasks extends ItemView {
       const win = input.ownerDocument.defaultView ?? window;
       let written = input.value;
       let timer: number | undefined;
-      const commit = () => {
+      const commit = (restoreInvalid = false) => {
         win.clearTimeout(timer);
         timer = undefined;
-        if (input.value === written) return;
         const date = dateInputValue(input.value, input.validity?.badInput ?? false);
-        if (date === undefined) return;
+        if (date === undefined) {
+          // Chromium can still show partial segments when both value and written are empty.
+          if (restoreInvalid) input.value = written;
+          return;
+        }
+        if (input.value === written) return;
         written = input.value;
         void this.write(item, { kind: 'date', marker, date });
       };
@@ -476,7 +480,7 @@ export class TangrowTasks extends ItemView {
         win.clearTimeout(timer);
         timer = win.setTimeout(commit, 800);
       });
-      input.addEventListener('blur', commit);
+      input.addEventListener('blur', () => commit(true));
       input.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' || event.isComposing) return;
         event.preventDefault();
