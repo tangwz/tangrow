@@ -1,6 +1,7 @@
 # Bot 首版组合复核 · e2c0b10
 
 > 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。
+> e2c0b10 中列为缺失的 09、58 在 [7abd59c](https://github.com/tangwz/tangrow/commit/7abd59c2886553df14257cb974e09376c5cb6587) 已有相应路径。见[当前逐项结论与剩余差异](BOT-TRIAL-MATRIX.md#当前逐项结论)。以下保留原提交的实测结论。
 
 [受测快照](https://github.com/tangwz/tangrow/commit/e2c0b10057c750eb968e457c5026c2c1915c3a2e) 来自 B 的 #189，[CI](https://github.com/tangwz/tangrow/actions/runs/51942265227/job/160595250909) 成功。与 D 的 #197 910398f 产品树均为 ca5aab9e41a708c3ce8024c7019cf56c1a5a5474。[D 的 48 项](https://github.com/tangwz/tangrow/blob/e0d7c76c42d0b8e07ea4d55a5360245dae3104e2/docs/BOT-RECEIPT-FOOTER-D.md) 和 [C 的上一轮 74 项](BOT-MATRIX-REFRESH.md) 单列，不加到本次通过数。
 
