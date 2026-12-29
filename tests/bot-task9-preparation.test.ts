@@ -101,6 +101,33 @@ test('21 · the brief cites the capture only for the invoice and remembers Not y
   } finally { restored.close(); }
 });
 
+test('21 · a planned date alone lets the brief ask about the invoice, but an undated invoice is omitted', async ctx => {
+  for (const planned of [true, false]) {
+    // Keep another task in scope so both briefs can return the same capture.
+    const lines = ['核对旧清单 ⏳ 2026-11-28', planned ? '提交发票 ⏳ ' + yesterday : '提交发票'];
+    const { bot, open, calls, actions } = await fixture(ctx, lines,
+      { prepare: [], possibleDone: planned ? [{ task: 2, source: 1 }] : [] }, '发票交了');
+    const { root, close } = await open(bot);
+    try {
+      assert.equal(calls.length, 1);
+      const input = JSON.parse(calls[0]!);
+      const included = planned ? lines : lines.slice(0, 1);
+      assert.deepEqual(input.tasks, included.map((text, i) => ({ id: i + 1, raw: '- [ ] ' + text })));
+      assert.deepEqual(input.statements, [{ source: 1, quote: '发票交了' }]);
+      const invoice = bot.briefs.page(false)?.visible.find(t => t.raw.includes('提交发票'));
+      if (planned) {
+        assert.ok(invoice);
+        assert.equal(invoice.planned, yesterday);
+        assert.equal(invoice.due, null);
+        assert.equal(invoice.completed?.path, capture);
+        assert.ok(root.text.includes('发票交了 · ' + capture));
+      } else assert.equal(invoice, undefined);
+      assert.equal(root.all().filter(el => el.textContent === 'Is this task finished?').length, planned ? 1 : 0);
+      assert.deepEqual(actions, []);
+    } finally { close(); }
+  }
+});
+
 test('42 · three tasks today and two tomorrow use one brief and three drafts, visible on next startup', async ctx => {
   const lines = ['汇总甲', '汇总乙', '汇总丙', '汇总丁', '汇总戊'].map((name, i) => name + ' ⏳ ' + (i < 3 ? today : tomorrow));
   const { bot, host, open, now, calls, actions } = await fixture(ctx, lines, { prepare: [1, 2, 3, 4, 5], possibleDone: [] });
