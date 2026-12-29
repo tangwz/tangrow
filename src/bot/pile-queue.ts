@@ -1,7 +1,8 @@
 import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
 import type { BotHost, BotIndex } from './host';
-import { load, type Authorization } from './store';
+import { readGrant } from './gate';
+import type { Authorization } from './store';
 import { changeQueue, readQueue } from './storage/piles';
 
 interface Pending { path: string; modified: number; card: boolean; filing: boolean }
@@ -59,8 +60,8 @@ export function pressure(pending: Waiting[], now: number) {
  * Discovery and LookupAccess must still approve the destination before use. */
 export async function renameQueued(host: BotHost, consent: string, from: string, to: string) {
   await changeQueue(host, queue => {
-    const auth = load(host);
-    if (!queue || !auth || auth === 'removing' || auth.briefConsent !== consent || !auth.automaticPile) return;
+    const auth = readGrant(host);
+    if (!queue || !auth || auth.briefConsent !== consent || !auth.automaticPile) return;
     const matches = (path: string) => path === from || path.startsWith(from + '/');
     if (!queue.items.some(item => matches(item.path))) return;
     const exclusions = host.pile!.exclusions();

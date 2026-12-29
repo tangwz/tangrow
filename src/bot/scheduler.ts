@@ -2,7 +2,8 @@ import { AgentSetupBlocked } from '../engine/providers/types';
 import { digest } from '../engine/chat';
 import { dayKey } from '../model';
 import { budget, releaseUnsent, updateBriefRetry, type Job, type Limit } from './budget';
-import { briefAccess, localBriefTool } from './brief-access';
+import { briefAccess, readGrant, storedVersion } from './gate';
+import { localBriefTool } from './brief-access';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
 
@@ -78,8 +79,7 @@ export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
     const reached = now.toTimeString().slice(0, 5) >= next.time;
     if (skipBriefDay === today && (time === next.time || reached)) next.skipBriefDay = today;
     if ((!active || !brief) && next.active && next.brief && reached) {
-      const auth = load(host);
-      if (auth && auth !== 'removing' && auth.automaticBrief) next.skipBriefDay = today;
+      if (readGrant(host)?.automaticBrief) next.skipBriefDay = today;
     }
   }
   next.questionEpoch = questions !== next.questions ? crypto.randomUUID() : questionEpoch;
@@ -118,8 +118,7 @@ export class Scheduler {
   private eligible(job: Job, day: string) {
     const now = this.clock.now();
     if (this.stopped || !this.clock.desktop() || day !== dayKey(now.getTime()) || this.host.today() !== day) return false;
-    const auth = load(this.host);
-    if (!auth || auth === 'removing') return false;
+    if (!readGrant(this.host)) return false;
     const s = this.settings();
     if (!s.active || job !== 'brief') return s.active;
     return s.brief && s.skipBriefDay !== day && (s.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= s.time;
@@ -138,7 +137,7 @@ export class Scheduler {
     this.running = { job, controller };
     const { signal } = controller;
     const initial = this.settings();
-    const auth = JSON.stringify(load(this.host));
+    const auth = storedVersion(this.host);
     const vault = this.host.vaultId();
     const exclusions = job === 'brief' ? JSON.stringify(index.exclusions) : '';
     const localScope = () => {
@@ -153,7 +152,7 @@ export class Scheduler {
     let reservation: string | undefined;
     let used = 0;
     const valid = () => {
-      if (signal.aborted || vault !== this.host.vaultId() || !this.eligible(job, day) || JSON.stringify(load(this.host)) !== auth) return false;
+      if (signal.aborted || vault !== this.host.vaultId() || !this.eligible(job, day) || storedVersion(this.host) !== auth) return false;
       const current = this.settings();
       return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
     };

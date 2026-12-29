@@ -1,7 +1,7 @@
 import { scheduledRow, scheduledFirst, sameRow } from './relay';
 import type { Row } from '../engine/assignment';
 import type { BotHost } from './host';
-import { load } from './store';
+import { readGrant } from './gate';
 import type { SharedTransaction } from './storage/database';
 import { changeFirstSteps, readFirstSteps, stageFirstSteps } from './storage/first';
 import { taskKey } from './setup';
@@ -39,10 +39,7 @@ export class FirstSteps {
   private items: FirstStep[] = [];
   constructor(private host: BotHost, private changed: () => void) {}
   clear() { this.items = []; }
-  private get consent() {
-    const grants = load(this.host);
-    return grants && grants !== 'removing' ? grants.briefConsent : undefined;
-  }
+  private get consent() { return readGrant(this.host)?.briefConsent; }
   get list() {
     if (!this.items.length) return [];
     const consent = this.consent;

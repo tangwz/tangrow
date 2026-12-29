@@ -11,6 +11,7 @@ import { archivedProjectNames, openProjectFields, projectFingerprint, projectMar
 import type { Brief } from './brief';
 import type { BotHost } from './host';
 import type { JournalCapture } from './journal-log';
+import { running } from './gate';
 import { schedule } from './scheduler';
 import { suspiciousTask } from './task-safety';
 import { logFactLines, memoryProjects, ordinaryNotes } from './setup';
@@ -348,7 +349,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const day = host.today();
     const epoch = schedule(host).epoch;
     if (!proof || !port || !schedule(host).active) return;
-    const valid = () => proof === consent() && day === host.today() && schedule(host).active && epoch === schedule(host).epoch;
+    const valid = () => proof === consent() && day === host.today() && running(() => schedule(host), { epoch }).active;
     const learn = (text: string, answer?: Answer, hint?: string) => serializeFacts(host, async () => {
       const legacy = statement(text);
       const quote = !legacy && !answer && !suspiciousTask(text) ? decision(text, hint) : undefined;
@@ -404,8 +405,7 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
     const batch = brief.factBatch;
     const proof = consent();
     if (!batch || !proof || !port) return;
-    const valid = () => proof === consent() && host.today() === brief.day && schedule(host).active
-      && schedule(host).epoch === batch.epoch && brief.consent === proof;
+    const valid = () => proof === consent() && host.today() === brief.day && running(() => schedule(host), batch).active && brief.consent === proof;
     return serializeFacts(host, async () => {
       if (!valid()) return;
       const data = await ledger();

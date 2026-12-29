@@ -14,8 +14,9 @@ import { drafts, copySchedules, markOpened, needsReview, persist, unsaved, type 
 import type { BotHost, Connection } from './host';
 import { runLoop, type LoopRequest } from './loop';
 import { requestWithUsage } from './budget';
-import { connections, folderOptions, ordinaryNotes } from './setup';
-import { covers, load, lookupFolders, validFolder, type Authorization } from './store';
+import { assignmentGrant, route } from './gate';
+import { folderOptions, ordinaryNotes } from './setup';
+import { covers, lookupFolders, validFolder, type Authorization } from './store';
 
 export interface AssignmentPort {
   retained?(id: string): boolean;
@@ -211,12 +212,11 @@ export class Delegate extends EventTarget {
   outlineMatches(goal: string): Row[] {
     const request = /^(?:请)?(?:帮我)?(?:给|为)([\p{Script=Han}a-zA-Z0-9]{2,40}?)(?:列|拟|写)(?:一?[个份])?(提纲|大纲)[。！!]?$/u.exec(goal.trim());
     if (!request || /怎么|如何|什么|为何|是否|能否|可以|别|不|无需|谁|哪|吗|呢|请问/u.test(request[1]!)) return [];
-    const grants = this.grants();
-    if (!grants?.questions || !same(grants, load(this.host))) return [];
-    const subject = request[1]!;
+    const grants = assignmentGrant(this.host, this.grants());
+    if (!grants) return [];
     return this.candidates('', lookupFolders(grants)).filter(row => {
       const title = parseTaskDisplay(openTaskLabel(row.original) ?? '').title;
-      return title.includes(subject) && title.includes(request[2]!);
+      return title.includes(request[1]!) && title.includes(request[2]!);
     });
   }
   candidates(goal: string, scope?: string[]) {
@@ -237,8 +237,8 @@ export class Delegate extends EventTarget {
     const grants = this.grants() ?? fail();
     const index = this.host.index();
     const port = this.host.assignment ?? fail();
-    const connection = connections(this.host).find(c => c.id === grants.connection && c.model === grants.model && c.recipient === grants.recipient) ?? fail();
-    if (!index.ready || !grants.questions || !same(grants, load(this.host)) || this.tag.toLowerCase() === index.laterTag.toLowerCase()) fail();
+    const connection = route(this.host, grants) ?? fail();
+    if (!index.ready || !assignmentGrant(this.host, grants) || this.tag.toLowerCase() === index.laterTag.toLowerCase()) fail();
     const notes = ordinaryNotes(index);
     return { port, grants, connection, destination: port.destination(this.tag), folders: folderOptions(notes), notes };
   }

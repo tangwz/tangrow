@@ -3,9 +3,10 @@ import { translate } from '../i18n';
 import { AccessChanged, accessibleProject, allowedSource, LookupAccess, type LookupScope } from './access';
 import type { BotHost, Connection } from './host';
 import { runLoop, type LoopOutcome, type LoopRequest } from './loop';
-import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
-import { load, lookupFolders, type Authorization } from './store';
-import { restoreDraft, Threads, type PersistedAccess, type Thread, type Turn } from './threads';
+import type { accessNow } from './gate';
+import { distinctFolders, folderOptions, ordinaryNotes } from './setup';
+import { lookupFolders, type Authorization } from './store';
+import { restoreDraft, Threads, type Thread, type Turn } from './threads';
 import { SearchCache } from './tools';
 
 export interface Question {
@@ -35,59 +36,49 @@ export class Questions {
   private active?: { key: string; controller: AbortController };
   private prepared?: { plan: Plan; generation: number; snapshot: string; authorization: Authorization; content: string[] };
 
-  constructor(private host: BotHost, private grants: () => Authorization | null,
-    private update: (connection: Connection, folders: string[], change?: string, background?: boolean) => Authorization,
-    private persisted: PersistedAccess) {
-    this.threads = new Threads(host, persisted, () => this.notify());
+  constructor(private host: BotHost, private gate: ReturnType<typeof accessNow>,
+    private update: (connection: Connection, folders: string[], change?: string, background?: boolean) => Authorization) {
+    this.threads = new Threads(host, gate.persisted, () => this.notify());
   }
 
-  private connection(access = this.grants()) {
-    if (access?.questions !== true || access !== this.grants() || !this.host.request) return;
-    return connections(this.host).find(c => c.id === access.connection && c.model === access.model && c.recipient === access.recipient);
-  }
-
-  private current(access: Authorization) {
-    return !!this.connection(access) && JSON.stringify(load(this.host)) === JSON.stringify(access);
-  }
-
-  ready() { return !!this.connection(); }
-  label() { return this.connection()?.label; }
+  ready() { return !!this.gate.question(); }
+  label() { return this.gate.question()?.label; }
   get busy() { return this.active?.key; }
   get failed() { return this.threads.failed; }
   failedFor(key: string) { return this.threads.failedFor(key); }
   get mainDamaged() { return this.threads.mainDamaged; }
   get unsavedDamage() { return this.threads.unsavedDamage; }
   async load(key: string) {
-    if (!this.grants()) throw new AccessChanged();
+    if (!this.gate.active()) throw new AccessChanged();
     const thread = await this.threads.load(key);
-    if (!this.grants() || !this.threads.owns(key, thread)) throw new AccessChanged();
+    if (!this.gate.active() || !this.threads.owns(key, thread)) throw new AccessChanged();
     return thread;
   }
   hasEarlier(thread: Thread) { return this.threads.hasEarlier(thread); }
   async earlier(thread: Thread, matches?: (turn: Turn) => boolean) {
-    if (!this.grants() || !this.threads.owns('main', thread)) throw new AccessChanged();
+    if (!this.gate.active() || !this.threads.owns('main', thread)) throw new AccessChanged();
     return this.threads.earlier(thread, matches);
   }
 
   draft(key: string, text: string, selected?: string[]) {
-    if (!this.grants()) return;
+    if (!this.gate.active()) return;
     if (key === 'main') this.mainGeneration++;
     this.threads.draft(key, text, selected);
   }
-  searchQuestions(ids: string[]) { return this.grants() ? this.threads.searchQuestions(ids) : undefined; }
+  searchQuestions(ids: string[]) { return this.gate.active() ? this.threads.searchQuestions(ids) : undefined; }
   prepareDelete(id: string, protect: () => Promise<void>) {
-    if (!this.grants()) return;
+    if (!this.gate.active()) return;
     this.cancelChat(id);
     return this.threads.prepareDelete(id, protect);
   }
   parentSaved(id: string) {
-    if (this.grants()) return this.threads.parentSaved(id);
+    if (this.gate.active()) return this.threads.parentSaved(id);
   }
   retryChats() {
-    const access = this.grants();
+    const access = this.gate.active();
     if (!access) return;
     return this.threads.retryChats().then(records => {
-      if (this.grants() !== access) return [];
+      if (this.gate.active() !== access) return [];
       const language = this.host.ui?.language() ?? 'zh-CN';
       return records.map(({ id, at }) => ({
         id, at, title: translate(language, 'Recovered Bot lookup · {time}', { time: new Date(at).toLocaleString(language) })
@@ -100,7 +91,7 @@ export class Questions {
     if (this.active?.key === key) this.stop();
   }
   async forget(id: string, coordinated = false) {
-    if (!this.grants()) {
+    if (!this.gate.active()) {
       if (coordinated) throw new AccessChanged();
       return;
     }
@@ -108,10 +99,10 @@ export class Questions {
     await this.threads.forget(id);
   }
   reviewClear() {
-    const review = this.threads.reviewClear(() => this.busy !== 'main' && !!this.grants()
+    const review = this.threads.reviewClear(() => this.busy !== 'main' && !!this.gate.active()
       && ![...this.composing].some(active => active()));
     return async (remove: boolean) => {
-      if (!this.grants() || this.clearing) return false;
+      if (!this.gate.active() || this.clearing) return false;
       if (!remove) return review(false).catch(() => false);
       this.clearing = true;
       try {
@@ -128,7 +119,7 @@ export class Questions {
   flush() { return this.threads.flush(); }
   private changes = new Map<string, number>();
   invalidate(path?: string) {
-    if (!this.grants()) return;
+    if (!this.gate.active()) return;
     this.cache.invalidate(path);
     if (path) this.changes.set(path, this.revision(path) + 1);
   }
@@ -158,7 +149,7 @@ export class Questions {
     this.active = undefined;
     if (scope === 'all') {
       this.threads.close();
-      this.threads = new Threads(this.host, this.persisted, () => this.notify());
+      this.threads = new Threads(this.host, this.gate.persisted, () => this.notify());
     } else {
       this.threads.refresh(new Set(this.listeners.values()));
       this.notify();
@@ -166,7 +157,7 @@ export class Questions {
   }
 
   candidates(query: string) {
-    const grants = this.grants();
+    const grants = this.gate.active();
     if (!grants || !this.ready()) return [];
     const index = this.host.index();
     const search = query.trim().toLowerCase();
@@ -182,7 +173,7 @@ export class Questions {
   }
 
   private async selection(plan: Plan, grants: Authorization) {
-    const access = new LookupAccess(this.host, () => this.grants() === grants && this.connection(grants)
+    const access = new LookupAccess(this.host, () => this.gate.active() === grants && this.gate.question(grants)
       ? this.scope(plan, grants) : null, new AbortController().signal);
     const sources = await Promise.all(plan.selected.map(path => access.require(path)));
     access.verifyNow();
@@ -192,9 +183,9 @@ export class Questions {
   async prepare(question: Question): Promise<Plan> {
     this.prepared = undefined;
     const generation = this.mainGeneration;
-    const grants = this.grants();
-    const connection = this.connection(grants);
-    if (this.active || !grants || !connection || !question.goal.trim() || !this.current(grants)) throw new AccessChanged();
+    const grants = this.gate.active();
+    const connection = this.gate.question(grants);
+    if (this.active || !grants || !connection || !question.goal.trim() || !this.gate.currentQuestion(grants)) throw new AccessChanged();
     const index = this.host.index();
     if (!index.ready) throw new AccessChanged();
     const selected = [...new Set(question.selected)];
@@ -215,21 +206,13 @@ export class Questions {
     return plan;
   }
 
-  get folderChange() {
-    const grants = this.grants();
-    if (!grants?.scopeBefore || !grants.scopeChange || !this.connection(grants)) return;
-    return { change: grants.scopeChange, previous: lookupFolders(grants.scopeBefore).slice(),
-      background: grants.scopeBefore.folders.slice(), organizing: grants.scopeBefore.pileFolders?.slice() };
-  }
-
-  canUndo(turn: Pick<Turn, 'change'>) {
-    return !!turn.change && this.grants()?.scopeChange === turn.change;
-  }
+  get folderChange() { return this.gate.undoChange(); }
+  canUndo(turn: Pick<Turn, 'change'>) { return this.gate.latestChange(turn.change); }
 
   undo(turn: Pick<Turn, 'change'>) {
-    const grants = this.grants();
-    const connection = this.connection(grants);
-    if (!grants || !connection || !this.current(grants) || !this.canUndo(turn)) return false;
+    const grants = this.gate.active();
+    const connection = this.gate.question(grants);
+    if (!grants || !connection || !this.gate.currentQuestion(grants) || !this.canUndo(turn)) return false;
     this.update(connection, []);
     this.reset();
     this.notify();
@@ -240,15 +223,15 @@ export class Questions {
   // while it runs so no other answer can be appended ahead of an unfinished turn.
   async research(goal: string, draft: string | undefined,
     run: (main: Pick<LoopRequest, 'signal' | 'verifyThread'>) => Promise<{ answer?: LoopOutcome }>) {
-    const grants = this.grants();
-    const connection = this.connection(grants);
+    const grants = this.gate.active();
+    const connection = this.gate.question(grants);
     if (!grants || !connection || this.active || this.clearing || [...this.composing].some(active => active())) throw new AccessChanged();
     const active = this.active = { key: 'main', controller: new AbortController() };
     const { signal } = active.controller;
     try {
       this.notify();
       const thread = await this.load('main');
-      const verifyThread = async () => await this.threads.sameMain(thread) && this.active === active && !signal.aborted && this.current(grants);
+      const verifyThread = async () => await this.threads.sameMain(thread) && this.active === active && !signal.aborted && this.gate.currentQuestion(grants);
       if (!await verifyThread()) throw new AccessChanged();
       const { answer } = await run({ signal, verifyThread });
       if (!answer || !await verifyThread()) throw new AccessChanged();
@@ -277,15 +260,15 @@ export class Questions {
     if (!prepared || prepared.plan !== plan || prepared.snapshot !== JSON.stringify(plan) || this.active || !present()) throw new AccessChanged();
     const thread = await this.load(plan.thread);
     let grants = prepared.authorization;
-    const connection = this.connection(grants);
-    if (!connection || !this.current(grants)) throw new AccessChanged();
+    const connection = this.gate.question(grants);
+    if (!connection || !this.gate.currentQuestion(grants)) throw new AccessChanged();
     if (plan.selected.length) {
       const content = await this.selection(plan, grants);
       if (JSON.stringify(content) !== JSON.stringify(prepared.content)) throw new AccessChanged();
     }
     if (plan.thread === 'main' && (this.clearing || prepared.generation !== this.mainGeneration
       || [...this.composing].some(active => active()))) throw new AccessChanged();
-    if (this.active || !present() || !this.threads.owns(plan.thread, thread) || !this.current(grants)
+    if (this.active || !present() || !this.threads.owns(plan.thread, thread) || !this.gate.currentQuestion(grants)
       || prepared.snapshot !== JSON.stringify(plan)) throw new AccessChanged();
     const turn: Turn = { question: plan.goal, at: Date.now(), selected: [...plan.selected], connection: plan.connection };
     if (decision === 'history') {
@@ -318,11 +301,11 @@ export class Questions {
       onLongRules,
       onDecision: grants.autoMemory && plan.thread === 'main' && !plan.selected.length && decision !== 'history' ? onDecision : undefined,
       vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
-      scope: () => this.active === active && this.grants() === grants && this.connection(grants) ? scope : null,
+      scope: () => this.active === active && this.gate.active() === grants && this.gate.question(grants) ? scope : null,
       verifyThread: plan.thread === 'main' ? () => this.threads.sameMain(thread) : undefined,
-      authorized: () => present() && this.current(grants) && this.host.index().ready,
+      authorized: () => present() && this.gate.currentQuestion(grants) && this.host.index().ready,
       request: (req, dispatch) => {
-        if (!this.current(grants)) throw new AccessChanged();
+        if (!this.gate.currentQuestion(grants)) throw new AccessChanged();
         return this.host.request!(connection, req, dispatch);
       },
       onProgress: (progress, history) => {

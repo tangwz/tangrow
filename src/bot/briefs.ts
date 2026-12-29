@@ -11,7 +11,7 @@ import { deliverWaiting, holds, untilIdle, type Receipt, type Waiting } from './
 import { AccessChanged } from './access';
 import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } from './brief';
 import { schedule, changeSchedule, Scheduler, type Permit, type Schedule } from './scheduler';
-import { load } from './store';
+import { approved, automaticChoice, readGrant, running } from './gate';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
 import { changeCompletion, markBriefRead, readBriefs, replaceBrief, stageBrief } from './storage/briefs';
@@ -48,8 +48,8 @@ export class Briefs extends EventTarget {
   private deliver(shared: SharedTransaction, brief: Brief) {
     stageBrief(shared, brief, () => {
       // Consume the approved first priorities only with the durable delivery.
-      const auth = load(this.host);
-      if (auth && auth !== 'removing' && auth.memoryGrant && auth.briefConsent === brief.consent) {
+      const auth = readGrant(this.host);
+      if (auth?.memoryGrant && auth.briefConsent === brief.consent) {
         return firstFocusKey(auth);
       }
     });
@@ -57,16 +57,10 @@ export class Briefs extends EventTarget {
   }
 
   get approved() {
-    if (this.stopped || !this.consent()) return false;
-    const grants = load(this.host);
-    return !!grants && grants !== 'removing' && !!grants.briefConsent && grants.briefConsent === this.consent();
+    return !this.stopped && approved(this.host, () => this.consent());
   }
 
-  get consentChoice() {
-    if (!this.host.automatic) return undefined;
-    const grants = load(this.host);
-    return grants && grants !== 'removing' ? grants.automaticBrief === true : false;
-  }
+  get consentChoice() { return automaticChoice(this.host, 'automaticBrief'); }
 
   private get requesting() { return !!this.request || this.autoDispatched; }
   get busy() { return this.requesting || this.held; }
@@ -96,8 +90,8 @@ export class Briefs extends EventTarget {
   setActive(active: boolean) { this.configure({ active }); }
 
   configure(patch: Partial<Schedule>) {
-    const auth = load(this.host);
-    if (this.stopped || !auth || auth === 'removing') return;
+    const auth = readGrant(this.host);
+    if (this.stopped || !auth) return;
     const active = this.active;
     const next = changeSchedule(this.host, patch);
     if (active !== next.active) this.dispatchEvent(new Event('active-change'));
@@ -188,8 +182,7 @@ export class Briefs extends EventTarget {
     const day = this.host.today();
     const settings = this.settings;
     const valid = () => this.driver === driver && revision === this.revision && this.started && this.approved
-      && this.consentChoice === true && day === this.host.today() && this.active && this.settings.brief
-      && settings.epoch === this.settings.epoch && settings.briefEpoch === this.settings.briefEpoch;
+      && this.consentChoice === true && day === this.host.today() && running(() => this.settings, settings).brief;
     try {
       if (this.loaded !== day) {
         await this.restore();
@@ -365,8 +358,8 @@ export class Briefs extends EventTarget {
       && day === this.host.today() && this.active === active && this.settings.epoch === epoch;
     try {
       this.changed();
-      const grants = load(this.host);
-      if (this.consentChoice && grants && grants !== 'removing' && localBriefTool(grants.connection)) {
+      const grants = readGrant(this.host);
+      if (this.consentChoice && grants && localBriefTool(grants.connection)) {
         await updateBriefRetry(this.host, day, { kind: 'manual' }, valid);
         if (!valid()) return;
         this.retryDay = undefined;

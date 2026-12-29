@@ -159,11 +159,10 @@ const DATABASE_USERS = ['host', 'store'].map(name => 'bot/' + name + '.ts');
 const QUEUE_OWNERS = ['bot/facts.ts', 'bot/split.ts'];
 // R6. The core reaching for host.ui.
 const HOST_UI: Record<string, number> = { 'bot/briefs.ts': 5, 'bot/delegate.ts': 1, 'bot/drafts.ts': 1, 'bot/entry.ts': 2,
-  'bot/follow-up.ts': 3, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
+  'bot/follow-up.ts': 2, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
   'bot/store.ts': 1, 'bot/task-approval.ts': 1 };
 // R7. Hand-written comparisons with the stored authorization.
-const ACCESS_CHECKS: Record<string, number> = { 'bot/brief.ts': 1, 'bot/completion-evidence.ts': 1, 'bot/entry.ts': 13,
-  'bot/proactive.ts': 1, 'bot/questions.ts': 1, 'bot/scheduler.ts': 2 };
+const ACCESS_CHECKS = 0;
 // R8. Engine modules the core may run. All are read-only helpers. Explain an addition in the review.
 const ENGINE_MODULES = ['assignment', 'chat', 'context', 'context-rules', 'decision', 'injection', 'journal', 'knowledge-query',
   'memory-fact', 'memory-patch', 'providers/types', 'providers/usage', 'revision', 'risk', 'validate'].map(name => 'engine/' + name);
@@ -181,11 +180,11 @@ const LOCAL_KEYS: Record<string, string> = {
   'bot/project-history.ts key(name)': 'left behind today, to be settled in the cleanup step'
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
-const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 631, 'bot/facts.ts': 477, 'bot/setup.ts': 452,
-  'bot/view/memory.ts': 545, 'bot/view/panel.ts': 529,
-  'bot/view/question.ts': 741 };
+const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.ts': 477, 'bot/setup.ts': 451,
+  'bot/view/memory.ts': 542, 'bot/view/panel.ts': 529,
+  'bot/view/question.ts': 740 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
-const MAIN_WIRING = 495;
+const MAIN_WIRING = 493;
 
 function audit(files: Map<string, Shape>, wired: number) {
   const worse: string[] = [];
@@ -201,7 +200,7 @@ function audit(files: Map<string, Shape>, wired: number) {
     if (group.split(' ').some(file => !KNOWN_CYCLE.includes(file))) worse.push('R1 import cycle: ' + group);
   }
   for (const [file, item] of files) {
-    capped('R7', file, item.accessChecks, ACCESS_CHECKS[file] ?? 0);
+    capped('R7', file, item.accessChecks, ACCESS_CHECKS);
     listed('R9', file, item.keys.map(key => file + ' ' + key), Object.keys(LOCAL_KEYS));
     if ((item.transactions || (item.database && !QUEUE_OWNERS.includes(file))) && ![...STORAGE, ...DATABASE_USERS].includes(file)) {
       worse.push('R5 database use: ' + file);

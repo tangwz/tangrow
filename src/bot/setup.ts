@@ -6,6 +6,7 @@ import { parseTaskDisplay } from '../task-display';
 import { indexedTaskLabel } from '../task-tools';
 import { dateInputValue, isLater } from '../task-lists';
 import { dayKey } from '../model';
+import { connections } from './connections';
 import type { BotHost, BotIndex } from './host';
 import { VaultLinks } from './links';
 import { markdownBlocks } from './markdown';
@@ -353,9 +354,7 @@ async function specialSources(host: BotHost, signals: Signals, scope: ReviewScop
   };
 }
 
-export function connections(host: Pick<BotHost, 'connections'>) {
-  return host.connections().filter(c => c.id && c.id !== 'doubao-cli' && c.recipient).map(c => ({ ...c }));
-}
+export { connections };
 
 export function reviewSignals(host: BotHost, index = host.index(), displayed?: Set<string>) {
   const today = host.today();

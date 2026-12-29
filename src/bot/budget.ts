@@ -5,7 +5,7 @@ import { removeWaiting } from './storage/briefs';
 import type { SharedTransaction } from './storage/database';
 import { changeRetry, changeUsage, measured, refundBudget, takeWaitingBrief, updateBudget } from './storage/budget';
 import type { Waiting } from './brief-waiting';
-import { load } from './store';
+import { readGrant } from './gate';
 
 export type Limit = 20 | 40 | 60;
 export type Job = 'brief' | 'knowledge' | 'other';
@@ -90,13 +90,8 @@ export async function updateBriefRetry(host: BotHost, day: string, action: Retry
 
 export { saveWaitingBrief, WAITING_BRIEF } from './storage/briefs';
 
-function granted(host: BotHost) {
-  const grants = load(host);
-  return !!grants && grants !== 'removing';
-}
-
 export function removeWaitingBrief(host: BotHost, id: string) {
-  return removeWaiting(host, id, () => granted(host));
+  return removeWaiting(host, id, () => !!readGrant(host));
 }
 
 // The manual action and this delivery use the same store. A retry that
@@ -126,11 +121,7 @@ export async function dailyUsage(host: BotHost, day: string) {
 
 async function recordUsage(host: BotHost, day: string, vault: string, consent: string,
   added: { input?: number; output?: number }, progress: { partialStored: boolean }) {
-  const current = () => {
-    if (host.vaultId() !== vault) return false;
-    const auth = load(host);
-    return !!auth && auth !== 'removing' && auth.briefConsent === consent;
-  };
+  const current = () => host.vaultId() === vault && readGrant(host)?.briefConsent === consent;
   await changeUsage(host, day, current, value => {
     if (!value || !current()) return;
     const previous = measured(value);
@@ -151,14 +142,14 @@ export function requestWithUsage(host: BotHost): BotHost['request'] {
     if (!background) return send.call(host, connection, request, dispatch, background);
     const day = host.today();
     const vault = host.vaultId();
-    const auth = load(host);
+    const auth = readGrant(host);
     let dispatched = false;
     let notified = false;
     const progress = { inputSeen: false, outputSeen: false, partialStored: false };
     function report(raw?: ProviderUsage) {
       const usage = providerUsage(raw?.inputReported === false ? undefined : raw?.input,
         raw?.outputReported === false ? undefined : raw?.output, raw?.costUsd);
-      if (!dispatched || !auth || auth === 'removing' || !auth.briefConsent) return usage;
+      if (!dispatched || !auth?.briefConsent) return usage;
       const input = !progress.inputSeen && usage.inputReported !== false ? usage.input : undefined;
       const output = !progress.outputSeen && usage.outputReported !== false ? usage.output : undefined;
       if (input === undefined && output === undefined) return usage;
@@ -187,11 +178,7 @@ export function requestWithUsage(host: BotHost): BotHost['request'] {
 // Only the caller that observed a refusal before the provider handoff may
 // return this slot. Unknown or dispatched claims stay charged across restarts.
 export async function releaseUnsent(host: BotHost, day: string, reservation: string, vault: string) {
-  const current = () => {
-    if (host.vaultId() !== vault) return false;
-    const auth = load(host);
-    return !!auth && auth !== 'removing';
-  };
+  const current = () => host.vaultId() === vault && !!readGrant(host);
   if (!current()) return;
   unsent.set(host, { day, reservation, vault });
   await refundBudget(host, day, current, value => !!value.brief && value.reservation === reservation && value.used > 0, value => {
