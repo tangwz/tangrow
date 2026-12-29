@@ -164,6 +164,11 @@ test('a clock that ran ahead and was set back releases waiting work, and repeats
   assert.equal(plan(input([brief, future], [...rows, row(brief, 'done')], { now: at('09:00', tomorrow) })).model, undefined);
   // A check-in just scheduled for three hours from now is not a wrong clock.
   assert.deepEqual(plan(input([poll], [row(poll, 'todo', today, now + interval)])), empty);
+  // A retry waits one minute at most.
+  for (const job of [brief, prep, pile]) {
+    assert.equal(plan(input([job], [row(job, 'todo', today, now + minute)])).model, undefined);
+    assert.equal(plan(input([job], [row(job, 'todo', today, now + minute + 1)])).model, job.id);
+  }
   // A brief made for tomorrow by mistake is shown tomorrow.
   const ready = input([], [row(future, 'ready', tomorrow)]);
   assert.deepEqual(plan(ready), empty);

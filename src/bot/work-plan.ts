@@ -74,7 +74,7 @@ export function plan({ now, settings, usage, quiet, desktop, running, records, c
   for (const { id, kind, changedAt = 0 } of candidates) {
     const due = records.get(id)?.due ?? 0;
     if (changedAt <= now && now - changedAt < minute) held.add(id);
-    if (due > now && (kind !== 'follow-up' || due - now <= interval)) held.add(id);
+    if (due > now && due - now <= (kind === 'follow-up' ? interval : minute)) held.add(id);
   }
   const free = visible && usage.used < settings.limit && ![...running].some(id => records.get(id)?.kind !== 'follow-up');
   const jobs = [...new Map(candidates.map(job => [job.id, job])).values()]
