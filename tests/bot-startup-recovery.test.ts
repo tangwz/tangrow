@@ -247,12 +247,12 @@ test('unavailable local storage pauses Candy for this session only', async t => 
   assert.deepEqual(ids(f.state.data.engine), ['ordinary']);
 });
 
-test('plugin data whose ordinary records cannot be read still stops loading and stays untouched', async t => {
+test('a newer history version lets the plugin load and stays untouched through unload', async t => {
   quiet(t);
   const f = device({ ...mixed(entry('own', 'here')), version: 2 as never });
-  const before = structuredClone(f.state.data);
-  await assert.rejects(f.open(async () => assert.fail()), /could not be verified/);
-  assert.deepEqual(f.state.data, before);
+  const before = structuredClone(f.state.data.engine);
+  await f.open(async () => { assert.deepEqual(f.state.data.engine, before); });
+  assert.deepEqual(f.state.data.engine, before);
 });
 
 test('a copy left by a previous device identity never replaces the records in plugin data', async t => {
