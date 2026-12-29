@@ -57,7 +57,7 @@ function controller(host: BotHost) {
     }
     return id;
   }
-  const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null);
+  const piles = new Piles(host, () => authorized() && JSON.stringify(load(host)) === JSON.stringify(saved) ? saved : null, briefs);
   briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
   function changeFolders(connection: Connection, added: string[], change?: string, background = false) {
     if (!saved || !authorized() || connection.id !== saved.connection || connection.model !== saved.model

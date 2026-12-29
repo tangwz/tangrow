@@ -33,6 +33,9 @@ export class Briefs extends EventTarget {
   private unwatch?: () => void;
   private wake?: () => void;
   private polling = false;
+  private preparing?: Promise<void>;
+  private manual?: Promise<void>;
+  private checked = 0;
   private autoDispatched = false;
   private missed?: string;
   private retryDay?: string;
@@ -136,6 +139,13 @@ export class Briefs extends EventTarget {
     void this.poll().catch(() => { /* An unavailable provider or index can recover on the next tick. */ });
   };
 
+  beforePile(due?: number) {
+    const work = this.request ? this.manual : this.preparing;
+    if (work) return () => work;
+    if (due !== undefined && this.checked < due && this.driver && !this.polling && !this.waiting
+      && this.approved && this.current?.day !== this.host.today()) return () => { if (this.checked < due) this.pulse(); return this.preparing; };
+  }
+
   // The reply is paid for: save it before anything else. If that fails, it still waits in memory.
   private async hold(waiting: Waiting) {
     this.waiting = waiting;
@@ -174,6 +184,8 @@ export class Briefs extends EventTarget {
     this.polling = true;
     let replaced = false;
     const driver = this.driver;
+    let finish: (() => void) | undefined;
+    if (driver) this.preparing = new Promise(resolve => { finish = () => { this.preparing = undefined; resolve(); }; });
     const revision = this.revision;
     const day = this.host.today();
     const settings = this.settings;
@@ -189,6 +201,7 @@ export class Briefs extends EventTarget {
       if (!driver || !valid() || this.current?.day === day || this.requesting) return;
       if (!this.waiting) {
         let receipt: Receipt | undefined;
+        this.checked = this.host.automatic!.now().getTime();
         const brief = await driver.tick('brief', permit => prepareBrief(this.host, {
           ...permit,
           dispatch: async check => {
@@ -217,6 +230,7 @@ export class Briefs extends EventTarget {
         });
         if (brief && receipt && valid()) await this.hold({ ...receipt, id: crypto.randomUUID(), brief });
       }
+      finish?.();
       if (this.waiting) replaced = !await this.show(this.waiting, valid);
       if (this.waiting && !holds(this.host, this.waiting)) await this.discard(this.waiting);
     } catch (error) {
@@ -227,6 +241,7 @@ export class Briefs extends EventTarget {
       // During quiet time leave the missed notification for the next active tick.
       this.missed = this.host.automatic?.quiet() ? undefined : day;
     } finally {
+      finish?.();
       this.polling = false;
       if (this.autoDispatched && driver === this.driver) {
         this.autoDispatched = false;
@@ -342,6 +357,8 @@ export class Briefs extends EventTarget {
     if (!this.approved || (!explicit && !this.active) || this.busy || preview(this.host).loading) return;
     const revision = ++this.revision;
     const controller = this.request = new AbortController();
+    let finish!: () => void;
+    this.manual = new Promise(resolve => { finish = resolve; });
     const day = this.host.today();
     const { epoch, active } = this.settings;
     const valid = () => revision === this.revision && !controller.signal.aborted && this.approved
@@ -373,6 +390,7 @@ export class Briefs extends EventTarget {
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {
+      finish();
       if (revision === this.revision) {
         this.request = undefined;
         this.changed();
