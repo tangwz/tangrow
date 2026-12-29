@@ -193,29 +193,31 @@ test('invalid edits stop up front, stale in-memory or stored versions reload and
   assert.deepEqual(await check('readwrite default put first-steps', restore, restore), [samples.replaced]);
 });
 
-test('aborting change rolls back the edit, aborting its separate restore leaves only the edit committed', async t => {
+test('aborting change rolls back the edit, aborting its separate restore keeps and shows the committed edit', async t => {
   const { first, check, hooks, changes } = await open(t, samples.plain);
   await first.restore();
   hooks.set('put first-steps', tx => tx.abort());
   await assert.rejects(first.change(plain, 'remove'));
   assert.deepEqual(await check(restore, update), [samples.plain]);
   hooks.set('put first-steps', () => hooks.set('get first-steps', tx => tx.abort()));
-  await assert.rejects(first.change(plain, 'remove'));
+  await first.change(plain, 'remove');
   const saved = await check(update, restore);
   const [result] = saved[0]![1] as [FirstStep];
   assert.deepEqual(saved, [steps({ ...removed, version: result.version, scheduled: undefined })]);
-  assert.deepEqual(first.list, [plain]);
-  assert.deepEqual(changes, []);
+  assert.deepEqual(first.list, [result]);
+  assert.deepEqual(changes, [[result]]);
 });
 
-test('withdrawal while opening leaves restore and current unguarded but change checks the live list', async t => {
+test('withdrawal while opening keeps restore from saving, and change checks the live list', async t => {
   const { first, state, check, changes, receipt, withdrawWhileOpening } = await open(t, samples.plain);
   receipt('applied');
   withdrawWhileOpening();
   await first.restore();
   assert.deepEqual(first.list, []);
-  assert.deepEqual(await check(update), [samples.scheduled]);
+  assert.deepEqual(await check(restore), [samples.plain]);
   state.approved = true;
+  await first.restore();
+  assert.deepEqual(await check(update), [samples.scheduled]);
   assert.deepEqual(first.list, [scheduled]);
   withdrawWhileOpening();
   assert.equal(await first.current(plain.version), true);
@@ -317,7 +319,7 @@ test('invalid calibration rejects synchronously and missing focus permissions sk
   assert.deepEqual(await check(), [samples.focus]);
 });
 
-test('withdrawal while opening aborts focus writes and deletions before any request but still permits the read', async t => {
+test('withdrawal while opening aborts focus writes and deletions before any request and withholds the read', async t => {
   const { host, check, state, withdrawWhileOpening } = await open(t, samples.focus);
   const initial = calibration(host, auth);
   for (const value of ['New focus', undefined]) {
@@ -326,7 +328,7 @@ test('withdrawal while opening aborts focus writes and deletions before any requ
     assert.deepEqual(await check(write), [samples.focus]);
   }
   withdrawWhileOpening();
-  assert.equal(await loadFocus(host, auth, reviewSignals(host).tasks), input);
+  assert.equal(await loadFocus(host, auth, reviewSignals(host).tasks), undefined);
   assert.deepEqual(await check(focusRead), [samples.focus]);
 });
 
