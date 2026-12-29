@@ -1,5 +1,6 @@
 import type { BotHost } from '../host';
 import type { Group } from '../split';
+import { stageTrial, type TrialEvent } from './trial-counts';
 import { withStore } from './database';
 
 const key = ['task-splits', 'v1'];
@@ -11,12 +12,27 @@ export async function readSplits(host: BotHost): Promise<Group[]> {
 }
 
 /** Saves the list that `change` makes from the stored one, or nothing if it returns none. */
-export function changeSplits(host: BotHost, change: (all: Group[]) => Group[] | undefined) {
+export function changeSplits(host: BotHost, change: (all: Group[]) => Group[] | undefined, suggestionId?: string) {
   return withStore(host, 'readwrite', store => {
     const read = store.get(key);
     read.onsuccess = () => {
-      const next = change(read.result ?? []);
-      if (next) store.put(next, key);
+      const previous: Group[] = read.result ?? [];
+      const next = change(previous);
+      if (!next) return;
+      store.put(next, key);
+      if (!host.ownerTrial) return;
+      const events: TrialEvent[] = [];
+      if (suggestionId) {
+        const pending = next.find(g => g.phase === 'adding' && g.first && !previous.some(old => old.id === g.id));
+        if (pending) events.push({ kind: 'adding', id: suggestionId, receipt: pending.id });
+      }
+      for (const old of previous) {
+        if (!old.first || !old.phase) continue;
+        const saved = next.find(group => group.id === old.id);
+        if (old.phase === 'adding' && saved && !saved.phase) events.push({ kind: 'added', receipt: old.id });
+        if (!saved) events.push({ kind: 'undoAccept', receipt: old.id });
+      }
+      stageTrial(store, host.today(), events);
     };
   }, 'strict');
 }

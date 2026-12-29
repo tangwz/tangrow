@@ -182,7 +182,7 @@ export class Splits {
       { ...group, scheduledParent: undefined, dates: undefined })) return fail();
     return current;
   }
-  private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean) {
+  private async save(previous: Group | undefined, next: Group | undefined, valid: () => boolean, suggestionId?: string) {
     const row = (previous ?? next)!.parent;
     let saved: Group[] | undefined;
     await changeSplits(this.host, all => {
@@ -190,7 +190,7 @@ export class Splits {
       saved = all.filter(g => !this.matches(g, row));
       if (next) saved.unshift(next);
       return saved;
-    });
+    }, suggestionId);
     if (!saved || !valid()) return fail();
     this.records = saved;
   }
@@ -335,7 +335,7 @@ export class Splits {
       const group: Group = { length: snapshot?.length ?? 0, before: revisionOfParts(null, snapshot ?? '', snapshot ?? ''), missing: snapshot === null, id: crypto.randomUUID(), parent: row, tag, at: start, first: first !== undefined,
         children: lines.map((original, i) => ({ path: overview, original, line: at + i })) };
       let used = false;
-      return { lines: lines.slice(), overview, later, approve: () => this.exclusive(async () => {
+      return { lines: lines.slice(), overview, later, approve: (suggestionId?: string) => this.exclusive(async () => {
         if (used || !valid()) return fail();
         used = true;
         this.clearPreview(row, first, source);
@@ -343,7 +343,7 @@ export class Splits {
         await verify();
         if (await port.overview(overview) !== snapshot) return fail();
         const pending = { ...group, phase: 'adding' as const };
-        await this.save(undefined, pending, valid);
+        await this.save(undefined, pending, valid, first ? suggestionId : undefined);
         try {
           await access?.verify();
           await port.apply({ kind: 'split', overview, receipt: group.id, patch, snapshot, lines }, destination, valid);

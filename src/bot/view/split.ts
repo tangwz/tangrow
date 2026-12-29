@@ -3,7 +3,7 @@ import type { Splits, Group, FirstSource } from '../split';
 import { button, note } from './controls';
 import type { Translate } from './labels';
 
-export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Translate, first?: string, source?: FirstSource) {
+export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Translate, first?: string, source?: FirstSource, suggestionId = source?.version) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   const fail = () => note(card, t('Check the task and overview before trying again.')).setAttribute('role', 'alert');
   let busy = false;
@@ -13,7 +13,7 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
     if (done === undefined) { fail(); return; }
     note(card, t('{done} of {count} subtasks done', { done, count }));
     if (service.canUndo(group)) button(card, t('Undo'), async () => {
-      try { await service.undo(group); card.empty(); splitCard(parent, service, row, t, first, source); } catch { fail(); }
+      try { await service.undo(group); card.empty(); splitCard(parent, service, row, t, first, source, suggestionId); } catch { fail(); }
     });
     if (group.dismissed) return;
     const run = async (action: () => Promise<void>) => {
@@ -66,7 +66,7 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
         add.disabled = true;
         const selected = choice;
         try {
-          const result = await plan.approve();
+          const result = await plan.approve(suggestionId);
           card.empty();
           note(card, t('Added to task overview'));
           if (first) note(card, plan.lines[0]!);
@@ -75,7 +75,7 @@ export function splitCard(parent: HTMLElement, service: Splits, row: Row, t: Tra
         } catch { fail(); }
       }, true);
       button(card, t('Cancel'), () => {
-        if (!add.disabled) { service.clearPreview(row, first, source); card.empty(); splitCard(parent, service, row, t, first, source); }
+        if (!add.disabled) { service.clearPreview(row, first, source); card.empty(); splitCard(parent, service, row, t, first, source, suggestionId); }
       });
     } catch { service.clearPreview(row, first, source); fail(); action.disabled = false; }
   }

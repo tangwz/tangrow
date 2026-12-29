@@ -1,3 +1,4 @@
+import { whenSeen } from './trial-visible';
 import { openTaskLabel } from '../../task-tools';
 import type { Relays } from '../relay';
 import { button, note } from './controls';
@@ -14,7 +15,8 @@ export function firstCard(parent: HTMLElement, service: Relays, item: ReturnType
   card.setAttribute('role', 'group');
   card.setAttribute('aria-label', [title, label].join(' · '));
   card.createEl('strong', { text: title });
-  note(card, label);
+  const line = note(card, label);
+  if (!step.removed && progress !== 1) whenSeen(line, service.trial, { kind: 'show', id: step.version });
   note(card, t('Local suggestion from the authorized brief · {day} · {path} · line {line}', {
     day: step.day, path: row.path, line: row.line + 1
   }));

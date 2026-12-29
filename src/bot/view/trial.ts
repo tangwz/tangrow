@@ -98,11 +98,32 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   for (const limit of [20, 40, 60] as const) select.createEl('option', { text: String(limit), value: String(limit) });
   select.value = String(settings.limit);
   select.addEventListener('change', () => change({ limit: Number(select.value) as 20 | 40 | 60 }));
+  const trial = bot.trial;
+  const panel = trial && usage.createDiv({ attr: { role: 'status' } });
+  let statsTicket = 0;
+  async function refreshTrial() {
+    if (!trial || !panel) return;
+    const ticket = ++statsTicket;
+    const summary = await trial.read().catch(() => null);
+    if (ticket !== statsTicket) return;
+    panel.empty();
+    panel.createEl('strong', { text: t('Last 14 days · This device only') });
+    if (!summary) {
+      note(panel, summary === null ? t('Temporarily unavailable') : t('No activity recorded yet.'));
+      return;
+    }
+    const { briefs: [ready, viewed], drafts: [made, opened, saved], steps: [shown, accepted, edited, rejected] } = summary;
+    note(panel, t('Briefs · {ready} days prepared, {viewed} days opened', { ready, viewed }));
+    note(panel, t('Drafts · {made} ready, {opened} opened, {saved} saved', { made, opened, saved }));
+    note(panel, t('Next steps · {shown} shown, {accepted} accepted, {edited} changed, {rejected} declined',
+      { shown, accepted, edited, rejected }));
+  }
   // A late read must never replace a newer count or reset the user's other fields.
   let revision = 0;
   let day = briefs.usageDay;
   async function refreshUsage() {
     day = briefs.usageDay;
+    void refreshTrial();
     const ticket = ++revision;
     if (resume) resume.hidden = !briefs.skippedToday;
     const result = await briefs.usage().catch(() => undefined);
@@ -135,6 +156,8 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     win.clearTimeout(midnight);
     midnight = win.setTimeout(checkDay, next - now.getTime());
   }
+  trial?.changes.addEventListener('change', refreshTrial);
+  win?.addEventListener('focus', refreshTrial);
   win?.addEventListener('focus', checkDay);
   doc?.addEventListener('visibilitychange', checkDay);
   checkDay();
@@ -144,7 +167,9 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   void refreshUsage();
   note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
   return () => {
-    revision++;
+    revision++; statsTicket++;
+    trial?.changes.removeEventListener('change', refreshTrial);
+    win?.removeEventListener('focus', refreshTrial);
     win?.clearTimeout(midnight);
     win?.removeEventListener('focus', checkDay);
     doc?.removeEventListener('visibilitychange', checkDay);

@@ -1,3 +1,4 @@
+import { trialCounts } from './trial';
 import { Proactive } from './proactive';
 import { Piles } from './piles';
 import { allowsCompletion } from './project-completion';
@@ -124,9 +125,10 @@ function controller(host: BotHost) {
   };
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
+  const trial = trialCounts(host, () => !!active());
   return {
-    questions, briefs, proactive, piles, followUps, delegate, splits,
-    relays: new Relays(host, delegate, splits, briefs.first, () => !!gate.questionGrant()),
+    trial, questions, briefs, proactive, piles, followUps, delegate, splits,
+    relays: new Relays(host, delegate, splits, briefs.first, () => !!gate.questionGrant(), trial),
     start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes, facts: learned, focus, renames,
     projectDeleted(root: string, path: string, folder: boolean) {

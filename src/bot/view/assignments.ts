@@ -1,4 +1,4 @@
-import { MODEL_TIMEOUT_MESSAGE } from '../../engine/providers/types';
+import { showDraft } from './assignment-body';
 import { typedReply, type Reply } from '../clarification';
 import { openTaskLabel } from '../../task-tools';
 import { factNotice } from './fact';
@@ -6,7 +6,6 @@ import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
-import type { LoopOutcome } from '../loop';
 import { button, check, disclosure, note, assignmentAccess, folderReceipt } from './controls';
 import type { Translate } from './labels';
 import type { ViewHost } from '../host';
@@ -23,31 +22,6 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let waiting: { id: string; refresh: (item: Draft) => void } | undefined;
   const reset = () => { indicators = []; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
-  const show = (result: LoopOutcome, timedOut = result.error === 'timeout') => {
-    for (const block of result.blocks) {
-      parent.createEl('p', { text: block.text });
-      for (const { path, quote, line } of block.evidence)
-        button(parent, path, () => host.revealSource(path, quote, line));
-    }
-    if (timedOut) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
-    if (result.state === 'step-limit') {
-      note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
-        steps: result.requests, count: new Set(result.read.map(part => part.path)).size
-      }));
-      if (!result.missing) note(parent, t(result.blocks.length
-        ? 'The draft is incomplete. No remaining steps were specified.'
-        : 'No draft was returned. Review the scope before another round.'));
-    }
-    if (result.missing) note(parent, result.missing);
-    disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
-    const sources = new Map(result.read.map(part => [part.path, part.how]));
-    if (sources.size) parent.createEl('h4', { text: t('Related sources · {count}', { count: sources.size }) });
-    for (const [path, how] of sources) {
-      button(parent, path, () => host.revealSource(path));
-      note(parent, t(how === 'full' ? 'Read the whole note for this round.' : 'Used an excerpt for this round.'));
-    }
-    disclosure(parent, t('Task lines and titles'), result.listed.map(r => r.path), t('No results yet.'));
-  };
   function input(value: string) {
     const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': t('What should I prepare?') } });
     el.value = value;
@@ -243,7 +217,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     parent.createEl('pre', { text: item.patch.after });
     boundary();
     if (item.reply) note(parent, replyLabel(item.reply));
-    if (item.outcome) show(item.outcome, item.state === 'decision' && item.lastAttemptTimedOut === true);
+    showDraft(parent, host, t, item, bot.trial);
     disclosure(parent, t('Decisions and updates'), item.changes, t('No results yet.'));
     if (item.filed) {
       button(parent, item.filed, () => host.revealSource(item.filed!));
