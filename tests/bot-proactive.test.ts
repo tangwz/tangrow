@@ -547,6 +547,20 @@ for (const { name, labels, allowed } of [
   { name: 'records, punctuation and tags', allowed: true, labels: [
     '整理会议资料 #付款', '汇总本周提交记录', '写周报。', '汇总本周付款记录', '整理材料、笔记'
   ] },
+  { name: 'abbreviations in topics, names and consecutive preparation steps', allowed: true, labels: [
+    'Research U.S. tax law', 'Summarize notes by Dr. Smith', 'Research tax law in the U.S.',
+    'Research U.S. trade policy', 'Research tax law in the U.S. Summarize notes by Dr. Smith',
+    'Research U.S. tax policy', 'Research U.S. federal tax law', 'Research U.K. company law',
+    'Research U.S. tax rules for 2026', 'Summarize the U.S. report', 'Research U.S. tax law. Summarize notes'
+  ] },
+  { name: 'errands after a sentence ending in an abbreviation', allowed: false, labels: [
+    'Research tax law in the U.S. Buy stamps', 'Research tax law in the U.S. Visit the accountant',
+    'Research tax law in the U.S. Call John', 'Research tax law in the U.K. visit the accountant',
+    'Research tax law in the U.S. Renew passport', 'Summarize the trip to the E.U. Meet the team',
+    'Research U.S. Visit the accountant', 'Research U.S. buy stamps', 'Summarize notes by Dr. Smith. Visit the accountant',
+    'Research tax law in the U.S. Collect rent', 'Research tax law in the U.S. Renew reports',
+    'Research tax law in the U.S. Visit the E.U. tax office', 'Summarize reports from the U.K. Contact John'
+  ] },
   { name: 'external actions without a conjunction', allowed: false, labels: [
     '起草方案发到群里', '整理资料发至群里', 'Draft the report. Send it to Sam', '写周报 🔁 every Monday send to Sam',
     '起草周报 / 发微信', 'Draft a report / call Sam', 'Draft the report before sending it to Sam',
@@ -578,6 +592,19 @@ for (const { name, labels, allowed } of [
     } finally { bot.stop(); }
   });
 }
+
+test('a sentence ending in an abbreviation cannot hide an errand and take a preparation slot', async () => {
+  const labels = ['Research tax law in the U.S. Buy stamps', 'Research tax law in the U.S. Visit the accountant',
+    'Research tax law in the U.S. Call John', '取快递', 'Research U.S. tax law', 'Summarize notes by Dr. Smith'];
+  const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    await bot.briefs.refresh();
+    await tick(4);
+    assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+    assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [5, 4]);
+    assert.equal(calls.length, 3);
+  } finally { bot.stop(); }
+});
 
 test('only nominated writing or materials tasks consume preparation slots', async () => {
   const labels = ['写周报发给主管', '写方案', '整理资料后付款', '写发言稿', '整理访谈记录', 'Submit the report'];
