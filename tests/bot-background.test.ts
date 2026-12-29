@@ -6,7 +6,7 @@ import { createBot } from '../src/bot/entry';
 import type { EditTaskChange } from '../src/engine/types';
 import type { Draft } from '../src/bot/drafts';
 import type { BotHost } from '../src/bot/host';
-import { Scheduler } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { budget, dailyUsage, releaseUnsent, requestWithUsage } from '../src/bot/budget';
 import { trialSettings } from '../src/bot/view/trial';
 import { translator } from '../src/bot/view/labels';

@@ -10,7 +10,8 @@ import type { BotHost } from './host';
 import { deliverWaiting, holds, untilIdle, type Receipt, type Waiting } from './brief-waiting';
 import { AccessChanged } from './access';
 import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } from './brief';
-import { schedule, changeSchedule, Scheduler, type Permit, type Schedule } from './scheduler';
+import { BriefPlan } from './brief-plan';
+import { schedule, changeSchedule, type Permit, type Schedule } from './scheduler';
 import { approved, automaticChoice, readGrant, running, type BriefScope } from './gate';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
@@ -29,7 +30,7 @@ export class Briefs extends EventTarget {
   private loaded?: string;
   private stopped = false;
   private ready = false;
-  private driver?: Scheduler;
+  private driver?: BriefPlan;
   private unwatch?: () => void;
   private wake?: () => void;
   private polling = false;
@@ -74,7 +75,7 @@ export class Briefs extends EventTarget {
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
   get started() { return this.ready && !this.stopped; }
-  get unreadItem(): Pick<Brief, 'planId' | 'preparedAt'> | undefined { return this.current; }
+  get unreadItem(): Pick<Brief, 'planId' | 'preparedAt' | 'day'> | undefined { return this.current; }
   get unread() { return !!this.current?.unread && !!this.page(false); }
 
   private local() {
@@ -91,8 +92,7 @@ export class Briefs extends EventTarget {
   setActive(active: boolean) { this.configure({ active }); }
 
   configure(patch: Partial<Schedule>) {
-    const auth = readGrant(this.host);
-    if (this.stopped || !auth) return;
+    if (this.stopped || !readGrant(this.host)) return;
     const before = this.settings;
     const next = changeSchedule(this.host, patch);
     if (before.active !== next.active) this.dispatchEvent(new Event('active-change'));
@@ -123,12 +123,13 @@ export class Briefs extends EventTarget {
     if (!this.started || !this.approved) return;
     const clock = this.host.automatic;
     if (clock && this.consentChoice && this.active && this.settings.brief) {
-      this.driver = new Scheduler(this.host, clock);
+      this.driver = new BriefPlan(this.host, clock, () => this.settings);
       this.unwatch = clock.watch(this.pulse);
     }
     this.pulse();
   }
   private pulse = () => {
+    this.driver?.recheck?.();
     this.wake?.();
     void this.poll().catch(() => { /* An unavailable provider or index can recover on the next tick. */ });
   };
@@ -208,8 +209,8 @@ export class Briefs extends EventTarget {
           },
           hold: value => { receipt = value; }
         });
-        const brief = await driver.tick('brief', permit => this.afterPreparation
-          ? this.afterPreparation(permit).then(ready => ready && valid() ? prepare(permit) : undefined) : prepare(permit), async pending => {
+        await driver.tick('brief', async permit =>
+          (!this.afterPreparation || await this.afterPreparation(permit)) && valid() ? prepare(permit) : undefined, async pending => {
           // Another window may have delivered it since this one last looked.
           if (!this.autoDispatched && valid()) {
             this.loaded = undefined;
@@ -223,9 +224,10 @@ export class Briefs extends EventTarget {
             this.retryDay = retryDay;
             if (!this.busy) this.changed();
           }
-        }, () => scope = this.beginBrief?.(() => this.settings));
-        const current = () => valid() && (!scope || scope.current());
-        if (brief && receipt && current()) await this.hold({ ...receipt, id: crypto.randomUUID(), brief }, current);
+        }, () => scope = this.beginBrief?.(() => this.settings), async brief => {
+          const current = () => valid() && (!scope || scope.current());
+          if (brief && receipt && current()) await this.hold({ ...receipt, id: crypto.randomUUID(), brief }, current);
+        });
       }
       finish?.();
       if (this.waiting) replaced = !await this.show(this.waiting, valid);

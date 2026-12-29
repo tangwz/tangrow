@@ -1,3 +1,4 @@
+import { windowLock } from './window-lock';
 import { plainStep } from './first';
 import { revisionOfParts } from '../engine/revision';
 import { editTaskLabel } from '../task-edit';
@@ -127,7 +128,8 @@ export class Splits {
     if (clear) this.records = [];
   }
   async exclusive<T>(action: () => Promise<T>): Promise<T> {
-    if (globalThis.navigator?.locks) return await navigator.locks.request('tangrow:split:' + this.host.vaultId(), action);
+    const locked = windowLock('tangrow:split:' + this.host.vaultId())?.(action);
+    if (locked) return locked;
     const db = this.host.databases() ?? fail();
     const result = (queues.get(db) ?? Promise.resolve()).then(action);
     queues.set(db, result.then(() => {}, () => {}));

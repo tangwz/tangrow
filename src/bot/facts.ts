@@ -1,3 +1,4 @@
+import { serializeFacts } from './window-lock';
 import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import { statement, fromEntry, decisionText } from '../engine/memory-fact';
@@ -170,17 +171,6 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
       : prefix ? '' : content.includes('\r\n') ? '\r\n' : '\n',
     fact: { day: source.day, action, id: source.id, heading } };
   return edit;
-}
-
-const queues = new WeakMap<IDBFactory, Promise<unknown>>();
-export function serializeFacts<T>(host: BotHost, run: () => Promise<T>) {
-  const name = 'tangrow:facts:' + host.vaultId();
-  if (globalThis.navigator?.locks) return navigator.locks.request(name, run);
-  const db = host.databases();
-  if (!db) return Promise.reject(new Error('Storage unavailable'));
-  const next = (queues.get(db) ?? Promise.resolve()).then(run, run);
-  queues.set(db, next.catch(() => {}));
-  return next;
 }
 
 function continuousProof(proof: Ledger['proof'], path: string, content: string | null, version?: string, device?: string) {

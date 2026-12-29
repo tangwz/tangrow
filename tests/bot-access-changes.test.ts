@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { budget } from '../src/bot/budget';
-import { Scheduler } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { trialSettings } from '../src/bot/view/trial';
 import { translator } from '../src/bot/view/labels';
 import { accessFixture, idlePile, settle, suspend } from './fixtures/bot-access-brief';

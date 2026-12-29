@@ -4,7 +4,10 @@ import { IDBFactory } from 'fake-indexeddb';
 import { budget } from '../src/bot/budget';
 import type { BotHost, PilePort } from '../src/bot/host';
 import type { Prepared } from '../src/bot/pile';
+import { permitted } from '../src/bot/pile-preparation';
+import { waitingDrafts } from '../src/bot/pile-queue';
 import { Piles } from '../src/bot/piles';
+import { persist, type Draft } from '../src/bot/drafts';
 import { changeSchedule, type Schedule } from '../src/bot/scheduler';
 import { withStore } from '../src/bot/storage/database';
 import { load, SCHEDULE_KEY, type Authorization } from '../src/bot/store';
@@ -373,4 +376,28 @@ test('a batch can be decided for one week', async () => {
     await f.start();
     assert.equal(f.piles.screens.length, open ? 1 : 0);
   }
+});
+
+test('a proposal stays on offer only while its sources and its targets may be used', () => {
+  const allowed = (note: ReturnType<BotHost['note']>, exclusions: ReturnType<PilePort['exclusions']> = {}) => permitted(
+    { note: () => note } as unknown as BotHost, prepared('cards', ['A']), { exclusions: () => exclusions } as unknown as PilePort);
+  const note = { fields: null, exclusions: {}, revision: 'one' };
+  assert.equal(allowed(note), true);
+  assert.equal(allowed(null), false, 'the source is gone');
+  assert.equal(allowed({ ...note, exclusions: { aiExcludedFolders: ['Inbox'] } }), false, 'the source is excluded');
+  assert.equal(allowed(note, { aiExcludedFolders: ['Cards'] }), false, 'the target is excluded');
+});
+
+test('only drafts that still need the user count as waiting', async () => {
+  const databases = new IDBFactory();
+  const host = { databases: () => databases, vaultId: () => 'drafts', today: () => today, assignment: {} } as unknown as BotHost;
+  const draft = (id: string, patch: Partial<Draft>): Draft => ({ id, at: 7, goal: id, changes: [], state: 'decision',
+    patch: { path: idea, line: 0, before: '', after: id, tag: 'bot' }, ...patch } as Draft);
+  await persist(host, '', [
+    draft('decide', {}), draft('dismissed', { dismissed: true }), draft('unread', { state: 'returned' }),
+    draft('read', { state: 'returned', opened: true }), draft('filed', { state: 'filed' })
+  ], () => true);
+  assert.deepEqual(await waitingDrafts(host), [{ id: 'decide', created: 7, count: 1 }, { id: 'unread', created: 7, count: 1 }]);
+  // Without task assignment, saved drafts are not even read.
+  assert.deepEqual(await waitingDrafts({ databases: () => assert.fail('read') } as unknown as BotHost), []);
 });

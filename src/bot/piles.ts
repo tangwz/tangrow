@@ -1,14 +1,14 @@
+import { briefLock, otherBrief } from './brief-plan';
 import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import type { BotHost, PilePort } from './host';
 import { Pile, type Decision, type DecisionResult, type Prepared, type Receipt } from './pile';
-import { candidates, pilePlan, prepare, reservedTargets, takeBack } from './pile-preparation';
+import { candidates, permitted, pilePlan, prepare, reservedTargets, takeBack } from './pile-preparation';
 import { dayKey } from '../model';
 import type { Briefs } from './briefs';
 import { schedule } from './scheduler';
 import { grantVersion, readGrant } from './gate';
-import { consume, discover, pressure, renameQueued, type Queue } from './pile-queue';
-import { drafts } from './drafts';
+import { consume, discover, pressure, renameQueued, waitingDrafts, type Queue } from './pile-queue';
 import { budget } from './budget';
 import { readBatches, saveBatches, stageBatches } from './storage/piles';
 
@@ -101,8 +101,7 @@ export class Piles extends EventTarget {
   }
 
   private installed() {
-    const saved = readGrant(this.host);
-    return this.started && !!saved;
+    return this.started && !!readGrant(this.host);
   }
 
   private read() {
@@ -115,13 +114,6 @@ export class Piles extends EventTarget {
     await saveBatches(this.host, all, allowed, versions, queue);
   }
 
-  private permitted(item: Prepared, port: PilePort) {
-    return item.readPaths.every(path => {
-      const note = this.host.note(path);
-      return note && !exclusionReason(path, note.fields, note.exclusions);
-    }) && item.proposal.changes.every(c => !exclusionReason(c.target, null, port.exclusions()));
-  }
-
   private async decide(port: PilePort, batch: Batch, decision: Decision) {
     const epoch = schedule(this.host).epoch;
     const { proposalId, item, selected, edits } = decision;
@@ -129,7 +121,7 @@ export class Piles extends EventTarget {
     const all = await this.read();
     const current = all.find(b => b.id === batch.id);
     const prepared = current?.prepared.find(p => p.proposal.id === proposalId);
-    if (!current || !prepared || !this.valid(current, port) || !this.permitted(prepared, port)
+    if (!current || !prepared || !this.valid(current, port) || !permitted(this.host, prepared, port)
       || current.log.some(l => l.proposalId === proposalId && l.item === item)) throw new Error('Stale decision.');
     const cursor = this.restore(current, port).current;
     if (!cursor || cursor.proposalId !== proposalId || (cursor.kind === 'card'
@@ -148,7 +140,7 @@ export class Piles extends EventTarget {
     await this.save(all, current, port);
     if (!entry.checkpoint) { batch.log = current.log; return null; }
     entry.result = await port.apply({ prepared, selected, edits, checkpoint: entry.checkpoint,
-      valid: () => schedule(this.host).epoch === epoch && this.valid(current, port) && this.permitted(prepared, port) });
+      valid: () => schedule(this.host).epoch === epoch && this.valid(current, port) && permitted(this.host, prepared, port) });
     await this.save(all, current, port);
     batch.log = current.log;
     return entry.result;
@@ -157,7 +149,7 @@ export class Piles extends EventTarget {
   private restore(batch: Batch, port: PilePort) {
     const valid = () => this.valid(batch, port);
     const pile = new Pile(batch.prepared, {
-      available: id => valid() && batch.prepared.some(p => p.proposal.id === id && this.permitted(p, port)),
+      available: id => valid() && batch.prepared.some(p => p.proposal.id === id && permitted(this.host, p, port)),
       decide: decision => port.exclusive(() => this.decide(port, batch, decision)),
       skip: proposalId => port.exclusive(async () => {
         if (!valid()) throw new Error('Access changed.');
@@ -224,9 +216,7 @@ export class Piles extends EventTarget {
   private async pressureOf(batches: Batch[], port: PilePort) {
     const scope = this.authorization()?.briefConsent;
     if (scope && JSON.stringify(this.host.loadLocal('tangrow-pause-override')) === JSON.stringify([scope, this.host.today()])) return;
-    const assignments = this.host.assignment ? (await drafts(this.host)).items
-      .filter(d => !d.dismissed && (d.state === 'decision' || d.state === 'returned' && !d.opened))
-      .map(d => ({ id: d.id, created: d.at, count: 1 })) : [];
+    const assignments = await waitingDrafts(this.host);
     const pending = batches.filter(b => !b.archived && (b.complete || b.day !== this.host.today()) && this.valid(b, port)).map(b => {
       const pile = this.restore(b, port);
       return { id: b.id, created: b.created, count: Math.max(0, pile.total - pile.position + 1) };
@@ -239,7 +229,7 @@ export class Piles extends EventTarget {
     const screens: Screen[] = [];
     for (const b of batches) {
       if (!port || !b.archived && !b.prepared.length) continue;
-      const paths = [...new Set(b.prepared.filter(p => this.permitted(p, port)).flatMap(p => p.readPaths))];
+      const paths = [...new Set(b.prepared.filter(p => permitted(this.host, p, port)).flatMap(p => p.readPaths))];
       const old = this.screens.find(s => s.batch.id === b.id);
       if (old && JSON.stringify([old.batch.log, old.batch.archived, old.paths]) === JSON.stringify([b.log, b.archived, paths])) {
         screens.push(old);
@@ -317,7 +307,7 @@ export class Piles extends EventTarget {
         if (!batch.complete && !backlog && due && !clock.quiet() && (!port.busy?.() || this.briefs?.beforePile())) {
           const { reserved, reserveTargets } = reservedTargets(stored.filter(b => this.valid(b, port)));
           // Version checks may skip many inputs without spending a request.
-          let deferred = false;
+          let deferred = false, sent = false;
           const filing = jobs.some(job => job.task === 'para-file') && !batch.attempted.includes('filing');
           for (const job of jobs) {
             const name = job.task === 'para-file' ? 'filing' : job.source;
@@ -327,9 +317,13 @@ export class Piles extends EventTarget {
             const settings = schedule(this.host);
             const next = pilePlan(clock, settings, batch, queue, name, usage, auth.automaticBrief);
             if (next.skip) continue;
-            const wait = this.briefs?.beforePile(next.due === offered ? undefined : next.due) ?? this.beforeOrganizing;
+            const wait = await otherBrief(this.host, controller.signal)
+              ?? this.briefs?.beforePile(next.due === offered ? undefined : next.due) ?? this.beforeOrganizing;
             if (wait) return { wait, due: next.due };
-            if (port.busy?.()) { deferred = true; break; }
+            // A brief or draft that queued for the producer lock meanwhile goes before the next note.
+            const brief = next.due !== undefined && next.due !== offered && this.briefs?.unreadItem?.day !== day;
+            if (sent && briefLock(this.host) && (brief || auth.autoTag || auth.proactive)) return { wait: async () => {}, due: next.due };
+            if (!valid() || clock.quiet() || !this.host.index().ready || port.busy?.()) { deferred = true; break; }
             if (!next.allowed) { deferred = next.deferred; break; }
             if (filing && job.task === 'distill-cards' && next.last) continue;
             let committed = false;
@@ -355,6 +349,7 @@ export class Piles extends EventTarget {
                   throw error;
                 }
               }).catch(() => undefined);
+            sent ||= committed;
             if (deferred && committed) return;
             if (deferred) break;
             if (outcome && valid()) {

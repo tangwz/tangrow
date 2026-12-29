@@ -6,7 +6,7 @@ import type { BotHost } from '../src/bot/host';
 import { budget } from '../src/bot/budget';
 import { dayKey } from '../src/model';
 import { briefPage, prepareBrief } from '../src/bot/brief';
-import { Scheduler } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { drafts, persist, markOpened } from '../src/bot/drafts';
 
 const path = 'Work/Plan.md';

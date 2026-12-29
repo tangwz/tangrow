@@ -80,8 +80,9 @@ export class Delegate extends EventTarget {
     const current = await drafts(this.host);
     if (this.epoch === epoch && current.version === this.version) copySchedules(this.items, current.items);
   }
-  async snapshot(discardUnsent = false) {
+  async snapshot(discardUnsent = false, held = () => true) {
     await this.restore();
+    if (!held()) fail();
     const latest = await drafts(this.host, discardUnsent);
     if (this.busy || !this.grants()) fail();
     if (discardUnsent && latest.version !== this.version && same(latest.items, this.items)) this.version = latest.version;

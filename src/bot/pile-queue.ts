@@ -1,5 +1,6 @@
 import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
+import { drafts } from './drafts';
 import type { BotHost, BotIndex } from './host';
 import { readGrant } from './gate';
 import type { Authorization } from './store';
@@ -48,6 +49,14 @@ export function consume(queue: Queue, task: 'distill-cards' | 'para-file', paths
 }
 
 export interface Waiting { id: string; created: number; count: number }
+/** Drafts that still need the user count toward the same backlog. */
+export async function waitingDrafts(host: BotHost): Promise<Waiting[]> {
+  if (!host.assignment) return [];
+  return (await drafts(host)).items
+    .filter(d => !d.dismissed && (d.state === 'decision' || d.state === 'returned' && !d.opened))
+    .map(d => ({ id: d.id, created: d.at, count: 1 }));
+}
+
 export function pressure(pending: Waiting[], now: number) {
   const unique = [...new Map(pending.filter(row => row.count > 0).map(row => [row.id, row])).values()];
   const oldest = unique.sort((a, b) => a.created - b.created)[0];
