@@ -561,6 +561,30 @@ for (const { name, labels, allowed } of [
     'Research tax law in the U.S. Collect rent', 'Research tax law in the U.S. Renew reports',
     'Research tax law in the U.S. Visit the E.U. tax office', 'Summarize reports from the U.K. Contact John'
   ] },
+  { name: 'open-ended subjects and names after initials', allowed: true, labels: [
+    'Research U.S. immigration policy', 'Research U.S. healthcare', 'Research U.S. election results',
+    'Summarize U.S. market data', 'Summarize the U.S. sales report', 'Research U.K. housing market',
+    'Research A.I. safety papers', 'Summarize notes by J.K. Rowling', 'Draft U.S. visa checklist',
+    'Research the U.S. economy', 'Research U.S. education policy', 'Research U.K. visitor statistics',
+    'Research U.S. school book sales', 'Summarize U.S. rail schedule changes',
+    'Research U.S. tax file formats', 'Summarize U.K. annual mail volume',
+    'Research tax law in the U.S. Summarize call notes', 'Research tax law in the U.S. Summarize pay records',
+    'Research tax law in the U.S. Research pay equity'
+  ] },
+  { name: 'ambiguous or external steps alongside abbreviated subjects', allowed: false, labels: [
+    'Research U.S. contact details', 'Research U.S. immigration policy and contact the embassy',
+    'Research U.S. healthcare. Visit the clinic', 'Research U.K. housing market. Submit an offer',
+    'Summarize U.S. market data send to Sam', 'Draft U.S. visa checklist pay the fee',
+    'Summarize notes by J.K. Rowling. Email the editor', 'Research taxes in the E.U. book an appointment',
+    'Research taxes in the U.K. please visit the accountant', 'Research tax law in the U.S. Schedule a meeting',
+    'Research U.S. visa rules — contact the embassy', 'Research tax law in the U.K. transfer rent',
+    'Research U.S. healthcare visit the clinic', 'Summarize U.S. market data email Sam',
+    'Research tax law in the U.S. Mail the forms', 'Research tax law in the U.S. File the return',
+    'Research tax law in the U.S. Print the tax forms', 'Draft U.S. visa checklist — file the application',
+    'Research U.S. election results: mail the forms', 'Summarize U.K. tax records + print the return',
+    'Research U.S. tax rules file the return', 'Summarize U.S. market data mail the results to Sam',
+    'Draft U.S. visa checklist print my form', 'Research U.S. healthcare book an appointment'
+  ] },
   { name: 'external actions without a conjunction', allowed: false, labels: [
     '起草方案发到群里', '整理资料发至群里', 'Draft the report. Send it to Sam', '写周报 🔁 every Monday send to Sam',
     '起草周报 / 发微信', 'Draft a report / call Sam', 'Draft the report before sending it to Sam',
