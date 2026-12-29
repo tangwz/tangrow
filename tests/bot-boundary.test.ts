@@ -6,15 +6,23 @@ import ts from 'typescript';
 
 function violations(file: string, source: string): string[] {
   const inside = file.startsWith('bot/');
+  const adapter = file.startsWith('bot-host/');
   const errors: string[] = [];
+  if (adapter && source.split('\n').length - Number(source.endsWith('\n')) > MAX_LINES) errors.push('R12 adapter length');
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const visit = (node: ts.Node): void => {
     if (ts.isStringLiteralLike(node) && (ts.isImportDeclaration(node.parent) || ts.isExportDeclaration(node.parent)
       || ts.isExternalModuleReference(node.parent) || (ts.isLiteralTypeNode(node.parent) && ts.isImportTypeNode(node.parent.parent))
       || (ts.isCallExpression(node.parent) && ['require', 'import'].includes(node.parent.expression.getText())))) {
-      const target = path.posix.normalize(node.text.startsWith('.') ? path.posix.join(path.posix.dirname(file), node.text) : node.text)
-        .replace(/\.[cm]?[jt]s$/, '');
+      const target = path.posix.normalize(node.text.startsWith('.') ? path.posix.join('src', path.posix.dirname(file), node.text) : node.text)
+        .replace(/^src\//, '').replace(/\.[cm]?[jt]sx?$/, '');
       if (!inside && /^(?:src\/)?bot\//.test(target) && !(file === 'main.ts' && target === 'bot/entry')) errors.push(target);
+      // R12. The public build drops ownerBot blocks, including the adapter's only entry point.
+      if (!adapter && /^bot-host(?:\/|$)/.test(target)
+        && !(file === 'main.ts' && ts.findAncestor(node, parent => ts.isLabeledStatement(parent) && parent.label.text === 'ownerBot'))) {
+        errors.push('R12 ' + target);
+      }
+      if (adapter && target === 'main') errors.push('R12 ' + target);
       if (inside && /(?:^|\/)(?:runtime|apply|runs|record|markdown-edit|obsidian-host|main)$/.test(target)) errors.push(target);
     }
     if (inside && (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))) {
@@ -38,6 +46,13 @@ test('the boundary catches re-exports, lazy loading, optional and indexed access
     app.vault?.modify(file); vault['append'](file); app.fileManager.processFrontMatter(file);
   `).length, 5);
   assert.deepEqual(violations('sidebar.ts', "import { createBot } from './bot/entry'"), ['bot/entry']);
+  assert.deepEqual(violations('bot/a.ts', "export * from '../bot-host/notes';"), ['R12 bot-host/notes']);
+  assert.deepEqual(violations('engine/a.ts', "import type { X } from '../bot-host/notes.js';"), ['R12 bot-host/notes']);
+  assert.deepEqual(violations('engine/a.ts', "import '../../src/bot-host/notes';"), ['R12 bot-host/notes']);
+  assert.deepEqual(violations('main.ts', "import('./bot-host'); require('./bot-host/notes');"), ['R12 bot-host', 'R12 bot-host/notes']);
+  assert.deepEqual(violations('main.ts', "ownerBot: { const n: typeof import('./bot-host/notes') = require('./bot-host/notes'); }"), []);
+  assert.deepEqual(violations('bot-host/a.ts', "import '../main'; import './notes';"), ['R12 main']);
+  assert.deepEqual(violations('bot-host/a.ts', 'x;\n'.repeat(MAX_LINES + 1)), ['R12 adapter length']);
 });
 
 test('only main enters Bot and Bot cannot reach vault writes or engine internals', () => {
@@ -45,7 +60,7 @@ test('only main enters Bot and Bot cannot reach vault writes or engine internals
   assert.ok(files.includes('bot/entry.ts'));
   for (const file of files.filter(file => /\.[cm]?tsx?$/.test(file))) {
     const source = readFileSync(path.join('src', file), 'utf8');
-    if (file.startsWith('bot/') || source.includes('bot/')) assert.deepEqual(violations(file, source), [], file);
+    assert.deepEqual(violations(file, source), [], file);
   }
 });
 
@@ -184,7 +199,7 @@ const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.
   'bot/view/memory.ts': 542, 'bot/view/panel.ts': 529,
   'bot/view/question.ts': 740 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
-const MAIN_WIRING = 493;
+const MAIN_WIRING = 445;
 
 function audit(files: Map<string, Shape>, wired: number) {
   const worse: string[] = [];

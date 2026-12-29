@@ -606,21 +606,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
         catch { generationFailed = true; }
       };
-      const botIndexReady = () => {
-        const cache = this.app.metadataCache as typeof this.app.metadataCache & { resolved?: boolean; inProgressTaskCount?: number };
-        if (!this.app.workspace.layoutReady || cache.resolved === false) return false;
-        if (cache.inProgressTaskCount !== undefined) return cache.inProgressTaskCount === 0;
-        return this.externalLinksReady || cache.resolved === true;
-      };
-      const inspectNote = (path: string) => {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (!file) return { file: null, note: null };
-        if (!(file instanceof TFile) || file.path !== path || file.extension !== 'md') return;
-        const cached = this.app.metadataCache.getFileCache(file);
-        if (!cached) return;
-        const revision = file.stat.mtime + '/' + file.stat.size + '/' + this.bot?.questions.revision(path);
-        return { file, note: { exclusions: this.engineExclusions(), revision, fields: cached.frontmatter } };
-      };
       let lastInput = 0;
       const settle = async () => {
         for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
@@ -636,6 +621,15 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.app.workspace.getLeavesOfType('markdown').every(({ view }) => !(view instanceof MarkdownView)
           || view.file !== file || !!this.engineHost.allowTaskEdit?.(path, view.getViewData()));
       };
+      const { createNotes }: typeof import('./bot-host/notes') = require('./bot-host/notes');
+      const { botIndexReady, inspectNote, notes } = createNotes({
+        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
+        reader: () => this.engineHost, settings: () => this.settings, engineExclusions: () => this.engineExclusions(),
+        externalLinksReady: () => this.externalLinksReady, indexRevision: () => this.botIndexRevision,
+        questionRevision: path => this.bot?.questions.revision(path), established: () => this.bot?.established,
+        tasks: () => this.snapshot().tasks, projects: () => this.workbenchProjects(), labels: () => this.taskLabels,
+        currentTaskRead: (read, file) => this.currentTaskRead(read, file), canReadTask, inFolder
+      });
       const review = taskReview(this.engine, this.engineHost, canReadTask,
         (previous, next, change) => this.bot?.linkReplan(previous, next, change));
       this.engine.taskScope = review;
@@ -910,49 +904,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
           return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
         },
-        indexRevision: () => JSON.stringify([this.botIndexRevision, this.settings.projectFolder, this.engineExclusions()]),
-        index: () => {
-          let ready = botIndexReady();
-          const notes = this.app.vault.getMarkdownFiles().map(file => {
-            const cached = this.app.metadataCache.getFileCache(file);
-            if (!cached || file.parent && inFolder(file.parent.path, this.settings.projectFolder)
-              && !inFolder(file.path, file.parent.path)) ready = false;
-            return { path: file.path, modified: file.stat.mtime, created: file.stat.ctime, fields: cached?.frontmatter, referenceLinks: cached?.referenceLinks };
-          });
-          const tasks = this.snapshot().tasks;
-          const hidden = new Set<string>();
-          if (this.bot?.established) for (const { view } of this.app.workspace.getLeavesOfType('markdown')) {
-            if (view instanceof MarkdownView && view.file && this.taskLabels.has(view.file.path)
-              && !canReadTask(view.file.path)) hidden.add(view.file.path);
-          }
-          return {
-            ready, laterTag: this.settings.laterTag, projectFolder: this.settings.projectFolder,
-            projectObject: path => this.app.vault.getAbstractFileByPath(path),
-            tasks: hidden.size ? tasks.filter(task => !hidden.has(task.path)) : tasks, projects: this.workbenchProjects(), exclusions: this.engineExclusions(), notes,
-            duplicateRevision: task => this.taskLabels.get(task.path)?.duplicates?.get(task.line),
-            original: task => this.taskLabels.get(task.path)?.lines.get(task.line)
-          };
-        },
-        note: path => botIndexReady() ? inspectNote(path)?.note ?? null : null,
-        followFile: path => {
-          const file = inspectNote(path)?.file;
-          const read = this.taskLabels.get(path);
-          if (file && read?.revision && this.currentTaskRead(read, file)) return { file, revision: read.revision };
-        },
-        currentFields: async path => {
-          const text = await this.engineHost.read(path);
-          if (text === null) return null;
-          const { fields } = this.engineHost.split(text);
-          return !fields && /^---[ \t]*\r?\n/u.test(text) ? null : { fields };
-        },
-        read: async path => {
-          const text = await this.engineHost.read(path);
-          if (text === null) return null;
-          const parts = this.engineHost.split(text);
-          if (parts.fields === null && /^---[ \t]*\r?\n/u.test(text)) return null;
-          const header = text.slice(0, text.length - parts.body.length);
-          return { ...parts, lineOffset: header.split('\n').length - 1 };
-        }
+        ...notes
       };
     }
     this.bot = createBot(botHost);
