@@ -138,6 +138,60 @@ test('74 · opening a return only clears Results, with one decision, live work, 
   badges(false);
 });
 
+test('77 · first opening an unread return keeps the full heading while another assignment is working', async t => {
+  const { root, bot, lines, button } = await fixture(t);
+  const service = bot.delegate;
+  const before = [...lines];
+  const grants = bot.grants;
+  const mark = t.mock.method(service, 'mark');
+  t.mock.getter(service, 'busy', () => true);
+  service.list.find(d => d.goal === '选方案')!.state = 'working';
+  service.dispatchEvent(new Event('change'));
+  assert.ok(button('选方案 · 正在处理'));
+  assert.equal(button('成果 1').text, '1');
+  button(returned).click();
+  const firstHeading = root.querySelector('h4');
+  await waitFor(() => service.unread === 0);
+  const check = () => {
+    const heading = root.querySelector('h4')!;
+    assert.equal(heading.attributes['aria-label'], returned);
+    assert.equal(heading.text, returned);
+    assert.deepEqual(heading.querySelectorAll('span').map(span => span.attributes['data-icon']).filter(Boolean), ['file-text']);
+    assert.match(root.text, /汇总草稿/);
+    assert.equal(button('成果').text, '');
+  };
+  check();
+  service.dispatchEvent(new Event('change'));
+  check();
+  assert.equal(root.querySelector('h4'), firstHeading);
+  button('任务').click();
+  button(returned).click();
+  check();
+  assert.equal(mark.mock.callCount(), 1);
+  assert.deepEqual(lines, before);
+  assert.deepEqual(bot.grants, grants);
+});
+
+test('77 · live progress updates the visible and accessible heading together', async t => {
+  const { root, bot, button } = await fixture(t);
+  const service = bot.delegate;
+  const item = service.list.find(d => d.goal === '选方案')!;
+  item.state = 'working';
+  t.mock.getter(service, 'busy', () => true);
+  service.dispatchEvent(new Event('change'));
+  button('选方案 · 正在处理').click();
+  const updated: Draft = { ...item, preparation: { day, source: 'tag', step: 2 } };
+  const latest = service.list.map(d => d.id === item.id ? updated : d);
+  t.mock.getter(service, 'list', () => latest);
+  service.dispatchEvent(new Event('change'));
+  const heading = root.querySelector('h4')!;
+  const expected = '选方案 · 正在准备草稿 · 第 2 步，最多 6 步';
+  assert.equal(heading.text, expected);
+  assert.equal(heading.attributes['aria-label'], expected);
+  assert.ok(button('停止'));
+  assert.equal(service.unread, 1);
+});
+
 test('77 · the task name, state, next step and icon follow open, save, completion and reopening', async t => {
   const { root, bot, lines, button, notify } = await fixture(t);
   function indicator(el: ViewElement, name: string, done = false) {
