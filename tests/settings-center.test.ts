@@ -3080,6 +3080,126 @@ test('an already started cover write completes after unload without closing anot
   }
 });
 
+function activationSettings(context: TestContext, reply: (path: string) => Promise<{ status: number; text: string }>) {
+  // Start at the signed test lease's renewal threshold so retries are due without waiting a week.
+  context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: vector.payload.rnb * 1000 });
+  const { plugin, tab, navigate, root, row, byText, dispose } = fixture('zh-CN');
+  context.after(dispose);
+  tab.hide();
+  const storage = mock.memoryStorage();
+  const requests: string[] = [];
+  const timers: NodeJS.Timeout[] = [];
+  let bindingGeneration = 0;
+  const access = plugin.access = new Access({
+    storage: () => storage, now: () => Date.now(),
+    bytes: size => size === 16 ? Buffer.from(vector.deviceId, 'hex') : new Uint8Array(size).fill(++bindingGeneration),
+    coordination: { initializeDevice: async write => write(), tryActivate: send => send() },
+    jitter: () => 0, keys: { 'test-1': vector.publicKey }, platform: 'iOS', version: '1',
+    request: path => { requests.push(path); return reply(path); },
+    later: (callback, delay) => timers.push(setTimeout(callback, delay)) - 1,
+    cancel: id => clearTimeout(timers[id]), warn() {}
+  });
+  access.start();
+  context.after(() => access.dispose());
+  const open = () => { tab.display(); navigate('激活与更新'); };
+  open();
+  const advance = async (ms = 0) => {
+    context.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const activate = () => {
+    row('redemption').querySelector('input')!.value = vector.code;
+    byText('激活本机').click();
+  };
+  return { access, storage, requests, root, byText, tab, open, advance, activate };
+}
+
+const hour = 3_600_000;
+for (const [failure, reply, message] of [
+  ['503', async () => ({ status: 503, text: '{"error":"upstream_unavailable"}' }), '授权服务暂时不可用，请稍后重试。'],
+  ['timeout', () => new Promise<never>(() => {}), '授权服务请求超时，请重试。'],
+  ['offline', async () => { throw new Error('offline'); }, '无法连接授权服务，请检查网络后重试。'],
+  ['truncated JSON', async () => ({ status: 200, text: '{"lease":' }), '授权服务返回了异常响应。'],
+  ['malformed device list', async () => ({ status: 409, text: '{"error":"device_limit","deviceLimit":3,"devices":[null]}' }), '授权服务返回了异常响应。'],
+  ['503 with HTML', async () => ({ status: 503, text: '<html>Unavailable</html>' }), '授权服务返回了异常响应。']
+] as const) {
+  test(`activation after ${failure} waits for a manual retry and only lists devices on a valid 409 (#156)`, async context => {
+    const devices = ['macOS', 'Windows', 'Android'].map(platform => ({ platform, isCurrent: false, lastRenewedAt: vector.payload.iat }));
+    let retry = false;
+    const { access, requests, root, byText, activate, advance } = activationSettings(context, async () => retry
+      ? { status: 409, text: JSON.stringify({ error: 'device_limit', deviceLimit: 3, devices }) }
+      : reply());
+    activate();
+    if (failure === 'timeout') {
+      await advance(14_999);
+      assert.equal(byText('激活本机').disabled, true);
+    }
+    await advance(failure === 'timeout' ? 1 : 0);
+    assert.equal(byText(message).hidden, false);
+    assert.equal(byText(message).dataset.error, 'true');
+    assert.equal(root.querySelector('ul')!.hidden, true);
+    assert.equal(access.deviceLimitReached, false);
+    assert.equal(access.snapshot().state, 'not_started');
+    access.onResume('online');
+    access.onResume('foreground');
+    await advance(6 * hour);
+    assert.deepEqual(requests, ['/v1/activate']);
+
+    retry = true;
+    byText('激活本机').click();
+    await advance();
+    assert.deepEqual(requests, ['/v1/activate', '/v1/activate']);
+    assert.equal(byText('设备名额已满。').dataset.error, 'true');
+    assert.equal(byText('3/3').hidden, false);
+    assert.equal(root.querySelector('ul')!.hidden, false);
+    assert.equal(root.querySelector('ul')!.children.length, 3);
+  });
+
+  test(`renewal failure (${failure}) retries silently and preserves the original expiry (#156)`, async context => {
+    const devices = [{ platform: 'iOS', isCurrent: true, lastRenewedAt: vector.payload.iat }];
+    const { access, storage, requests, root, byText, activate, advance, tab, open } = activationSettings(context, async path => path === '/v1/activate'
+      ? { status: 200, text: JSON.stringify({ lease: vector.lease, deviceLimit: 3, devices }) }
+      : reply());
+    activate();
+    await advance();
+    const binding = storage.getItem('tangrow:binding:v1');
+    assert.ok(binding);
+    assert.equal(byText('激活本机').disabled, true);
+    byText('刷新设备列表').click();
+    await advance(failure === 'timeout' ? 15_000 : 0);
+    assert.equal(byText(message).dataset.error, 'true');
+    assert.equal(byText(message).hidden, false);
+    assert.equal(byText('已激活').hidden, false);
+    assert.equal(byText('1/3').hidden, false);
+    assert.deepEqual(requests, ['/v1/activate', '/v1/renew']);
+
+    // Reopen to separate the manual error from subsequent background checks.
+    tab.hide();
+    open();
+    const notices = mock.notices.length;
+    for (const delay of [hour, 6 * hour, 24 * hour]) {
+      const before = requests.length;
+      await advance(delay - 1);
+      assert.equal(requests.length, before);
+      await advance(1);
+      assert.deepEqual(requests.slice(before), ['/v1/renew']);
+      if (failure === 'timeout') await advance(12_000);
+      assert.equal(mock.notices.length, notices);
+      assert.equal(root.descendants().find(item => item.classes.has('tangrow-access-message'))?.hidden, true);
+      assert.equal(storage.getItem('tangrow:lease:v1'), JSON.stringify(vector.lease));
+      assert.equal(storage.getItem('tangrow:binding:v1'), binding);
+      assert.equal(access.canUse(), true);
+      assert.equal(access.snapshot().expiresAt, vector.payload.exp * 1000);
+    }
+    await advance(vector.payload.exp * 1000 - Date.now() - 1);
+    assert.equal(access.canUse(), true);
+    await advance(1);
+    assert.equal(access.hasLease(), true);
+    assert.equal(access.canUse(), false);
+    assert.equal(byText('需要联网').hidden, false);
+  });
+}
+
 test('a fourth device can open its rejected activation from the gate and review the linked devices', async (context) => {
   const mainDocument = new EventTarget();
   Object.defineProperty(globalThis, 'document', { value: mainDocument, configurable: true });
