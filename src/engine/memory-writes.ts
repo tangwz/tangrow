@@ -80,7 +80,8 @@ export function memoryWrites(engine: EngineRuntime, host: EngineHost, scope: () 
         || !engine.retryable(entry) || record.broken.includes(path) || record.chain[path] !== revision
         || checkedMemory(current, change) === null) return [];
       const { section, line, original, replacement } = change;
-      return [{ changeId: change.id, id: record.id, time: record.appliedAt, edit: { section, line, original, replacement } }];
+      const saved = () => !engine.working && receipts(grant).some(item => item.id === record.id && !!item.edit);
+      return [{ changeId: change.id, id: record.id, time: record.appliedAt, edit: { section, line, original, replacement }, saved }];
     });
   }
   async function runRetry(id: string, path: string, grant: string, current: string | null, check: () => boolean) {
