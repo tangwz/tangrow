@@ -10,7 +10,7 @@ import type { BotHost } from './host';
 import { deliverWaiting, holds, untilIdle, type Receipt, type Waiting } from './brief-waiting';
 import { AccessChanged } from './access';
 import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } from './brief';
-import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler';
+import { schedule, changeSchedule, Scheduler, type Permit, type Schedule } from './scheduler';
 import { load } from './store';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
@@ -33,6 +33,7 @@ export class Briefs extends EventTarget {
   private unwatch?: () => void;
   private wake?: () => void;
   private polling = false;
+  afterPreparation?: (permit: Permit) => Promise<boolean>;
   private preparing?: Promise<void>;
   private manual?: Promise<void>;
   private checked = 0;
@@ -40,7 +41,6 @@ export class Briefs extends EventTarget {
   private missed?: string;
   private retryDay?: string;
   private timeoutDay?: string;
-
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
     private settle?: (brief: Brief) => Promise<void>, private onSend?: () => void) { super(); this.first = new FirstSteps(host, () => this.changed()); }
@@ -133,12 +133,10 @@ export class Briefs extends EventTarget {
     }
     this.pulse();
   }
-
   private pulse = () => {
     this.wake?.();
     void this.poll().catch(() => { /* An unavailable provider or index can recover on the next tick. */ });
   };
-
   beforePile(due?: number) {
     const work = this.request ? this.manual : this.preparing;
     if (work) return () => work;
@@ -202,7 +200,7 @@ export class Briefs extends EventTarget {
       if (!this.waiting) {
         let receipt: Receipt | undefined;
         this.checked = this.host.automatic!.now().getTime();
-        const brief = await driver.tick('brief', permit => prepareBrief(this.host, {
+        const prepare = (permit: Permit) => prepareBrief(this.host, {
           ...permit,
           dispatch: async check => {
             if (!valid()) throw new Error('Brief superseded');
@@ -213,7 +211,9 @@ export class Briefs extends EventTarget {
             this.onSend?.();
           },
           hold: value => { receipt = value; }
-        }), async pending => {
+        });
+        const brief = await driver.tick('brief', permit => this.afterPreparation
+          ? this.afterPreparation(permit).then(ready => ready && valid() ? prepare(permit) : undefined) : prepare(permit), async pending => {
           // Another window may have delivered it since this one last looked.
           if (!this.autoDispatched && valid()) {
             this.loaded = undefined;

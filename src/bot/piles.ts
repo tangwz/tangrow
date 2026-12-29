@@ -34,7 +34,8 @@ export class Piles extends EventTarget {
   private controller?: AbortController;
   private resume?: () => void;
   private unwatch?: () => void;
-  private running = false;
+  running = false;
+  beforeOrganizing?: () => Promise<void>;
   private renames = 0;
   async renamed(from: string, to: string) {
     const port = this.host.pile;
@@ -66,7 +67,6 @@ export class Piles extends EventTarget {
     this.override = { day: this.host.today(), scope: this.scope(this.host.pile) };
     await this.tick();
   }
-
   constructor(private host: BotHost, private authorization: () => Authorization | null, private briefs?: Briefs) { super(); }
   get choice() { return this.host.pile ? this.authorization()?.automaticPile === true : undefined; }
   start() { this.started = true; this.invalidate(); }
@@ -327,7 +327,7 @@ export class Piles extends EventTarget {
             const settings = schedule(this.host);
             const next = pilePlan(clock, settings, batch, queue, name, usage, auth.automaticBrief);
             if (next.skip) continue;
-            const wait = this.briefs?.beforePile(next.due === offered ? undefined : next.due);
+            const wait = this.briefs?.beforePile(next.due === offered ? undefined : next.due) ?? this.beforeOrganizing;
             if (wait) return { wait, due: next.due };
             if (port.busy?.()) { deferred = true; break; }
             if (!next.allowed) { deferred = next.deferred; break; }

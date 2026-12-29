@@ -1,5 +1,6 @@
 import { openTaskLabel } from '../task-tools';
 import { parseTaskDisplay } from '../task-display';
+import type { Automatic } from './proactive';
 import type { Reply } from './clarification';
 import { scheduledDraft, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
@@ -22,14 +23,6 @@ export interface AssignmentPort {
   overviewSaved?(path: string, expected: string | null): Promise<boolean>;
   overview(path: string): Promise<string | null>;
   apply(action: AssignmentAction, destination: Destination, guard: () => boolean): Promise<void>;
-}
-
-interface Automatic {
-  preparation: NonNullable<Draft['preparation']>;
-  valid(): boolean;
-  signal: AbortSignal;
-  step(): Promise<void>;
-  now: number;
 }
 
 const tagKey = 'tangrow-assignment-tag-v1';
@@ -86,10 +79,11 @@ export class Delegate extends EventTarget {
     const current = await drafts(this.host);
     if (this.epoch === epoch && current.version === this.version) copySchedules(this.items, current.items);
   }
-  async snapshot() {
+  async snapshot(discardUnsent = false) {
     await this.restore();
-    const latest = await drafts(this.host);
+    const latest = await drafts(this.host, discardUnsent);
     if (this.busy || !this.grants()) fail();
+    if (discardUnsent && latest.version !== this.version && same(latest.items, this.items)) this.version = latest.version;
     if (latest.version !== this.version) {
       this.loading = undefined;
       await this.restore();
@@ -200,6 +194,7 @@ export class Delegate extends EventTarget {
       for (const d of this.items) if (d.state === 'working') d.state = 'decision';
     }
     if (this.pending) fail();
+    const prior = this.items;
     const active = this.pending = new AbortController();
     if (background) this.background = active;
     try { return await job(active.signal); }
@@ -207,7 +202,7 @@ export class Delegate extends EventTarget {
       if (this.pending === active) {
         this.pending = this.background = undefined;
         for (const d of this.items) if (d.state === 'working') d.state = 'decision';
-        this.changed();
+        if (!background || prior !== this.items) this.changed();
       }
     }
   }
@@ -409,12 +404,13 @@ export class Delegate extends EventTarget {
         relaySource: generated?.id,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
-        state: 'working', reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
+        state: 'working', ...(auto && { sent: false }), reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
         starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
       const update = (event?: 'returned') => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))], log, event, [], auto && valid);
       if (!lookup) {
         const prior = this.items;
-        await update();
+        if (auto) this.version = await persist(host, this.version, [item, ...prior], valid);
+        else await update();
         try {
           if (!resume && !auto) {
             if (snapshot !== undefined && await port.overview(overview) !== snapshot) fail();
@@ -485,7 +481,11 @@ export class Delegate extends EventTarget {
           await verify();
           access.verifyNow();
           history?.verifyNow();
-          await auto?.step();
+          await auto?.step(item, this.version, next => {
+            if (epoch !== this.epoch) return;
+            this.version = next;
+            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items];
+          });
           if (auto) { await verify(); access.verifyNow(); }
           await dispatch();
         }, !!auto)
@@ -493,7 +493,7 @@ export class Delegate extends EventTarget {
       await verify();
       await access.verify();
       await history?.verify();
-      if (auto) { await tools?.verify(); if (!valid() || signal.aborted) fail(); }
+      if (auto) { await tools?.verify(); if (!item.sent || !valid() || signal.aborted) fail(); }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
       if (outcome.error === 'timeout') item.lastAttemptTimedOut = true;

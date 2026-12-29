@@ -9,7 +9,10 @@ import { load } from './store';
 
 export type Limit = 20 | 40 | 60;
 export type Job = 'brief' | 'knowledge' | 'other';
-interface Reservation { job: Job; reservation?: string; claim?: string; limit(): Limit; active(): boolean; stagePile?(shared: SharedTransaction): void }
+interface Reservation {
+  job: Job; reservation?: string; claim?: string; limit(): Limit; active(): boolean;
+  stagePile?(shared: SharedTransaction): void; stageDraft?(shared: SharedTransaction): void;
+}
 
 // An interrupted release may be retried only by this live controller.
 const unsent = new WeakMap<BotHost, { day: string; reservation: string; vault: string }>();
@@ -30,6 +33,7 @@ async function ledger(host: BotHost, day: string, reserve?: Reservation) {
       } else if (usage.brief) return false;
     }
     if (reserve.job === 'knowledge' && !(usage.knowledge < 12)) return false;
+    if (reserve.job === 'other') reserve.stageDraft?.(shared);
     usage.used++;
     if (reserve.job === 'brief') {
       usage.brief = true;
