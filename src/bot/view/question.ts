@@ -10,7 +10,7 @@ import { relayCard } from './relay';
 import type { Relays } from '../relay';
 import { followCard, projectCard } from './follow-up';
 import { signal, type FollowUps } from '../follow-up';
-import { renderTaskCards } from './tasks';
+import { renderTaskCards, scheduleTaskExpiry } from './tasks';
 import type { ViewHost } from '../host';
 import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
@@ -178,7 +178,10 @@ export class QuestionView {
   private relayCards = new Map<string, HTMLElement>();
   refreshRelay() {
     if (this.disposed) return;
-    const suggested = this.summary?.();
+    const page = this.summary?.();
+    const suggested = page?.suggested;
+    this.hasBrief = !!page;
+    if (this.taskList && this.taskBrief !== (page && this.bot?.taskPlan)) this.refreshTasks();
     if (!this.relaySlot || !this.relays) return;
     const first = this.relays.firstFor(this.conversation?.anchor).filter(f => !f.step.removed
       && !(suggested && taskKey(f.row) === suggested.key && f.row.original === suggested.raw));
@@ -244,11 +247,16 @@ export class QuestionView {
 
   private taskList?: HTMLElement;
   private taskRevision?: number;
+  private taskBrief?: Bot['taskBrief'];
+  private hasBrief = false;
   private clearTaskExpiry?: () => void;
   refreshTasks() {
     this.refreshSplits();
     const tasks = this.host.tasks;
-    if (!tasks || !this.taskList || this.taskRevision === tasks.revision()) return;
+    if (!tasks || !this.taskList) return;
+    const brief = this.hasBrief ? this.bot?.taskPlan : undefined;
+    if (this.taskRevision === tasks.revision() && this.taskBrief === brief) return;
+    this.taskBrief = brief;
     this.taskRevision = tasks.revision();
     const active = this.taskList.ownerDocument?.activeElement as HTMLElement | null;
     const focused = active && this.taskList.contains(active) ? active.dataset?.tangrowTaskChange : undefined;
@@ -257,21 +265,13 @@ export class QuestionView {
     this.taskList.empty();
     this.clearTaskExpiry?.();
     const cards = tasks.list();
-    renderTaskCards(this.taskList, this.t, tasks, cards);
-    const win = this.taskList.ownerDocument?.defaultView;
-    const now = Date.now();
-    const brief = cards.some(card => card.edits.some(({ change, reason }) => change.briefConsent
-      && (card.state === 'pending' || reason === 'conflict')));
-    const midnight = brief ? new Date(now).setHours(24, 0, 0, 0) : Infinity;
-    const next = Math.min(midnight, ...cards.flatMap(c => c.deadline && c.deadline > now ? [c.deadline] : []));
-    if (win && Number.isFinite(next)) {
-      const timer = win.setTimeout(() => {
-        if (this.disposed) return;
-        this.taskRevision = undefined;
-        this.refreshTasks();
-      }, Math.min(next - now, 2147483647));
-      this.clearTaskExpiry = () => win.clearTimeout(timer);
-    }
+    renderTaskCards(this.taskList, this.t, tasks, cards, undefined,
+      brief && this.bot && this.navigation && { brief, bot: this.bot, see: this.navigation.see });
+    this.clearTaskExpiry = scheduleTaskExpiry(this.taskList, cards, () => {
+      if (this.disposed) return;
+      this.taskRevision = undefined;
+      this.refreshTasks();
+    });
     if (focused) {
       this.feed.scrollTop = scroll;
       Array.from(this.taskList.querySelectorAll<HTMLInputElement>('[data-tangrow-task-change]'))

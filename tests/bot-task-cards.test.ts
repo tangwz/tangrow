@@ -41,7 +41,7 @@ function picker(rows = taskRows()) {
   const search = root.all().find(el => el.attributes.type === 'search')!;
   const filter = (query: string) => { search.value = query; search.dispatchEvent(new Event('input')); };
   const choose = (value: string) => { select.value = value; select.dispatchEvent(new Event('change')); };
-  return { root, date, filter, choose, batches };
+  return { root, date, filter, choose, batches, tasks };
 }
 
 test('the picker searches all paths and titles, retains hidden selections and previews the precise diff before review', async () => {
@@ -129,6 +129,58 @@ test('paging reaches a shorter title behind 100 matches and retains selections w
   assert.deepEqual(batches[0]?.map(request => request.line), [0, 1, 101]);
 });
 
+test('the picker distinguishes unchanged, missing, invalid and ambiguous dates from a failed submission', async () => {
+  const rows = taskRows().slice(0, 2);
+  const { root, date, choose, batches, tasks } = picker(rows);
+  const review = () => button(root, 'Review task changes · 1');
+  date.value = '2026-12-24';
+  choose('plan');
+  assert.match(root.text, /The planned date is the same as the original/);
+  assert.ok(review().disabled);
+  date.value = '2026-12-25';
+  choose('due');
+  assert.match(root.text, /The deadline is the same as the original/);
+  assert.ok(review().disabled);
+  tasks.manualRows = () => [];
+  choose('due');
+  assert.match(root.text, /Cannot preview/);
+  assert.doesNotMatch(root.text, /same as the original/);
+  tasks.manualRows = () => rows;
+  date.value = '2026-02-30';
+  choose('due');
+  assert.match(root.text, /Choose a valid date/);
+  date.value = '2026-12-27';
+  choose('due');
+  const submit = tasks.manualBatch;
+  tasks.manualBatch = async () => { throw Error('changed'); };
+  review().click();
+  await next();
+  assert.match(root.text, /Could not submit/);
+  assert.equal(batches.length, 0);
+  tasks.manualBatch = submit;
+  review().click();
+  await next();
+  review().click();
+  await next();
+  assert.equal(batches.length, 1);
+  choose('done');
+  assert.equal(review().disabled, false);
+  const first = rows[0]!;
+  const empty = picker([{ ...first, label: 'Plain', original: '- [ ] Plain' }, rows[1]!]);
+  empty.choose('clear-plan');
+  assert.match(empty.root.text, /There is no planned date to clear/);
+  empty.choose('clear-due');
+  change(boxes(empty.root)[0]!, true);
+  assert.match(empty.root.text, /There is no deadline to clear/);
+  assert.equal(empty.root.all().filter(el => el.tag === 'pre').length, 1);
+  assert.ok(button(empty.root, 'Review task changes · 2').disabled);
+  const label = 'Check 📅 2026-12-25 📅 2026-12-25';
+  const ambiguous = picker([{ ...first, label, original: '- [ ] ' + label }]);
+  ambiguous.date.value = '2026-12-25';
+  ambiguous.choose('due');
+  assert.match(ambiguous.root.text, /Cannot preview/);
+});
+
 test('the primary task counts against the limit even when the search changes, and no-op and invalid dates block submission', () => {
   const { root, date, filter, batches } = picker();
   date.value = '2026-12-24';
@@ -160,6 +212,52 @@ function receipt(id: string, state: TaskCard['state'] = 'applied'): TaskCard {
     reason: '', sources: [], confidence: 'high', edit: { kind: 'date', marker: '⏳', date: '2026-12-28' }
   } }] };
 }
+
+test('only applied plans from the current brief can return, including a partially successful group', async () => {
+  const source = { day: '2026-12-28', consent: 'grant', proposals: new Set(['plan']) };
+  const bot: { taskBrief: typeof source | undefined } = { taskBrief: source };
+  const card = receipt('result');
+  card.proposalId = 'plan';
+  const row = card.edits[0]!;
+  row.change.briefConsent = source.consent;
+  let visits = 0;
+  let cards = [card];
+  const tasks = taskHost({ list: () => cards, conflict: async () => ({ current: '- [ ] Updated' }) });
+  function draw() {
+    const root = new ViewElement();
+    renderTaskCards(asElement(root), t, tasks, cards, undefined, { bot, see: () => { visits++; } });
+    return root;
+  }
+  const label = 'Back to brief';
+  for (const state of ['pending', 'expired', 'undoing', 'undone'] as const) {
+    cards = [{ ...card, state }];
+    assert.equal(button(draw(), label), undefined);
+  }
+  cards = [receipt('manual'), { ...card, proposalId: 'older' }];
+  assert.equal(button(draw(), label), undefined);
+  const paused = { ...row, change: { ...row.change, id: 'blocked' }, paused: true, reason: 'conflict' as const };
+  cards = [{ ...card, edits: [paused] }];
+  const blocked = draw();
+  await next();
+  assert.equal(button(blocked, label), undefined);
+  cards = [{ ...card, edits: [row, paused], retryable: true }];
+  const root = draw();
+  await next();
+  assert.ok(button(root, 'Retry failed changes') && button(root, 'Undo') && button(root, 'Skip this task'));
+  assert.equal(visits, 0);
+  const back = button(root, label);
+  assert.ok(back);
+  back.click();
+  assert.equal(visits, 1);
+  bot.taskBrief = undefined;
+  back.click();
+  bot.taskBrief = { ...source, proposals: new Set(['fresh']) };
+  back.click();
+  bot.taskBrief = source;
+  cards = [];
+  back.click();
+  assert.equal(visits, 1);
+});
 
 test('a task card starts unchecked and restores only the explicit review selection on redraw', () => {
   const card = receipt('first', 'pending');
@@ -324,4 +422,43 @@ test('a task whose line, before or after the change, appears elsewhere in the no
   submit.click();
   await next();
   assert.equal(batches.length, 1);
+});
+
+test('changing a date or searching cannot reveal a revoked task in an open picker', () => {
+  const { tasks, date, choose, root, filter } = picker(taskRows().slice(0, 2));
+  tasks.manualRows = () => [];
+  date.value = '2026-12-27';
+  choose('due');
+  assert.match(root.text, /Cannot preview/);
+  assert.doesNotMatch(root.text, /Work\/Tasks|Task 0|Task 1/);
+  assert.ok(button(root, 'Review task changes · 1').disabled);
+  filter('Task');
+  assert.equal(boxes(root).length, 0);
+  assert.doesNotMatch(root.text, /Work\/Tasks|Task 0|Task 1/);
+});
+
+test('a memory draft that prevents navigation reports that task review did not open', async () => {
+  const { BotPanel } = await import('../src/bot/view/panel');
+  let guarded = 0;
+  const panel: InstanceType<typeof BotPanel> = Object.assign(Object.create(BotPanel.prototype), {
+    mounted: true, page: 'memory', bot: { established: true }, memoryEditing: () => { guarded++; return true; }
+  });
+  assert.equal(panel.showTasks(), false);
+  assert.equal(guarded, 1);
+});
+
+test('search and paging do not re-enable a saved selection in the same picker', async () => {
+  const { root, filter, choose, batches } = picker();
+  const submit = button(root, 'Review task changes · 1');
+  choose('done');
+  submit.click();
+  await next();
+  assert.ok(submit.disabled);
+  filter('Task');
+  assert.ok(submit.disabled);
+  button(root, 'Next page').click();
+  submit.click();
+  assert.equal(batches.length, 1);
+  choose('clear-plan');
+  assert.equal(submit.disabled, false);
 });

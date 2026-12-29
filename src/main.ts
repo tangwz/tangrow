@@ -109,7 +109,7 @@ import type { ReportDestination, ReportPreferences, ReportRange, ReportRecord, R
 import { addTranslations, translate, describeError, type TranslationValues } from './i18n';
 import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
 import type { NotMaterial } from './chat-organize';
-import { editTaskDialog } from './engine/task-dialog';
+import { editTaskDialog, taskSubmissions } from './engine/task-dialog';
 import * as taskDates from './task-lists';
 import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
@@ -500,7 +500,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return save;
       };
       this.editTaskDialog = (id, change) => editTaskDialog(Modal, Notice, taskDates, this.app, this.engine, id, change,
-        this.settings.laterTag, key => this.t(key));
+        this.settings.laterTag, key => this.t(key), { subscribe: listener => this.subscribe(listener), refresh: () => this.notify() });
       this.engineHost.laterTag = () => this.settings.laterTag;
       this.engineHost.allowTaskEdit = (path, content) => {
         if (!this.alive || !this.bot?.taskAccess()) return false;
@@ -617,7 +617,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         return this.app.workspace.getLeavesOfType('markdown').every(({ view }) => !(view instanceof MarkdownView)
           || view.file !== file || !!this.engineHost.allowTaskEdit?.(path, view.getViewData()));
       };
-      const review = taskReview(this.engine, this.engineHost, canReadTask);
+      const review = taskReview(this.engine, this.engineHost, canReadTask,
+        (previous, next, change) => this.bot?.linkReplan(previous, next, change));
       this.engine.taskScope = review;
       botHost = {
         ownerTrial: true,
@@ -827,11 +828,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           tasks: {
             ...review,
-            discardPending: () => this.engine.discardBotProposals({ removeLocalHistory: true }),
-            completeProject: async (target, consent) => {
-              await this.engine.submitProjectCompletion(target, consent);
-              await this.bot?.tab?.openTasks();
-            },
+            ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key), () => this.bot?.briefs.unreadItem),
             manualRows: () => {
               const index = botHost?.index();
               if (!index?.ready || !this.bot?.taskAccess()) return [];
@@ -853,23 +850,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
                 return original ? [{ path, line, original }] : [];
               });
             },
-            manualBatch: async requests => {
-              await this.engine.submitBot(requests);
-              await this.bot?.tab?.openTasks();
-            },
-            submitBatch: async (requests, consent) => {
-              const stored = await this.engine.submitBot(requests, consent);
-              await this.bot?.tab?.openTasks();
-              return stored.proposal.id;
-            },
-            submit: async request => {
-              await this.engine.submitBot([request]);
-              await this.bot?.tab?.openTasks();
-            },
-            review: id => this.openEngineReview(id),
-            apply: (id, selected) => this.engine.apply(id, selected),
-            undo: id => this.engine.undo(id),
-            dismiss: id => this.engine.dismiss(id)
+            review: id => this.openEngineReview(id)
           },
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),

@@ -1,4 +1,4 @@
-import { taskPatch } from '../../engine/task-patch';
+import { taskPreview } from '../../engine/task-patch';
 import { dayKey } from '../../model';
 import { parseTaskDisplay } from '../../task-display';
 import type { TaskEdit, TaskLineRef } from '../../task-edit';
@@ -26,7 +26,7 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
       && row.label === item.label && row.status === item.status);
     form.empty();
     if (!first) {
-      note(form, t('No change prepared. Check the task, date and access.')).setAttribute('role', 'alert');
+      note(form, t('Cannot preview this change. Check the task and access.')).setAttribute('role', 'alert');
       return;
     }
     initialized = true;
@@ -37,6 +37,8 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
 
 function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row, rows: Row[], later: string) {
   const selected = new Map([[position(first), first]]);
+  const liveRows = () => new Map(tasks.manualRows().map(item => [position(item), item.original]));
+  let refreshList: ((live: Map<string, string>, offset?: number, focus?: boolean) => void) | undefined;
   const lines = new Map<string, Set<number>>();
   for (const { path, line, original } of tasks.taskLines?.() ?? []) {
     const key = JSON.stringify([path, original]);
@@ -56,14 +58,17 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     const search = more.createEl('input', { attr: { type: 'search', placeholder, 'aria-label': placeholder } });
     const status = more.createDiv({ attr: { role: 'status' } });
     const pages = more.createDiv();
-    const previous = button(pages, t('Previous page'), () => showPage(start - pageSize, true));
-    const next = button(pages, t('Next page'), () => showPage(start + pageSize, true));
+    const previous = button(pages, t('Previous page'), () => { renderPage(start - pageSize, true); });
+    const next = button(pages, t('Next page'), () => { renderPage(start + pageSize, true); });
     const list = more.createDiv({ cls: 'tangrow-bot-task-list' });
     const entries = [...candidates];
     let matches = entries;
     let start = 0;
-    function showPage(offset: number, focus = false) {
-      start = offset;
+    refreshList = (live, offset, focus) => {
+      if (offset === undefined && !matches.some(([key, { row }]) => live.get(key) !== row.original)) return;
+      const query = normalized(search.value.trim());
+      matches = entries.filter(([key, { row, text }]) => live.get(key) === row.original && text.includes(query));
+      start = Math.min(offset ?? start, Math.max(0, Math.floor((matches.length - 1) / pageSize) * pageSize));
       const end = Math.min(start + pageSize, matches.length);
       pages.hidden = matches.length <= pageSize;
       previous.disabled = start === 0;
@@ -84,13 +89,9 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
         firstBox ??= box;
       }
       if (focus) firstBox?.focus();
-    }
-    search.addEventListener('input', () => {
-      const query = normalized(search.value.trim());
-      matches = query ? entries.filter(([, { text }]) => text.includes(query)) : entries;
-      showPage(0);
-    });
-    showPage(0);
+    };
+    search.addEventListener('input', () => renderPage(0));
+    renderPage(0);
   });
   const action = form.createEl('select', { attr: { 'aria-label': t('Task change') } });
   for (const [key, text] of [
@@ -105,13 +106,17 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   const preview = form.createDiv({ cls: 'tangrow-bot-task-list',
     attr: { role: 'region', 'aria-label': t('Task change preview'), tabindex: '0' } });
   const error = form.createDiv({ attr: { role: 'alert' } });
+  let submitted: string | undefined;
   const submit = button(form, '', async () => {
     if (submit.disabled || form.inert || form.isConnected === false) return;
     const requests = render();
     if (submit.disabled) return;
     form.inert = true;
-    try { await tasks.manualBatch(requests); }
-    catch { error.textContent = t('No change prepared. Check the task, date and access.'); }
+    try {
+      await tasks.manualBatch(requests);
+      submitted = JSON.stringify(requests);
+      submit.disabled = true;
+    } catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
     finally { form.inert = false; }
   });
 
@@ -129,7 +134,8 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     }
   }
 
-  function render() {
+  function render() { return renderPage(); }
+  function renderPage(offset?: number, focus?: boolean) {
     date.hidden = action.value !== 'plan' && action.value !== 'due';
     date.setAttribute('aria-label', t(action.value === 'due' ? 'Change deadline' : 'Change plan'));
     const change = edit();
@@ -138,13 +144,16 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     submit.textContent = t('Review task changes · {count}', { count: selected.size });
     const requests: TaskEditRequest[] = [];
     const patches = [];
+    const current = liveRows();
+    refreshList?.(current, offset, focus);
     for (const row of selected.values()) {
       if (!change) break;
       const box = preview.createDiv({ cls: 'tangrow-bot-task-row' });
-      const patch = taskPatch(row.line, row.original, { ...change, precise: true });
-      if (!patch) {
-        note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
-        note(box, t('No change for this task. Choose another date, action or task.'));
+      const live = current.get(position(row)) === row.original;
+      const patch = live && taskPreview(row.line, row.original, change);
+      if (!patch || typeof patch === 'string') {
+        if (live) note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
+        note(box, t(live && patch ? patch : 'Cannot preview this change. Check the task and access.'));
         continue;
       }
       // The engine refuses these, because an undo could not tell the lines apart.
@@ -159,7 +168,8 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
       requests.push({ ...row, edit: patch.edit });
     }
     if (identicalResults(patches)) error.textContent = t('Checked tasks would produce identical lines in one note.');
-    submit.disabled = !!error.textContent || requests.length !== selected.size || requests.length > selectionLimit;
+    submit.disabled = !!error.textContent || requests.length !== selected.size || requests.length > selectionLimit
+      || submitted !== undefined && JSON.stringify(requests) === submitted;
     return requests;
   }
   date.addEventListener('input', render);

@@ -177,7 +177,7 @@ export class BotPanel {
     updateTabBadge(this.decisions, this.bot.delegate?.count ?? 0);
     updateTabBadge(this.badge, Number(!!briefs.unread) + (this.bot.delegate?.unread ?? 0));
   };
-  showTasks() { if (this.bot.established) this.show('main'); }
+  showTasks() { if (this.bot.established) this.show('main'); return this.mounted && this.page === 'main' && this.bot.established; }
 
   ask(source: ChatSource) {
     if (this.page !== 'ordinary') this.show('ordinary');
