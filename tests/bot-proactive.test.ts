@@ -499,6 +499,11 @@ const paymentActions = [
   'Summarize invoices pay rent', 'Summarize bills pay Sam', 'Research tax pay rent'
 ];
 
+const otherPaymentActions = [
+  '汇总账单还款', '汇总账单汇款张三', '汇总账单打款', '汇总账单缴费', '汇总账单缴纳房租',
+  '汇总账单结清', '汇总账单买单', 'Summarize invoices transfer rent', 'Summarize bills buy milk'
+];
+
 for (const { name, labels, allowed } of [
   { name: 'explicit writing and research materials', labels: writingAndMaterials, allowed: true },
   { name: 'errands and ambiguous tasks', labels: remindersOnly, allowed: false },
@@ -506,6 +511,18 @@ for (const { name, labels, allowed } of [
     '汇总付款凭证', '汇总本月付款明细', '梳理支付流程', 'Research pay equity', 'Summarize pay records', 'Research equal pay policies'
   ] },
   { name: 'payment amounts, purposes and recipients', labels: paymentActions, allowed: false },
+  { name: 'repayments, transfers, fees and purchases', labels: otherPaymentActions, allowed: false },
+  { name: 'explicit repayment and transfer topics', allowed: true, labels: [
+    '汇总还款记录', '整理还款记录', '汇总缴费明细', '整理缴费明细', '汇总本月汇款凭证', '梳理打款记录', '汇总缴纳明细', '查阅结清凭证',
+    'Summarize transfer records', 'Research transfer fees', 'Summarize bank transfer records', 'Research U.S. transfer fees.'
+  ] },
+  { name: 'unclear transfers and purchases or records mixed with an errand', allowed: false, labels: [
+    '汇总还款记录汇款张三', '汇总缴费明细再买单', '梳理支付流程后打款', '汇总汇款凭证并提交', '汇总还款记录给张三',
+    '汇总账单还款给张三', '整理还款记录后打款', 'Research transfer', 'Summarize buy records', 'Summarize transfer records buy milk',
+    'Summarize invoices transfer500', 'Summarize bills buy2 tickets', 'Summarize bills pay500',
+    'Research pay equity transfer rent', 'Research transfer fees and pay rent', 'Summarize bills before buying milk',
+    'Summarize invoices before transferring rent'
+  ] },
   { name: 'payment topics mixed with a second payment or an unclear instruction', allowed: false, labels: [
     '汇总付款凭证付款五百块', '汇总付款明细支付房租', '梳理支付流程付款张三', '汇总付款记录再支付五千元',
     '汇总付款凭证给张三', '汇总发票支付房租', 'Research pay equity pay rent', 'Summarize pay records pay Sam',
@@ -588,7 +605,7 @@ test('a payment topic and an abbreviated name can use the two morning slots with
 });
 
 test('a nominated payment never starts a draft, even with a free morning slot', async () => {
-  for (const action of paymentActions) {
+  for (const action of [...paymentActions, ...otherPaymentActions]) {
     const labels = [action, '汇总付款凭证'];
     const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
     try {
