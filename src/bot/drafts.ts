@@ -1,7 +1,8 @@
+import { stageTrial } from './storage/trial-counts';
 import type { BotHost } from './host';
 import type { AssignmentPatch } from '../engine/assignment';
 import type { SharedTransaction } from './storage/database';
-import { replaceDrafts, updateDrafts } from './storage/drafts';
+import { replaceDrafts, stageEdition, updateDrafts } from './storage/drafts';
 import { scheduledDraft } from './relay';
 import type { LoopOutcome } from './loop';
 
@@ -97,6 +98,26 @@ export async function markOpened(host: BotHost, item: Draft, valid: () => boolea
     return changed;
   });
   return opened;
+}
+
+export interface DraftCommit {
+  log?: import('./journal-log').JournalCapture;
+  event?: 'returned' | 'collected' | 'assignmentUndo';
+  facts?: import('../engine/journal').JournalEvent[];
+  guard?: () => boolean;
+  edition?: Draft;
+  acceptedPartial?: string;
+  stage?: (store: SharedTransaction) => void;
+}
+
+export function stageCommit(host: BotHost, { log, event, facts, edition, acceptedPartial, stage }: DraftCommit) {
+  return (store: SharedTransaction) => {
+    if (event) log?.stage(store, event);
+    for (const fact of facts ?? []) log?.retry(store, fact);
+    if (edition && host.ownerTrial) stageEdition(store, host.today(), edition);
+    if (acceptedPartial && host.ownerTrial) stageTrial(store, host.today(), [{ kind: 'confirmDraft', id: acceptedPartial }]);
+    stage?.(store);
+  };
 }
 
 export function persist(host: BotHost, version: string, items: Draft[], valid: () => boolean, stage?: (store: SharedTransaction) => void) {

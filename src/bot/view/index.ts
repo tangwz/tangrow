@@ -78,9 +78,20 @@ export function registerTab(host: ViewHost, bot: Bot) {
     control.title = label;
     control.setAttribute('aria-label', label);
   };
+  let stopPruning: (() => void) | undefined;
+  function prune() {
+    if (disposed || !bot.trial || !bot.established || !bot.briefs.started) return;
+    void bot.trial.read().catch(() => {});
+    const now = new Date();
+    const timer = setTimeout(prune, new Date(now).setHours(24, 0, 0, 0) - now.getTime());
+    stopPruning = () => clearTimeout(timer);
+  }
   const sync = () => {
     if (disposed) return;
+    if (!stopPruning) prune();
     if (!bot.established || !bot.briefs.started) {
+      stopPruning?.();
+      stopPruning = undefined;
       status?.remove();
       status = undefined;
       control = undefined;
@@ -201,6 +212,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
     },
     dispose() {
       disposed = true;
+      stopPruning?.();
       unsubscribe?.();
       bot.delegate?.removeEventListener('change', sync);
       bot.briefs?.removeEventListener('change', sync);

@@ -2,6 +2,7 @@ import { accessibleProject } from './access';
 import type { FirstStep, FirstSteps } from './first';
 import { taskKey } from './setup';
 import { collected, tagged, type Collect, type Row } from '../engine/assignment';
+import { stageTrial, type TrialEvent } from './storage/trial-counts';
 import type { Draft } from './drafts';
 import type { BotHost } from './host';
 import type { Delegate } from './delegate';
@@ -78,7 +79,7 @@ export function available(items: Draft[], draft: Draft) {
 
 export class Relays {
   constructor(private host: BotHost, private delegate: Delegate, readonly splits: import('./split').Splits,
-    readonly first: FirstSteps, private active: () => boolean) {}
+    readonly first: FirstSteps, private active: () => boolean, readonly trial?: import('./trial').Trial) {}
   firstFor(anchor?: string) {
     if (!this.active() || !this.first.list.length) return [];
     const index = this.host.index();
@@ -154,11 +155,11 @@ export class Relays {
     const item = this.host.taskItems?.().find(i => i.path === row.path && i.line === row.line);
     return item && taskList(item, new Date(this.host.today() + 'T12:00:00'), this.host.index().laterTag) === 'today';
   }
-  async change(d: Draft, action: 'replace' | 'remove' | 'undo' | 'hide' | 'show', text = '', self = false) {
+  async change(d: Draft, action: 'replace' | 'remove' | 'undo' | 'hide' | 'show' | 'now', text = '', self = false) {
     if (!this.list.includes(d)) throw new Error('Expired');
     const relay = d.relay!;
     const updated: Relay = { ...relay, version: crypto.randomUUID(), hidden: false };
-    if (action === 'hide' || action === 'show') updated.hidden = action === 'hide';
+    if (action === 'hide' || action === 'show' || action === 'now') updated.hidden = action !== 'show';
     else if (action === 'undo') {
       if (!relay.previous) throw new Error('Expired');
       updated.next = relay.previous;
@@ -174,7 +175,16 @@ export class Relays {
         updated.next = { ...next, edited: true };
       }
     }
-    return this.delegate.updateRelay(d, updated);
+    const id = d.id;
+    const events: TrialEvent[] = [];
+    if (action === 'now') events.push({ kind: 'accept', id });
+    if (action === 'replace') {
+      const same = updated.next?.text === relay.next?.text && updated.next?.owner === relay.next?.owner;
+      events.push({ kind: same ? 'keep' : 'edit', id });
+    }
+    if (action === 'remove') events.push({ kind: 'reject', id });
+    if (action === 'undo') events.push({ kind: 'restore', id });
+    return this.delegate.updateRelay(d, updated, store => stageTrial(store, this.host.today(), events));
   }
   async start(d: Draft) {
     if (!this.list.includes(d) || d.relay?.next?.owner !== 'bot' || d.relay.hidden || !this.host.handoffPreview) throw new Error('Expired');

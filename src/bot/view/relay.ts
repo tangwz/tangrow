@@ -1,3 +1,4 @@
+import { whenSeen } from './trial-visible';
 import { splitCard } from './split';
 import type { Relays, Step } from '../relay';
 import type { Draft } from '../drafts';
@@ -20,7 +21,8 @@ export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, 
     card.setAttribute('role', 'group');
     card.setAttribute('aria-label', [row.original, t('Saved to vault'), label].join(' · '));
     note(card, row.original);
-    card.createEl('strong', { text: label });
+    const line = card.createEl('strong', { text: label });
+    if (!hidden && next && next.owner !== 'done') whenSeen(line, service.trial, { kind: 'showRelay', id: draft.id, version: draft.relay!.version });
     let busy = false;
     const run = async (action: () => Promise<void | Draft>) => {
       if (busy) return;
@@ -44,12 +46,12 @@ export function relayCard(parent: HTMLElement, service: Relays, initial: Draft, 
       button(card, t('Start'), () => run(() => service.start(draft)), true);
       button(card, t('Hide'), () => run(() => service.change(draft, 'hide')));
     } else if (next.owner === 'user') {
-      splitCard(card, service.splits, row, t, next.text);
+      splitCard(card, service.splits, row, t, next.text, undefined, draft.id);
       if (service.splits.group(row)) return;
       if (service.canSchedule(draft)) {
         const today = service.isToday(draft);
         note(card, t(today ? 'Do it now?' : 'Plan for today?'));
-        if (today) button(card, t('Do it now'), () => run(() => service.change(draft, 'hide')));
+        if (today) button(card, t('Do it now'), () => run(() => service.change(draft, 'now')));
         else button(card, t('Plan for today'), () => run(() => service.plan(draft, 'today')));
         button(card, t('Plan for tomorrow'), () => run(() => service.plan(draft, 'tomorrow')));
       }

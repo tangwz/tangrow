@@ -2,6 +2,7 @@ import { scheduledRow, scheduledFirst, sameRow } from './relay';
 import type { Row } from '../engine/assignment';
 import type { BotHost } from './host';
 import { readGrant } from './gate';
+import { stageTrial } from './storage/trial-counts';
 import type { SharedTransaction } from './storage/database';
 import { changeFirstSteps, readFirstSteps, stageFirstSteps } from './storage/first';
 import { taskKey } from './setup';
@@ -54,6 +55,7 @@ export class FirstSteps {
       const rows = all.filter(s => s.consent === step.consent);
       const current = scheduledRow(this.host, step.row);
       if (rows.some(s => taskKey(s.row) === taskKey(step.row) && sameRow(scheduledFirst(this.host, s), current))) return;
+      stageTrial(shared, step.day, [{ kind: 'offer', id: step.version }]);
       save([step, ...rows.filter(s => taskKey(s.row) !== taskKey(step.row))]);
     });
   }
@@ -84,11 +86,15 @@ export class FirstSteps {
     if (!nextText) throw new AccessChanged();
     let updated = false;
     let items!: FirstStep[];
-    await changeFirstSteps(this.host, (rows, save) => {
+    await changeFirstSteps(this.host, (rows, save, shared) => {
       items = rows;
       if (!this.list.some(s => s.version === step.version) || !rows.some(s => s.version === step.version)) return;
       items = rows.map(s => s.version === step.version ? { ...next, text: nextText, scheduled: s.scheduled } : s);
       save(items);
+      stageTrial(shared, this.host.today(), [
+        { kind: action === 'undo' ? 'restore' : action === 'remove' ? 'reject' : nextText === step.text ? 'keep' : 'edit', id: step.version },
+        { kind: 'move', id: step.version, next: next.version }
+      ]);
       updated = true;
     });
     this.items = items;

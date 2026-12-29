@@ -1,3 +1,4 @@
+import { whenSeen } from './trial-visible';
 import { MODEL_TIMEOUT_MESSAGE, ProviderError } from '../../engine/providers/types';
 import { dayKey } from '../../model';
 import { BLOCK_ID } from '../../task-edit';
@@ -230,6 +231,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
       });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
+      const body: HTMLElement[] = [];
       note(parent, readyAt(page, t));
       const priority = priorities.shift();
       if (priority) projectLink(parent, priority, t('Project · {detail}', { detail: reminder(priority) }));
@@ -246,7 +248,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         parent.createEl('strong', { text: t('Prepared for you') });
         for (const { goal, returnedAt } of drafts.separate) {
           const name = parseTaskDisplay(openTaskLabel(goal) || goal).title;
-          note(parent, (name.replace(BLOCK_ID, '') || name || goal) + ' · ' + draftLabel(returnedAt));
+          body.push(note(parent, (name.replace(BLOCK_ID, '') || name || goal) + ' · ' + draftLabel(returnedAt)));
         }
       }
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
@@ -255,7 +257,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         const card = parent.createDiv({ cls: 'tangrow-bot-card' });
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
-          sourceLink(card.createDiv(), bot, task, t);
+          const line = card.createDiv();
+          sourceLink(line, bot, task, t);
+          body.push(line);
           if (drafts.inline.has(task.key)) note(card, draftLabel(drafts.inline.get(task.key)));
           evidence(card, briefs, task, t);
           const match = activeKeys.get(task.key);
@@ -269,6 +273,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           if (task.planToday) note(card, t('Suggested for today'));
         }
       }
+      whenSeen(body, bot.trial, { kind: 'openBrief', day: page.day });
       if (page.visible.some(task => task.duplicate && !task.rowRevision)) {
         note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }

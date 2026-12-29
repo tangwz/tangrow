@@ -1,5 +1,6 @@
 import type { Draft } from '../drafts';
 import type { BotHost } from '../host';
+import { stageTrial, type TrialEvent } from './trial-counts';
 import { storeOf, withStore, type SharedTransaction } from './database';
 
 const key = ['assignment', 'drafts'];
@@ -34,6 +35,7 @@ export async function replaceDrafts(host: BotHost, version: string, items: Draft
       const current = snapshot(read.result);
       if (valid() && current.version === version) {
         merge(current.items);
+        if (host.ownerTrial) stageTrial(store, host.today(), deliveries(current.items, items));
         store.put({ version: next, items }, key);
         try { stage?.(store); saved = true; }
         catch { store.transaction.abort(); }
@@ -59,4 +61,61 @@ export function stageDraft(shared: SharedTransaction, id: string, version: strin
     item.sent = true;
     store.put({ ...current, version: next }, key);
   };
+}
+
+/** Compare committed states, never button clicks or pending filesystem writes. */
+function deliveries(before: Draft[], after: Draft[]) {
+  const prior = new Map(before.map(d => [d.id, d]));
+  const events: TrialEvent[] = [];
+  for (const draft of after) {
+    const old = prior.get(draft.id);
+    if (old?.state === draft.state && old.starting === draft.starting) continue;
+    if (draft.state === 'filed' && old?.state === 'returned') {
+      events.push({ kind: 'file', id: draft.id });
+      const relay = draft.relay;
+      if (relay?.next && relay.next.owner !== 'done') events.push({ kind: 'offer', id: draft.id });
+    }
+    if (draft.state === 'returned' && old?.state === 'filed') {
+      events.push({ kind: 'unfile', id: draft.id });
+    }
+    if (old?.starting && !draft.starting && draft.relayParent) {
+      events.push({ kind: 'accept', id: draft.relayParent, receipt: draft.id });
+    }
+  }
+  for (const draft of before) {
+    if (draft.undoing && draft.relayParent && !after.some(d => d.id === draft.id)) {
+      events.push({ kind: 'undoAccept', receipt: draft.id });
+    }
+  }
+  return events;
+}
+
+// Only the producer knows when a new body arrived. A timeout or restart can
+// return the previous version to the foreground without producing a new one.
+export function stageEdition(store: SharedTransaction, today: string, draft: Draft) {
+  if (!draft.outcome?.blocks.some(b => b.text.trim())) return;
+  const id = draft.id;
+  stageTrial(store, today, [{ kind: 'supersede', id }, { kind: draft.state === 'returned' ? 'draft' : 'partial', id }]);
+}
+
+export type DraftView = { kind: 'openDraft'; id: string; returnedAt?: number; revisions: number }
+  | { kind: 'showRelay'; id: string; version: string };
+
+/** A background pane might still show a previous edition or a replaced suggestion. */
+export function viewDraft(host: BotHost, current: () => boolean, event: DraftView) {
+  return withStore(host, 'readwrite', store => {
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const draft = snapshot(read.result).items.find(d => d.id === event.id);
+      if (!current() || !draft) return;
+      if (event.kind === 'showRelay') {
+        const relay = draft.relay;
+        if (draft.state !== 'filed' || !relay?.next || relay.version !== event.version || relay.hidden || relay.next.owner === 'done') return;
+        stageTrial(store, host.today(), [{ kind: 'show', id: draft.id }]);
+      } else if (draft.returnedAt === event.returnedAt && draft.changes.length === event.revisions
+        && (draft.state === 'returned' || draft.state === 'filed')) {
+        stageTrial(store, host.today(), [{ kind: 'openDraft', id: draft.id }]);
+      }
+    };
+  }, 'default', current);
 }

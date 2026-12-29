@@ -1,3 +1,4 @@
+import { stageTrial } from './trial-counts';
 import type { Brief } from '../brief';
 import type { Waiting } from '../brief-waiting';
 import type { BotHost } from '../host';
@@ -70,6 +71,7 @@ export function replaceBrief(host: BotHost, valid: () => boolean, deliver?: (sha
 export function stageBrief(shared: SharedTransaction, brief: Brief, focus: () => string | undefined) {
   const store = storeOf(shared);
   store.put(brief, latest);
+  stageTrial(shared, brief.day, [{ kind: 'brief', day: brief.day }]);
   const key = focus();
   if (key !== undefined) deleteFocus(store, key);
 }
