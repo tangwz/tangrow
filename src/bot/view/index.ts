@@ -117,7 +117,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
   bot.delegate?.addEventListener('change', sync);
   bot.briefs?.addEventListener('change', sync);
   return {
-    taskHints() {
+    taskHints(expanded?: Pick<Row, 'path' | 'line'>) {
       const hints = new Map<string, string>();
       if (disposed || !bot.authorized()) return hints;
       for (const { step, row, progress } of bot.relays.firstFor()) {
@@ -127,6 +127,20 @@ export function registerTab(host: ViewHost, bot: Bot) {
       for (const d of bot.relays.list) {
         const next = bot.relays.displayStep(d);
         if (next && !d.relay?.hidden) hints.set(JSON.stringify([d.patch.path, d.patch.line]), stepLabel(t, next));
+      }
+      if (!bot.delegate?.enabled || !bot.questions.ready()) return hints;
+      for (const row of bot.delegate.candidates('')) {
+        // The expanded card already shows progress and owns the approval controls.
+        if (expanded?.path === row.path && expanded.line === row.line) continue;
+        const key = JSON.stringify([row.path, row.line]);
+        if (hints.has(key)) continue;
+        const group = bot.splits.group(row);
+        if (!group || group.first || group.phase || !group.children?.length) continue;
+        const done = bot.splits.progress(group);
+        if (done === undefined) continue;
+        const count = group.children.length;
+        const progress = t('Tasks') + ' ' + done + '/' + count;
+        hints.set(key, done === count && !group.dismissed ? progress + ' · ' + t('Is this task done?') : progress);
       }
       return hints;
     },

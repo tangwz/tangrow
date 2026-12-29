@@ -208,7 +208,8 @@ export class TangrowTasks extends ItemView {
     this.suggest = undefined;
     root.empty();
     const data = this.host.taskViewData();
-    ownerBot: this.taskHints = this.host.assistantEntry?.()?.taskHints?.();
+    ownerBot: this.taskHints = this.host.assistantEntry?.()?.taskHints?.(
+      this.expanded ? data.items.find(item => item.key === this.expanded) : undefined);
     const today = new Date();
     const items = this.items(data);
     const laterTag = this.host.settings.laterTag;
