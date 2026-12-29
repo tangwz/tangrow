@@ -2626,6 +2626,40 @@ const sessionRows = (root: Element) => root.byClass('tangrow-ai-session');
 const rowTitles = (root: Element) => sessionRows(root).map((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent);
 const titleButton = (root: Element) => root.querySelectorAll('button').find((button) => button.className.includes('tangrow-ai-title'))!;
 
+test('conversation search keeps the full hint outside the single-line field in a narrow pane', () => {
+  const { root, panel } = mountPanel(panelHost().host);
+  try {
+    const search = root.byClass('tangrow-ai-sessions-search')[0]!;
+    assert.equal(search.getAttribute('aria-label'), 'Search conversations');
+    assert.equal(search.parentElement!.tag, 'label');
+    assert.equal(search.parentElement!.textContent, 'Search titles, questions and notes');
+  } finally { panel.destroy(); }
+});
+
+test('Tab past conversation search reveals the focused suggestion above the sticky composer', () => {
+  const { root, panel } = mountPanel(panelHost().host);
+  try {
+    const pane = root.byClass('tangrow-ai-panel')[0]!;
+    const target = root.querySelectorAll('button').find(el => el.className.includes('tangrow-ai-suggestion'))!;
+    const scroll = Object.assign(root, { scrollTop: 0 });
+    root.document = Object.assign({ activeElement: target }, {
+      defaultView: { getComputedStyle: () => ({ overflowY: 'auto' }) }
+    });
+    const composer = root.byClass('tangrow-ai-composer')[0]!;
+    Object.assign(composer, { getBoundingClientRect: () => ({ top: 460 }) });
+    Object.assign(root.byClass('tangrow-ai-top')[0]!, { getBoundingClientRect: () => ({ bottom: 150 }) });
+    Object.assign(target, {
+      matches: (selector: string) => selector === ':focus-visible',
+      getBoundingClientRect: () => ({ top: 590 - scroll.scrollTop, bottom: 626 - scroll.scrollTop })
+    });
+    pane.dispatchEvent(new Event('focusin'));
+    assert.ok(626 - scroll.scrollTop <= 457, 'the entire focus ring clears the composer');
+    const visible = scroll.scrollTop;
+    pane.dispatchEvent(new Event('focusin'));
+    assert.equal(scroll.scrollTop, visible, 'a visible target stays in place');
+  } finally { panel.destroy(); }
+});
+
 test('conversations are told apart by title, anchor and time: the open note\'s first, searchable, renamable, never numbered', async () => {
   const B = { path: 'Notes/Random backoff.md', name: 'Random backoff' };
   const { host, calls, setAsk } = panelHost({ note: { ...B, kind: '' } });

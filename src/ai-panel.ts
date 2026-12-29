@@ -337,7 +337,8 @@ export class AiPanel {
     box.hidden = !this.list.open;
     this.extras?.sessions(box);
     const heading = box.createDiv({ cls: 'tangrow-ai-sessions-heading' });
-    const search = box.createEl('input', { cls: 'tangrow-ai-sessions-search', attr: { type: 'search', 'aria-label': this.t('Search conversations'), placeholder: this.t('Search titles, questions and notes') } });
+    const label = box.createEl('label', { cls: 'tangrow-ai-search-label', text: this.t('Search titles, questions and notes') });
+    const search = label.createEl('input', { cls: 'tangrow-ai-sessions-search', attr: { type: 'search', 'aria-label': this.t('Search conversations') } });
     search.value = this.list.query;
     search.addEventListener('input', () => { this.list.query = search.value; this.renderSessionRows(); });
     search.addEventListener('keydown', (event) => {
@@ -951,6 +952,18 @@ export class AiPanel {
 
   private renderComposer(root: HTMLElement): void {
     const box = root.createDiv({ cls: 'tangrow-ai-composer' });
+    // Native Tab scrolling does not account for the sticky header or the resizable composer.
+    root.addEventListener('focusin', () => {
+      const target = root.ownerDocument.activeElement;
+      if (!target?.matches(':focus-visible') || box.contains(target) || this.top?.contains(target)) return;
+      const scroller = this.scroller();
+      if (!scroller || !this.top) return;
+      const rect = target.getBoundingClientRect();
+      const top = this.top.getBoundingClientRect().bottom + 4;
+      const bottom = box.getBoundingClientRect().top - 4;
+      if (rect.top < top) scroller.scrollTop += rect.top - top;
+      else if (rect.bottom > bottom) scroller.scrollTop += rect.bottom - bottom;
+    });
     const menu = box.createDiv({ cls: 'tangrow-ai-menu', attr: { role: 'listbox', 'aria-label': this.t('Suggestions') } });
     menu.hidden = true;
     const busy = box.createDiv({ cls: 'tangrow-ai-busy', attr: { role: 'status' } });

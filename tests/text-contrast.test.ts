@@ -5,10 +5,12 @@ import test from 'node:test';
 // Obsidian's default theme colors (light and dark) behind the variables Tangrow's small text uses.
 const THEMES: Record<string, Record<string, string>> = {
   light: {
+    'text-accent': '#8a5cf5', 'interactive-normal': '#ffffff',
     'text-normal': '#222222', 'text-muted': '#5c5c5c', 'text-faint': '#ababab', 'text-error': '#e93147', 'text-success': '#08b94e',
     'text-warning': '#ec7500', 'background-primary': '#ffffff', 'background-secondary': '#f6f6f6'
   },
   dark: {
+    'text-accent': '#a68af9', 'interactive-normal': '#333333',
     'text-normal': '#dadada', 'text-muted': '#b3b3b3', 'text-faint': '#666666', 'text-error': '#fb464c', 'text-success': '#44cf6e',
     'text-warning': '#e9973f', 'background-primary': '#1c1c1c', 'background-secondary': '#282828'
   }
@@ -79,6 +81,20 @@ test('small text in the AI review and the task view reads at 4.5:1 in the defaul
     }
   }
 });
+
+for (const [name, theme] of Object.entries(THEMES)) {
+  for (const [selector, background] of [
+    ['.tangrow-bot-view button.tangrow-bot-action.is-danger', 'var(--background-secondary)'],
+    ['.tangrow-ai-model-bar .tangrow-ai-model-button[data-state="off"]', 'var(--interactive-normal)']
+  ] as const) {
+    test(`Bot sidebar · ${selector} reads at 4.5:1 in ${name} mode (#223)`, () => {
+      const ink = color(declaration(selector, 'color')!, theme);
+      const base = color(background, theme);
+      const ratio = contrast(over(ink, base), base);
+      assert.ok(ratio >= 4.5, `Measured ${ratio.toFixed(2)}:1`);
+    });
+  }
+}
 
 test('the contrast check reproduces the measured failures it guards against (#116)', () => {
   const light = THEMES.light!;
