@@ -2429,7 +2429,9 @@ test('only one foreground AI request runs at a time across the panel and organiz
   t.mock.method(plugin.access, 'canUse', () => true);
   const note = app.vault.seedFile('Notes/Idea.md', '# Idea\n\nA thought.\n');
   const gate: { release?: () => void } = {};
+  const limits: (number | undefined)[] = [];
   plugin.providerFactory = () => ({ id: 'openai-compatible', generate: (req) => new Promise((resolve) => {
+    limits.push(req.timeoutMs);
     gate.release = () => { req.onUsage?.({ input: 1, output: 1 }); resolve({ json: { title: null, blocks: [{ text: 'Done.', evidence: [] }] }, usage: { input: 1, output: 1 } }); };
   }) });
   const pending = plugin.askChat({ question: 'Hi', sources: [], history: [], firstTurn: true, approval: null, earlierPaths: [], signal: new AbortController().signal });
@@ -2441,6 +2443,12 @@ test('only one foreground AI request runs at a time across the panel and organiz
   gate.release!();
   const outcome = await pending;
   assert.equal(outcome.state, 'answered');
+  // A capture suggestion keeps the usual limit.
+  const suggestion = plugin.suggestCapture('Body').catch(() => {});
+  await flush();
+  gate.release!();
+  await suggestion;
+  assert.deepEqual(limits, [60 * 60_000, undefined]);
 });
 
 test('a conversation without notes is previewed before its history goes to another connection', async (t) => {
