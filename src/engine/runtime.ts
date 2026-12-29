@@ -24,6 +24,8 @@ import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summariz
 import { reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, projectMove, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
+import { bindTomorrowFile, planTomorrow, undoTomorrow, verifyTomorrow } from './follow-recovery';
+import type { PlanTomorrow } from '../task-tomorrow';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
 import { isSafeId, validateChanges, type ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
@@ -101,6 +103,8 @@ export class EngineRuntime {
   private running = 0;
 
   declare hasAssignment: (id: string) => boolean;
+  declare readonly planTomorrow: PlanTomorrow;
+  declare savingTomorrow?: string;
   /** A fixed, user-requested property change, absent from the release build. */
   declare readonly submitProjectCompletion: (path: string, consent: string) => Promise<StoredProposal>;
 
@@ -114,6 +118,14 @@ export class EngineRuntime {
       };
     }
     ownerBot: this.deps.host.taskNow = () => this.deps.now();
+    ownerBot: this.planTomorrow = async (request, valid, saved) => {
+      const input = clone(request);
+      const readable = () => this.history?.readable !== false;
+      if (!readable()) return 'history';
+      const result = await this.gated(() => planTomorrow(this.deps, this.runs, input, () => readable() && valid(), saved))
+        .catch(() => this.deps.canUse() ? 'unverified' as const : 'unchanged' as const);
+      return readable() ? result : 'history';
+    };
     ownerBot: {
       // Only operations already interrupted at load are resumed on metadata/editor events.
       // A newly rejected edit cannot be revived just because the user leaves the editor.
@@ -130,6 +142,10 @@ export class EngineRuntime {
             const entry = this.runs.changeSets.find(e => e.record.id === id);
             if (!entry || entry.source !== 'bot' || !this.ownDevice(entry) || entry.record.taskId !== 'edit-task'
               || !['applying', 'undoing'].includes(entry.record.state)) { waiting.delete(id); continue; }
+            if (entry.record.followUp) {
+              if (await verifyTomorrow(entry, this.deps.host)) waiting.delete(id);
+              continue;
+            }
             const record = clone(entry.record);
             if ((record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c =>
               c.kind === 'edit-task' && this.deps.host.taskReady?.(c) === 'busy')) continue;
@@ -233,6 +249,9 @@ export class EngineRuntime {
       }
     }
     this.runs = readEngineRuns(value, this.deps.now());
+    ownerBot: for (const entry of this.runs.changeSets) {
+      if (entry.record.followUp && this.ownDevice(entry)) bindTomorrowFile(entry, this.deps.host);
+    }
     // A release build has no owner task host. Never present or resume these records there.
     if (!this.deps.host.allowTaskEdit) {
       this.runs.proposals = this.runs.proposals.filter(entry => entry.proposal.source !== 'bot');
@@ -328,6 +347,8 @@ export class EngineRuntime {
     ownerBot: if (entry.source === 'bot') {
       const current = this.runs.changeSets.find(e => e.record.id === entry.record.id && e.source === 'bot');
       if (!current || !this.ownDevice(current)) return false;
+      if (current.record.followUp && (current.record.state !== 'applied' || this.history?.readable === false
+        || !bindTomorrowFile(current, this.deps.host)())) return false;
       const now = this.deps.now();
       return canUndo(current.record, now) && (current.record.state === 'undoing' && !this.verifyOnly?.(current.record.id)
         || taskWindowOpen(current.record, now));
@@ -500,9 +521,11 @@ export class EngineRuntime {
       }
     }
     entry.record = compactRecord(clone(record));
+    ownerBot: if (record.followUp) this.savingTomorrow = record.id;
     try { await this.deps.persist(entry.source); }
     catch (error) {
       ownerBot: if (entry.source === 'bot') {
+        delete this.savingTomorrow;
         // Keep the last committed checkpoint, including 'writing' if the
         // vault write landed but its receipt failed. Don't publish a log twice.
         entry.record = previous;
@@ -511,6 +534,7 @@ export class EngineRuntime {
       }
       throw error;
     }
+    ownerBot: delete this.savingTomorrow;
   }
 
   /**
@@ -1006,6 +1030,8 @@ export class EngineRuntime {
       const undo = clone(entry.record);
       ownerBot: if (undo.taskId === 'edit-task' && undo.state !== 'undoing' && this.taskScope && !this.taskScope.visible(undo.changes))
         throw new Error(ACCESS_REQUIRED);
+      ownerBot: if (undo.followUp) return undoTomorrow(entry, this.deps.host, this.deps.now,
+        () => this.history?.readable !== false && this.taskScope?.visible(undo.changes) !== false);
       ownerBot: if (undo.taskId === 'update-bot-memory') {
         const change = undo.changes[0];
         const grant = this.deps.host.memoryUndoGrant?.();
@@ -1027,6 +1053,7 @@ export class EngineRuntime {
 
   /** Items a retry would put back in line: writes that failed, not conflicts or changed sources. */
   retryable(entry: StoredChangeSet): boolean {
+    ownerBot: if (entry.record.followUp) return false;
     ownerBot: if (entry.record.taskId === 'edit-task' && (!taskWindowOpen(entry.record, this.deps.now())
       || this.taskScope && !this.taskScope.visible(entry.record.changes)
       || entry.record.changes.some(c => c.kind === 'edit-task' && entry.record.items[c.id]?.pause === 'error'
@@ -1072,6 +1099,11 @@ export class EngineRuntime {
         if (!this.ownDevice(entry)) continue;
         const record = clone(entry.record);
         try {
+          ownerBot: if (record.followUp) {
+            if ((record.state === 'applying' || record.state === 'undoing')
+              && !await verifyTomorrow(entry, this.deps.host)) this.deferTask?.(record.id);
+            continue;
+          }
           ownerBot: if (entry.source === 'bot' && record.state === 'undoing' && this.verifyOnly?.(record.id)) continue;
           ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applying' || record.state === 'undoing')
             && (record.state === 'undoing' || taskWindowOpen(record, this.deps.now())) && record.changes.some(c => c.kind === 'edit-task'

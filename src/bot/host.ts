@@ -41,6 +41,7 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 };
 
 export interface TaskCards {
+  planTomorrow?: import('../task-tomorrow').PlanTomorrow;
   /** Returns a stored proposal id. No approval or write is implied. */
   completeProject?(target: string, consent: string): Promise<void>;
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
@@ -107,6 +108,7 @@ export interface PilePort {
 }
 
 export interface BotHost {
+  followFile?(path: string): { file: object; revision: string } | undefined;
   ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
   pile?: PilePort;

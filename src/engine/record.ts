@@ -112,7 +112,7 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
   if (value.undoLinks !== undefined && (!isRecord(value.undoLinks)
     || !Object.values(value.undoLinks).every((path) => path === null || typeof path === 'string'))) return null;
   const undoLinks = (value.undoLinks ?? {}) as Record<string, string | null>;
-  return {
+  const record: ChangeSetRecord = {
     version: 1, id: value.id, taskId: value.taskId, taskVersion: value.taskVersion, appliedAt: value.appliedAt,
     state: value.state as ChangeSetState, changes: changes as ChangeSetRecord['changes'], items, chain, broken: value.broken as string[], sources,
     ...(Object.keys(renamedFrom).length ? { renamedFrom } : {}),
@@ -120,4 +120,16 @@ export function readChangeSetRecord(value: unknown): ChangeSetRecord | null {
     ...(renamedAgain.length ? { renamedAgain } : {}),
     ...(Object.keys(undoLinks).length ? { undoLinks: { ...undoLinks } } : {})
   };
+  ownerBot: if (value.followUp !== undefined) {
+    const proof = value.followUp;
+    const change = changes[0];
+    if (changes.length !== 1 || change?.kind !== 'edit-task' || change.briefConsent || change.rowRevision
+      || change.relaySchedule || change.edit.kind !== 'date' || change.edit.marker !== '⏳' || !change.edit.date
+      || !change.edit.precise || !isRecord(proof) || (proof.created !== undefined && !Number.isFinite(proof.created))
+      || typeof proof.expected !== 'string' || !/^r:[0-9a-f]{64}$/u.test(proof.expected)) return null;
+    const issue = proof.issue;
+    if (issue !== undefined && issue !== 'changed' && issue !== 'duplicate' && issue !== 'unverified' && issue !== 'unchanged' && issue !== 'unavailable') return null;
+    record.followUp = { expected: proof.expected, ...(issue ? { issue } : {}) };
+  }
+  return record;
 }

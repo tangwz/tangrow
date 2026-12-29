@@ -10,6 +10,7 @@ import type { Change, ChangeSetRecord, EditTaskChange, EngineHost, PauseReason }
 
 export interface TaskCard {
   id: string;
+  tomorrow?: 'confirmed' | 'history' | 'expired' | NonNullable<ChangeSetRecord['followUp']>['issue'];
   proposalId?: string;
   deadline?: number;
   appliedAt?: number;
@@ -134,7 +135,7 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
     if (!entry || entry.source !== 'bot' || !engine.ownDevice(entry)) return;
     const { record } = entry;
     const allowed = accessCheck();
-    if (record.state !== 'applied' || record.taskId !== 'edit-task' || !visible(record.changes, false, allowed)) return;
+    if (record.followUp || record.state !== 'applied' || record.taskId !== 'edit-task' || !visible(record.changes, false, allowed)) return;
     const active = host.taskNow && taskWindowOpen(record, host.taskNow());
     const rows = new Map<string, EditTaskChange>();
     const targets = new Set<string>();
@@ -225,20 +226,27 @@ export function taskReview(engine: EngineRuntime, host: EngineHost, canRead: (pa
       for (const entry of engine.changeSets().reverse()) {
         const { record } = entry;
         if (entry.source !== 'bot' || !['edit-task', 'complete-project'].includes(record.taskId) || !engine.ownDevice(entry)
-          || record.state === 'applying' || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
+          || record.state === 'applying' || record.id === engine.savingTomorrow || (record.state === 'undoing' && record.taskId !== 'edit-task')) continue;
         const edits = history(record, allowed).flatMap(change => {
           if (change.kind !== 'edit-task') return [];
           const item = record.items[change.id];
           return [{ change, restored: item?.undo === 'done', paused: item?.status !== 'done',
             skipped: item?.undo === 'skipped', reason: item?.status === 'paused' ? item.pause : undefined }];
         });
-        if (record.taskId === 'edit-task' && !edits.length) continue;
+        if (record.taskId === 'edit-task' && !edits.length && !record.followUp) continue;
         const change = record.changes[0];
         const project = change?.kind === 'set-property' ? { target: change.target, changeId: change.id,
           paused: record.items[change.id]?.status !== 'done', skipped: record.items[change.id]?.undo === 'skipped' } : undefined;
         const appliedAt = Date.parse(record.appliedAt);
+        const undoable = (!!edits.length || !!project) && engine.undoable(entry);
+        let tomorrow: TaskCard['tomorrow'] = record.followUp && (record.followUp.issue ?? 'confirmed');
+        if (tomorrow && engine.history?.readable === false) tomorrow = 'history';
+        else if (tomorrow && !edits.length) tomorrow = 'unavailable';
+        else if (tomorrow && record.state === 'applied' && !edits[0]!.paused && !undoable)
+          tomorrow = host.taskNow && !taskWindowOpen(record, host.taskNow()) ? 'expired' : 'unavailable';
         cards.push({ id: record.id, deadline: record.state === 'undoing' ? undefined : appliedAt + UNDO_WINDOW_MS + 1,
-          appliedAt, proposalId: entry.proposalId, state: record.state, edits, project, undoable: engine.undoable(entry),
+          ...(tomorrow ? { tomorrow } : {}),
+          appliedAt, proposalId: entry.proposalId, state: record.state, edits, project, undoable,
           retryable: record.taskId === 'edit-task' && engine.retryable(entry) });
       }
       for (const entry of engine.proposals()) {

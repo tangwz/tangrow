@@ -2,6 +2,7 @@ import { dayKey } from '../model';
 import { dateInputValue, taskList, type TaskItem, type TaskListId } from '../task-lists';
 import { TASK_LINE } from '../task-tools';
 import type { TaskEdit } from '../task-edit';
+import { FollowActions, reviewTask } from './follow-action';
 import type { Briefs } from './briefs';
 import type { BotHost } from './host';
 import { ordinaryNotes, taskKey } from './setup';
@@ -239,6 +240,7 @@ export class FollowUps extends EventTarget {
       this.release?.();
       this.release = this.check = undefined;
       this.session = token;
+      this.actions.last = undefined;
       this.invalidate();
       this.records.clear();
       if (!this.choice) this.moves = [];
@@ -358,8 +360,9 @@ export class FollowUps extends EventTarget {
     if (!this.visible || this.deferred || this.briefs.settings.questions === false) return;
     return this.empty.find(project => project.path === this.project);
   }
+  get tasks() { return this.host.ui?.tasks; }
   async completeProject(project: EmptyProject) {
-    const tasks = this.host.ui?.tasks;
+    const tasks = this.tasks;
     if (!this.visible || !this.session || !project.target || !this.empty.some(p => p.path === project.path && p.target === project.target) || !tasks?.completeProject) return false;
     await tasks.completeProject(project.target, this.session);
     return true;
@@ -387,13 +390,11 @@ export class FollowUps extends EventTarget {
     return !!clock && this.lookup(row)?.raw === row.raw
       && !!scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw && r.list === row.list);
   }
-  async review(row: Follow, edit: TaskEdit) {
-    const tasks = this.host.ui?.tasks;
-    if (!tasks || !this.current(row)) return false;
-    const { path, line, raw: original } = row;
-    const match = TASK_LINE.exec(original)!;
-    const request = { path, line, original, status: match[2]!, label: match[4]!, edit };
-    await tasks.submit(request);
-    return true;
+  review(row: Follow, edit: TaskEdit) { return reviewTask(this.tasks, row, edit, () => this.current(row)); }
+  readonly actions = new FollowActions();
+  tomorrow(row: Follow, day: string) {
+    const permit = this.check?.(), version = this.version;
+    return this.actions.capture(this.host, this.tasks, row, day, () => !!permit?.valid() && this.version === version
+      && this.current(row) && signal(this.lookup(row)!, this.today) === 'today', () => this.dispatchEvent(new Event('change')));
   }
 }

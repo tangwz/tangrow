@@ -256,7 +256,7 @@ export class LocalHistory {
       await this.commit(history);
     }
     const held = this.current?.history.changeSets.some(e => record(e) && record(e.record)
-      && this.held(String(e.record.id)) && ['applying', 'undoing'].includes(String(e.record.state)));
+      && (e.record.followUp || this.held(String(e.record.id))) && ['applying', 'undoing'].includes(String(e.record.state)));
     const clean = { ...snapshot, engine: shared };
     if (!held && this.current) clean.isolatedHistory = this.current.revision;
     else delete clean.isolatedHistory;
