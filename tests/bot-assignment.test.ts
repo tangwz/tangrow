@@ -74,6 +74,129 @@ test('choose and research do not write, persist a draft or extend access, even w
   }
   assert.equal(state.calls, 2);
 });
+for (const append of [false, true]) {
+  test('research only keeps the answer and sources in the main conversation after restart · ' + (append ? 'new preview' : 'existing task'), async t => {
+    const { assignments } = await import('../src/bot/view/assignments');
+    const { QuestionView } = await import('../src/bot/view/question');
+    const { ViewElement } = await import('./fixtures/bot-view');
+    const { bot, host, files, state, delegate, row } = await fixture();
+    const before = [...files];
+    const access = bot.grants;
+    const replies = [
+      { action: 'look', calls: [{ tool: 'search', query: 'Background' }] },
+      { action: 'look', calls: [{ tool: 'read', note: 'N1' }] },
+      { action: 'finish', complete: true, missing: '', blocks: [{ text: 'Research result', evidence: [{ note: 'N1', quote: 'Background' }] }] }
+    ];
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      return { usage: { input: 1, output: 2 }, json: replies[state.calls++] };
+    };
+    const goal = 'Prepare outline';
+    const draft = '/delegate ' + goal;
+    await bot.questions.load('main');
+    bot.questions.draft('main', draft);
+    const root = new ViewElement();
+    const ui = { setIcon() {}, language: () => 'en' } as unknown as NonNullable<BotHost['ui']>;
+    let opened = 0;
+    const close = assignments(root as unknown as HTMLElement, bot, ui, key => key, goal, row, false, undefined, draft, () => { opened++; });
+    const button = (name: string) => root.all().find(el => el.tag === 'button' && el.text === name);
+    await t.waitFor(() => assert.ok(button('Not this task')));
+    if (append) {
+      button('Not this task')!.click();
+      await t.waitFor(() => assert.ok(button('Create and start')));
+    } else assert.ok(button('Add tag and start'));
+    for (const label of ['Work ·', 'Always allow', 'With Always allow']) {
+      const control = root.all().find(el => el.tag === 'input' && el.parent!.text.startsWith(label))!;
+      Object.assign(control, { checked: true });
+      control.dispatchEvent(new Event('change'));
+    }
+    assert.equal(state.calls, 0);
+    const lookup = button('Research only · Once, no changes')!;
+    lookup.click();
+    lookup.click();
+    await t.waitFor(() => assert.ok(state.calls === 3 && !delegate.busy && !bot.questions.busy));
+    await bot.questions.flush();
+    close();
+    bot.stop();
+
+    const fresh = createBot(host)!;
+    const chat = new ViewElement();
+    const view = new QuestionView(chat as unknown as HTMLElement, ui, fresh.questions, key => key, assert.fail, assert.fail);
+    const thread = await fresh.questions.load('main');
+    assert.equal(thread.turns.length, 1);
+    assert.equal(thread.turns[0]?.question, goal);
+    assert.equal(thread.draft, '');
+    assert.match(chat.text, /Research result/);
+    assert.match(chat.text, /“Background”/);
+    assert.match(chat.text, /Work\/Topic.md · Read/);
+    assert.equal(opened, 1);
+    assert.doesNotMatch(root.text, /Research result/);
+    await fresh.delegate.restore();
+    assert.deepEqual(fresh.delegate.list, []);
+    assert.deepEqual(fresh.grants, access);
+    assert.deepEqual([...files], before);
+    assert.equal(state.calls, 3);
+    view.destroy();
+    fresh.stop();
+  });
+}
+
+test('research only rechecks the main thread before sending and never restores a peer-cleared conversation', async () => {
+  const { host, bot, delegate, row, state } = await fixture();
+  const q = bot.questions;
+  const draft = '/delegate Prepare outline';
+  await q.load('main');
+  q.draft('main', draft);
+  await q.flush();
+  const request = host.request!;
+  let cleared = false;
+  host.request = async (...args) => {
+    const peer = createBot(host)!;
+    cleared = await peer.questions.reviewClear()(true);
+    peer.stop();
+    return request(...args);
+  };
+  const plan = await delegate.preview('Prepare outline', row);
+  await assert.rejects(q.research('Prepare outline', draft, main => plan.decide('lookup', ['Work'], false, false, main)));
+  assert.equal(cleared, true);
+  assert.equal(state.calls, 0);
+  const current = await q.load('main');
+  assert.equal(current.draft, '');
+  assert.deepEqual(current.turns, []);
+  bot.stop();
+});
+
+test('stopping research discards a late reply and completing it preserves a different main draft', async () => {
+  const { host, bot, delegate, row, state } = await fixture();
+  const q = bot.questions;
+  const draft = '/delegate Prepare outline';
+  await q.load('main');
+  q.draft('main', draft);
+  const run = async () => {
+    const plan = await delegate.preview('Prepare outline', row);
+    return q.research('Prepare outline', draft, main => plan.decide('lookup', ['Work'], false, false, main));
+  };
+  const request = host.request!;
+  host.request = async (...args) => {
+    const reply = await request(...args);
+    q.stop();
+    return reply;
+  };
+  await assert.rejects(run());
+  assert.equal((await q.load('main')).draft, draft);
+  host.request = request;
+  q.draft('main', 'New draft', ['Extra/B.md']);
+  await run();
+  bot.stop();
+  const fresh = createBot(host)!;
+  const thread = await fresh.questions.load('main');
+  assert.equal(thread.draft, 'New draft');
+  assert.deepEqual(thread.selected, ['Extra/B.md']);
+  assert.equal(thread.turns.length, 1);
+  assert.equal(state.calls, 2);
+  fresh.stop();
+});
+
 test('existing and appended assignments each require fresh grants and undo exactly across reload', async () => {
   for (const append of [true, false]) {
     const { files, delegate, row, bot, host } = await fixture();

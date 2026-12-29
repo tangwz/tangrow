@@ -12,7 +12,7 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string) {
+  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string, showMain?: () => void) {
   parent.addClass('tangrow-bot-assignments');
   const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
@@ -131,28 +131,30 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         start.disabled = find.disabled = true;
         const waiting = reset();
         note(parent, t('Working')).setAttribute('role', 'status');
-        button(parent, t('Stop'), () => { service.cancel(); list(); });
+        button(parent, t('Stop'), () => { if (lookup) bot.questions.stop(); else service.cancel(); list(); });
         try {
+          if (lookup) {
+            await bot.questions.research(plan.step ? stepLabel(t, plan.step) : goal, draft, main => plan.decide('lookup', [...extra], false, false, main));
+            if (waiting === revision) showMain?.();
+            return;
+          }
           const typedAnswer = reply?.source === 'typed' ? reply.text : undefined;
-          const capture = !lookup && typedAnswer && resume ? bot.facts?.capture() : undefined;
-          const result = await plan.decide(lookup ? 'lookup' : access.mode, [...extra], includeDraft, access.background);
-          if (draft && (result.draft || result.answer?.blocks.length) && bot.established) {
+          const capture = typedAnswer && resume ? bot.facts?.capture() : undefined;
+          const result = await plan.decide(access.mode, [...extra], includeDraft, access.background);
+          if (draft && result.draft && bot.established) {
             const original = draft;
             draft = undefined;
             void bot.questions.load('main').then(thread => {
               if (bot.established && thread.draft === original) bot.questions.draft('main', '', []);
             }).catch(() => {});
           }
-          if (waiting !== revision) return;
-          if (result.draft) {
-            detail(result.draft);
-            const current = revision;
-            if (capture && typedAnswer && result.draft.state === 'returned' && result.draft.outcome?.state === 'done' && result.draft.outcome.requests) {
-              const recorded = await capture(typedAnswer, { ...patch, original: patch.after }).catch(() => undefined);
-              if (recorded && current === revision && service.list.includes(result.draft) && parent.isConnected) factNotice(parent, bot, t, recorded);
-            }
+          if (waiting !== revision || !result.draft) return;
+          detail(result.draft);
+          const current = revision;
+          if (capture && typedAnswer && result.draft.state === 'returned' && result.draft.outcome?.state === 'done' && result.draft.outcome.requests) {
+            const recorded = await capture(typedAnswer, { ...patch, original: patch.after }).catch(() => undefined);
+            if (recorded && current === revision && service.list.includes(result.draft) && parent.isConnected) factNotice(parent, bot, t, recorded);
           }
-          else if (result.answer) { reset(); show(result.answer); button(parent, listTitle, list); }
         } catch {
           if (waiting === revision) { reset(); fail(); button(parent, listTitle, list); }
         }

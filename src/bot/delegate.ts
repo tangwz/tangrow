@@ -11,7 +11,7 @@ import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
 import { drafts, copySchedules, markOpened, persist, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
-import { runLoop } from './loop';
+import { runLoop, type LoopRequest } from './loop';
 import { requestWithUsage } from './budget';
 import { connections, folderOptions, ordinaryNotes } from './setup';
 import { covers, load, lookupFolders, validFolder, type Authorization } from './store';
@@ -348,7 +348,9 @@ export class Delegate extends EventTarget {
       }
       return current.notes.size === ctx.notes.size && [...ctx.notes.keys()].every(path => current.notes.has(path));
     };
-    const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false, background = false) => this.exclusive(async signal => {
+    const decide = (mode: 'lookup' | 'once' | 'always', selection: string[], includeDraft = false, background = false,
+      main?: Pick<LoopRequest, 'signal' | 'verifyThread'>) => this.exclusive(async signal => {
+      if (main) signal = AbortSignal.any([signal, main.signal]);
       if (auto) signal = auto.signal = AbortSignal.any([signal, auto.signal]);
       const log = this.capture();
       const chosen = [...new Set(selection)];
@@ -386,11 +388,15 @@ export class Delegate extends EventTarget {
         return { draft: item };
       }
       const before = resume ? patch.after : patch.original;
-      if (snapshot !== undefined) {
-        if (await port.overview(overview) !== snapshot) fail();
-      } else await port.apply({ kind: 'verify', patch: { ...patch, append: undefined, original: before, after: before } }, target, fresh);
-      if (!fresh()) fail();
       const lookup = mode === 'lookup';
+      const verify = async (check = valid, readOnly = lookup) => {
+        if (!check()) fail();
+        if (readOnly && snapshot !== undefined) {
+          if (await port.overview(overview) !== snapshot) fail();
+        } else await port.apply({ kind: 'verify', patch: readOnly ? { ...patch, original: before, after: before, append: undefined } : patch }, target, check);
+        if (!check()) fail();
+      };
+      await verify(fresh, true);
       const active = this.list.find(d => d.patch.path === patch.path && (d.patch.line === patch.line
         || (patch.append && d.patch.append && d.state === 'decision' && d.goal === goal))
         && d.patch.after === patch.after && d.state !== 'filed');
@@ -437,13 +443,6 @@ export class Delegate extends EventTarget {
         if (!valid()) fail();
         if (mode === 'always' && chosen.length) grants = this.extend(connection, chosen, background === true);
       }
-      const verify = async () => {
-        if (!valid()) fail();
-        if (lookup && snapshot !== undefined) {
-          if (await port.overview(overview) !== snapshot) fail();
-        } else await port.apply({ kind: 'verify', patch: lookup ? { ...patch, original: before, after: before, append: undefined } : patch }, target, valid);
-        if (!valid()) fail();
-      };
       // Approval to edit a row never expands permission to send linked titles.
       const access = new LookupAccess(host, () => valid() ? scope : null, signal);
       const links = new VaultLinks(access.index.notes);
@@ -467,6 +466,7 @@ export class Delegate extends EventTarget {
         source: reply.source, answer: reply.source === 'option' ? answer : undefined
       }) : '';
       const outcome = await runLoop({
+        verifyThread: main?.verifyThread,
         onAccess: active => { tools = active; },
         onProgress: auto ? record => {
           if (!signal.aborted && valid() && item.preparation) {
