@@ -35,10 +35,30 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw Error('Organizing history changed or could not be verified. Reload Tangrow.');
 }
 
-function checkHistory(r: PrivateRuns) {
-  check(record(r) && Array.isArray(r.proposals) && Array.isArray(r.changeSets)
-    && (r.pendingLog === undefined || Array.isArray(r.pendingLog))
+const runLists = (r: Record<string, unknown>) => Array.isArray(r.proposals) && Array.isArray(r.changeSets);
+export const readableRuns = (r: unknown) => record(r) && r.version === ENGINE_RUNS_VERSION && runLists(r);
+
+function checkPrivateLists(r: PrivateRuns) {
+  check((r.pendingLog === undefined || Array.isArray(r.pendingLog))
     && (r.assignmentReceipts === undefined || Array.isArray(r.assignmentReceipts)));
+}
+
+export class UnreadableHistory {
+  readonly verified = false;
+  readonly readable = false;
+  constructor(private last: Snapshot | null, private readonly read: () => Promise<unknown>) {}
+  requireReadable() { check(this.readable); }
+
+  async save<T extends Snapshot>(snapshot: T, target: 'bot' | 'both' | undefined, write: (s: T) => Promise<void>) {
+    check(snapshot.engine && target === undefined);
+    // Sync may temporarily remove the file. Never put back an older copy over a newer one.
+    this.last = (await this.read() as Snapshot | null) ?? this.last;
+    // Even a readable replacement belongs to the next load, not this empty runtime.
+    const clean = { ...snapshot };
+    if (this.last && Object.hasOwn(this.last, 'engine')) clean.engine = this.last.engine;
+    else delete clean.engine;
+    await write(clean);
+  }
 }
 
 function join(shared: StoredRuns, history: PrivateRuns): StoredRuns {
@@ -79,7 +99,7 @@ export class LocalHistory {
   private current?: Checkpoint;
   private readonly name: string;
   private readonly verifyOnly = new Set<string>();
-  private fallback?: { read: () => Promise<unknown>; unreadable: boolean };
+  private fallback?: { read: () => Promise<unknown>; readable: true } | UnreadableHistory;
   constructor(private readonly factory: IDBFactory | undefined, vault: string, readonly active: () => boolean, private readonly device: () => string) {
     this.name = 'tangrow:history:v1:' + vault;
   }
@@ -144,7 +164,8 @@ export class LocalHistory {
       check(this.current?.version === 1 && typeof this.current.revision === 'string'
         && this.current.device === this.device() && this.current.device !== 'local');
       const local = this.current.history;
-      checkHistory(local);
+      check(record(local) && runLists(local));
+      checkPrivateLists(local);
       check(local.proposals.every(proposal) && local.changeSets.every(change));
       check(Object.keys(local).every(key => ['proposals', 'changeSets', 'assignmentReceipts', 'pendingLog', 'legacyBotRecoveryOnly'].includes(key)));
     }
@@ -182,42 +203,30 @@ export class LocalHistory {
   }
 
   get verified() { return !this.fallback; }
-  get readable() { return !this.fallback?.unreadable; }
+  get readable() { return this.fallback?.readable ?? true; }
   requireReadable() { check(this.readable); }
 
   /** Only expose ordinary records if we can safely separate them from Bot's. */
   setAside(saved: Snapshot | null, read: () => Promise<unknown>): StoredRuns | undefined {
     try {
       const ordinary = saved?.engine == null ? undefined : this.separate(saved.engine).shared;
-      this.fallback = { read: async () => await read() ?? saved, unreadable: false };
+      this.fallback = { read: async () => await read() ?? saved, readable: true };
       return ordinary;
     } catch {
-      // Sync may temporarily remove the file. Never put back an older copy over a newer one.
-      let last: unknown = saved;
-      this.fallback = { unreadable: true, read: async () => {
-        last = await read() ?? last;
-        return last;
-      } };
+      this.fallback = new UnreadableHistory(saved, read);
       return undefined;
     }
   }
 
   private separate(runs: StoredRuns) {
-    check(runs.version === ENGINE_RUNS_VERSION);
-    checkHistory(runs);
+    check(readableRuns(runs));
+    checkPrivateLists(runs);
     return split(runs);
   }
 
   private async saveAround<T extends Snapshot>(snapshot: T, engine: StoredRuns, write: (s: T) => Promise<void>, read: () => Promise<unknown>) {
     // Read again: the owning device may have moved its records out, or synced new ones in.
     const disk = await read() as Snapshot | null;
-    if (!this.readable) {
-      // Even a readable replacement belongs to the next load, not this empty runtime.
-      const clean = { ...snapshot };
-      if (disk && Object.hasOwn(disk, 'engine')) clean.engine = disk.engine;
-      else delete clean.engine;
-      return write(clean);
-    }
     let history = disk?.engine && this.separate(disk.engine).history;
     // This device already made its durable copy and was interrupted before cleaning up. Finish the
     // cleanup, or changed plugin data would no longer match that copy on the next load.
@@ -235,7 +244,8 @@ export class LocalHistory {
    * database rejected it after data.json already contained the intent. */
   async save<T extends Snapshot>(snapshot: T, target: 'bot' | 'both' | undefined, write: (s: T) => Promise<void>) {
     if (this.fallback) {
-      check(snapshot.engine && target !== 'bot' && (this.readable || target === undefined));
+      if (!this.fallback.readable) return this.fallback.save(snapshot, target, write);
+      check(snapshot.engine && target !== 'bot');
       return this.saveAround(snapshot, snapshot.engine, write, this.fallback.read);
     }
     check(snapshot.engine && !this.current?.migrating);
