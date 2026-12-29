@@ -1,0 +1,42 @@
+{
+  "waiting": [
+    [["brief","waiting"], {"sources":["Club/Plan.md","Club/Capture.md"],"pages":[],"id":"9dc6e54c-49f7-489b-b60a-1118a3a7f829","brief":{"planId":"bfca0e27-10e2-465a-aa64-ea16adb17d08","day":"2026-12-26","consent":"2db606a0-57cb-407c-8853-3d58dd751ca9","tasks":[{"key":"[\"Club/Plan.md\",0]","title":"Send invitations","raw":"- [ ] Send invitations 📅 2026-12-26","planned":null,"due":"2026-12-26","overdue":false,"current":true,"group":"urgent","planToday":false,"completed":{"path":"Club/Capture.md","quote":"I sent the invitations.","revision":"sample-v1"}},{"key":"[\"Club/Plan.md\",1]","title":"Choose a book","raw":"- [ ] Choose a book 📅 2026-12-26","planned":null,"due":"2026-12-26","overdue":false,"current":true,"group":"urgent","planToday":true}],"first":{"row":{"path":"Club/Plan.md","line":1,"original":"- [ ] Choose a book 📅 2026-12-26"},"text":"List three titles","day":"2026-12-26","consent":"2db606a0-57cb-407c-8853-3d58dd751ca9","version":"c6471889-ea51-4d46-815d-ac4ff8aa3ab7"}}}]
+  ],
+  "latest": [
+    [["brief","latest"], {"planId":"bfca0e27-10e2-465a-aa64-ea16adb17d08","day":"2026-12-26","consent":"2db606a0-57cb-407c-8853-3d58dd751ca9","tasks":[{"key":"[\"Club/Plan.md\",0]","title":"Send invitations","raw":"- [ ] Send invitations 📅 2026-12-26","planned":null,"due":"2026-12-26","overdue":false,"current":true,"group":"urgent","planToday":false,"completed":{"path":"Club/Capture.md","quote":"I sent the invitations.","revision":"sample-v1"}},{"key":"[\"Club/Plan.md\",1]","title":"Choose a book","raw":"- [ ] Choose a book 📅 2026-12-26","planned":null,"due":"2026-12-26","overdue":false,"current":true,"group":"urgent","planToday":true}],"first":{"row":{"path":"Club/Plan.md","line":1,"original":"- [ ] Choose a book 📅 2026-12-26"},"text":"List three titles","day":"2026-12-26","consent":"2db606a0-57cb-407c-8853-3d58dd751ca9","version":"c6471889-ea51-4d46-815d-ac4ff8aa3ab7"},"preparedAt":1798246800000,"unread":true}]
+  ],
+  "legacyBrief": [
+    ["usage/2026-12-26", {"count":2,"tokens":11,"reported":1,"brief":true,"reservation":"earlier"}]
+  ],
+  "legacy": [
+    ["usage/2026-12-26", {"count":2,"tokens":11,"reported":1}]
+  ],
+  "knowledge": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":3,"mirrored":1}],
+    [["budget","2026-12-26"], {"used":1,"knowledge":1,"brief":false}]
+  ],
+  "reported": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":3,"mirrored":1}],
+    [["budget","2026-12-26"], {"used":1,"knowledge":1,"brief":false,"tokens":17,"reported":1}]
+  ],
+  "reserved": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":4,"mirrored":2,"brief":true,"ownerBrief":true}],
+    [["budget","2026-12-26"], {"used":2,"knowledge":1,"brief":true,"tokens":17,"reported":1,"reservation":"36846474-b0a4-4a29-a142-3f3530a3eef7"}]
+  ],
+  "pending": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":4,"mirrored":2,"brief":true,"ownerBrief":true}],
+    [["budget","2026-12-26"], {"used":2,"knowledge":1,"brief":true,"tokens":17,"reported":1,"reservation":"36846474-b0a4-4a29-a142-3f3530a3eef7","retry":{"reason":"local-files","from":"36846474-b0a4-4a29-a142-3f3530a3eef7","scope":"fixture-scope","due":1798246860000}}]
+  ],
+  "claimed": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":4,"mirrored":2,"brief":true,"ownerBrief":true}],
+    [["budget","2026-12-26"], {"used":2,"knowledge":1,"brief":true,"tokens":17,"reported":1,"reservation":"36846474-b0a4-4a29-a142-3f3530a3eef7","retry":{"reason":"local-files","from":"36846474-b0a4-4a29-a142-3f3530a3eef7","scope":"fixture-scope","due":1798246860000,"claim":"5bb3cf27-e15d-4fe9-9baa-9335d49bde4e"}}]
+  ],
+  "retried": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":5,"mirrored":3,"brief":true,"ownerBrief":true}],
+    [["budget","2026-12-26"], {"used":3,"knowledge":1,"brief":true,"tokens":17,"reported":1,"reservation":"70f531fc-e6d0-4e8f-9add-9a0a160c7063","retried":true}]
+  ],
+  "manual": [
+    ["usage/2026-12-26", {"tokens":11,"reported":1,"count":5,"mirrored":3,"brief":true,"ownerBrief":true}],
+    [["budget","2026-12-26"], {"used":3,"knowledge":1,"brief":true,"tokens":17,"reported":1,"reservation":"70f531fc-e6d0-4e8f-9add-9a0a160c7063","retried":true,"manual":true}]
+  ]
+}
