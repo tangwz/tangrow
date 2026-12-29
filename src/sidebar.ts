@@ -90,6 +90,7 @@ export class TangrowSidebar extends ItemView {
   private navButtons = new Map<WorkbenchTab, HTMLButtonElement>();
   private unsubscribe?: () => void;
   private statusBarObserver?: ResizeObserver;
+  private stopWatchingWindow?: () => void;
   private dismissCreateMenu?: (restoreFocus?: boolean) => void;
   private unsubscribeComposer?: () => void;
   private refreshSection: (state: Snapshot) => void = () => undefined;
@@ -445,6 +446,8 @@ export class TangrowSidebar extends ItemView {
     this.unsubscribeAccess?.();
     this.gate?.dispose();
     this.isMounted = false;
+    this.stopWatchingWindow?.();
+    this.stopWatchingWindow = undefined;
     this.statusBarObserver?.disconnect();
     this.statusBarObserver = undefined;
     this.workbenchCards.pause();
@@ -463,6 +466,8 @@ export class TangrowSidebar extends ItemView {
   }
 
   private observeStatusBar(): void {
+    // Obsidian moves the same content element between windows without reopening the view.
+    this.stopWatchingWindow ??= this.contentEl.onWindowMigrated?.(() => this.observeStatusBar());
     this.statusBarObserver?.disconnect();
     this.statusBarObserver = observeStatusBar(this.contentEl);
   }

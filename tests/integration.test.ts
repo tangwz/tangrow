@@ -1548,6 +1548,65 @@ test('sidebar measures its own window status bar and stops observing on close', 
   assert.ok(disconnected);
 });
 
+test('moving the sidebar releases the old status bar and follows the new window until close', async () => {
+  const { plugin } = createPlugin();
+  const view = new harness.TangrowSidebar({}, plugin);
+  const properties = new Map<string, string>();
+  const migrations = new Set<() => void>();
+  function owner(height?: number) {
+    const bar = height === undefined ? null : { getBoundingClientRect: () => ({ height }) };
+    const listeners = new Set<() => void>();
+    class Observer {
+      constructor(private readonly measure: () => void) {}
+      observe(target: unknown) { assert.equal(target, bar); listeners.add(this.measure); }
+      disconnect() { listeners.delete(this.measure); }
+    }
+    return {
+      defaultView: { ResizeObserver: Observer },
+      querySelector: (selector: string) => selector === '.status-bar' ? bar : null,
+      resize(next: number) { height = next; listeners.forEach(measure => measure()); },
+      listeners
+    };
+  }
+  const main = owner(27);
+  const content = Object.assign(new EventTarget(), {
+    empty() {},
+    ownerDocument: main,
+    style: { removeProperty: (name: string) => properties.delete(name), setProperty: properties.set.bind(properties) },
+    onWindowMigrated(listener: () => void) {
+      migrations.add(listener);
+      return () => migrations.delete(listener);
+    }
+  });
+  function moveTo(doc: typeof main) {
+    content.ownerDocument = doc;
+    [...migrations].forEach(listener => listener());
+  }
+  const padding = () => properties.get('--tangrow-status-bar-height');
+  view.contentEl = content;
+  view.observeStatusBar();
+  assert.equal(padding(), '27px');
+  moveTo(owner());
+  assert.equal(padding(), undefined);
+  main.resize(51);
+  assert.equal(padding(), undefined);
+  assert.equal(main.listeners.size, 0);
+  const second = owner(19);
+  moveTo(second);
+  assert.equal(padding(), '19px');
+  second.resize(23);
+  assert.equal(padding(), '23px');
+  moveTo(main);
+  assert.equal(second.listeners.size, 0);
+  assert.equal(padding(), '51px');
+  view.observeStatusBar();
+  assert.equal(main.listeners.size, 1);
+  assert.equal(migrations.size, 1);
+  await view.onClose();
+  assert.equal(main.listeners.size, 0);
+  assert.equal(migrations.size, 0);
+});
+
 class StudioElement extends EventTarget {
   value = '';
   isConnected = true;
