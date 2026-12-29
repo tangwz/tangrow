@@ -6,6 +6,14 @@ import type { Turn } from '../threads';
 import type { Translate } from './labels';
 import { button, note } from './controls';
 
+export function questionForMemory(turn?: Turn, now?: number) {
+  try {
+    if (turn?.outcome?.state === 'done' && !turn.selected.length && !turn.outcome.steps.some(step => step.suspicious)
+      && (now === undefined || turn.at <= now && turn.at > now - 7 * 86400000 && turn.outcome.requests > 0)) return turn.question.trim();
+  } catch { /* Incomplete history cannot supply a quote or a repeated preference. */ }
+  return '';
+}
+
 export function renderTurn(feed: HTMLElement, turn: Turn, host: ViewHost, t: Translate, q: Questions,
   statusLine: HTMLElement, error: () => void, retry: () => void) {
   const time = new Date(turn.at).toLocaleTimeString(host.language(), { hour: '2-digit', minute: '2-digit' });

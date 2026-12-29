@@ -40,26 +40,29 @@ export interface Thread {
 
 export function restoreDraft(thread: Thread, turn: Turn) {
   if (thread.edited || thread.draft || thread.selected.length || thread.turns.at(-1) !== turn) return;
-  thread.draft = turn.question;
+  thread.draft = turn.question ?? '';
   thread.selected = turn.selected.slice();
   thread.edited = true;
 }
 
+// Ordinary conversations save the entire array. If a recovered turn cannot
+// be displayed, keep its original for saving and retry the same view on redraw.
+export const recoveries = new WeakMap<Turn, { original: Turn; recovered: Turn }>();
+
 function recoverInterrupted(thread: Thread) {
-  for (const turn of thread.turns) {
-    if (!turn.outcome) {
-      const last = turn.progress;
-      const history = turn.history ?? {
-        steps: last ? [last] : [],
-        read: last?.sent.filter(part => part.how !== 'title') ?? [],
-        listed: last?.sent.filter(part => part.how === 'title') ?? []
-      };
-      turn.outcome = { state: 'stopped', blocks: [], missing: '', ...history,
-        requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 };
-      delete turn.history;
-      delete turn.progress;
+  for (const [index, turn] of thread.turns.entries()) {
+    if (turn?.outcome) continue;
+    try {
+      const { progress: last, history, ...question } = turn;
+      const read = last?.sent.filter(part => part.how !== 'title') ?? [];
+      const dispatch = history ?? { steps: last ? [last] : [], read, listed: last?.sent.filter(part => part.how === 'title') ?? [] };
+      const recovered: Turn = { ...question, selected: question.selected.slice(), outcome: { state: 'stopped', blocks: [], missing: '', ...dispatch,
+        requests: last?.step ?? 0, usage: { input: 0, output: 0 }, dropped: 0 } };
       restoreDraft(thread, turn);
-    }
+      const pair = { original: turn, recovered };
+      recoveries.set(turn, pair).set(recovered, pair);
+      thread.turns[index] = recovered;
+    } catch { /* Leave unreadable progress intact for the view. */ }
   }
 }
 
@@ -78,7 +81,8 @@ function adopt(entry: Entry, stored: Snapshot) {
   entry.unread = false;
   entry.baseline = baseline;
   // Composers hold this object. Text entered since the failed read is newer.
-  thread.turns.unshift(...previous.turns);
+  // A pending draft can save the adopted turns before their first render.
+  thread.turns.unshift(...previous.turns.map(turn => recoveries.get(turn)?.original ?? turn));
   if (thread.edited || thread.draft || thread.selected.length) return;
   thread.draft = previous.draft;
   thread.selected = previous.selected;
