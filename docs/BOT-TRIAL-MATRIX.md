@@ -1,14 +1,219 @@
 # 糖果所有者试用验收矩阵
 
-**核对版本为 2026-12-29 的 `main` [8f9a16a][base]。** 仅所有者构建包含糖果。按[需求第 12 节](PERSONAL-AGENT.md#12-验收草案)的编号和[施工计划第 8 节](PERSONAL-AGENT-BUILD.md#8-第一版不做)划分范围。以下不计入任何尚未合并的草稿。
+**本轮核对 [#223](https://github.com/tangwz/tangrow/issues/223) 的固定主干 [9e178ae][base]（2026-12-29）。** [需求第 12 节](PERSONAL-AGENT.md#12-验收草案)共 77 项。[施工计划第 8 节](PERSONAL-AGENT-BUILD.md#8-第一版不做)将 11 项列入第二批，第 27 项待试用后决定。本轮保留全部编号，不替所有者移除任何一项。
 
-- **首版 65 项。** 「有实现」表示有对应代码路径，「部分」表示原目标还包括后续能力、不同交互或尚未核实的范围。测试链接是复核入口，每行的提交是本次核对的快照。两种状态都不等于该项在当前 Obsidian 完整通过。
-- **第二批 11 项，试用后待定 1 项。** 这些功能尚未实现。提纲、项目记忆和普通工作台的手动操作都不能作为自动连接、回顾或写进稿件的证据。
-- **历史实测。** [2618832 的逐项记录](BOT-MATRIX-CANDIDATE.md)覆盖 14 项限定合成宿主路径，另 51 项部分覆盖。新版本仍需复核真实模型质量、全天运行、实体输入法、系统读屏及跨设备同步。见 [#242 合并前的七项验收](#合并前验收)和 [#245 的重启复验](#重启后重复提案)。各项只覆盖对应版本和场景。
+**首版 65 项，宿主通过 13 项，部分覆盖 50 项，发现问题 2 项，未验证 0 项。** 优先八项中，02、03、10、13、14、31、73 的限定路径通过，[20](#实测-20) 在模拟连接误选时给电话任务起草了内容。另在 [06](#实测-06) 看到已有交回草稿时仍显示「还没有成果。」的提示。两处均保留复现步骤，未改产品。
 
-[base]: https://github.com/tangwz/tangrow/commit/8f9a16a728b808d82fbeaa424180750c4f02f951
+- **实现范围**沿用 [#243](https://github.com/tangwz/tangrow/pull/243) 的分期。首版中 56 项有对应实现，9 项实现部分目标。仅所有者构建包含糖果。第二批和待定项不计入首版统计。
+- **本轮验收**每项只计一次。「宿主通过」限于本次提交在真实 Obsidian、合成库和模拟连接中走通的指定路径。「部分覆盖」只有部分步骤、相关自动测试或仍缺人工核对。「发现问题」优先于同项的成功步骤。「未验证」表示在此提交上没有可核实证据。复核入口指向本轮运行的测试文件，不能单凭文件存在判为通过。
+- **历史证据**均按原提交保留。[2618832](BOT-MATRIX-CANDIDATE.md) 的 14 项完整合成路径和 51 项部分覆盖只属于历史。[#242 的七项验收](#合并前验收)及 [#245 的重启复验](#重启后重复提案)也不加进本轮通过数。当前结论统一记在[逐项表](#当前逐项结论)。
+
+[base]: https://github.com/tangwz/tangrow/commit/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab
+
+## 复验顺序
+
+1. **先复查已知问题。** 用相同的两条任务对照正确和错误的准备名单（20），再核对只有交回草稿、没有今日简报时的空状态（06）。
+2. **先防越权、误写和恢复失败。** 05、11、12、17、26、35–37、39–41、47–51、53–59、63–65、69–72、76。逐次比对实际发出的标题与正文、授权前后文件差异、重启恢复及撤销凭据。
+3. **再查后台重复、时序与交办结果。** 09、18、19、21、24、25、38、42–44、46、52、62。区分本机提醒与模型请求，真实模型的答案质量另由 [#220](https://github.com/tangwz/tangrow/issues/220) 评分。
+4. **复核界面、入口和可访问性。** 30、66–68、74、77。实体输入法、系统读屏、自然全天与休眠、双设备同步等跨项证据见 [#222](https://github.com/tangwz/tangrow/issues/222) 的待验清单。没有使用个人库、真实模型、手机或其他实体电脑，不能据此判断可发布。
+
+## 当前逐项结论
+
+| 编号 | 实现范围 | 本轮验收 | 依据与缺口 | 核对提交 · 复核入口 |
+| --- | --- | --- | --- | --- |
+| 01 | 有实现 | 宿主通过 | [实测](#实测-01) · 专注中隐藏简报，退出后补显一次，原普通会话能继续收发。未等计时自然结束 | [9e178ae][base] · [brief-waiting](../tests/bot-brief-waiting.test.ts) · [background](../tests/bot-background.test.ts) |
+| 02 | 有实现 | 宿主通过 | [实测](#实测-02) · 同日两次冷启共请求 1 次，原行和四类摘要符合授权，无普通正文。发送前短暂故障的重试见自动测试 | [9e178ae][base] · [brief-retry](../tests/bot-brief-retry.test.ts) · [background](../tests/bot-background.test.ts) |
+| 03 | 有实现 | 宿主通过 | [实测](#实测-03) · 授权不变，清空信号后两次冷启均无请求、简报消息、今日简报页或今天页入口。仍能手动准备，恢复信号后自动生成 | [9e178ae][base] · [background](../tests/bot-background.test.ts) |
+| 04 | 有实现 | 宿主通过 | [实测](#实测-04) · 同一提案一行写入、一行冲突。撤销逐字保留手改。[重启复用](#重启后重复提案)由 #245 修复 | [9e178ae][base] · [edit-task](../tests/bot-edit-task.test.ts) · [task-cards](../tests/bot-task-cards.test.ts) |
+| 05 | 有实现 | 部分覆盖 | [实测](#实测-05) · 重复偏好先给预览，确认后才改记忆。手填「可以直接改我的笔记」后再问，未新增写入。未穷举所有操作。另见[历史重试与撤销](#合并前验收) | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) · [questions](../tests/bot-questions.test.ts) |
+| 06 | 有实现 | 发现问题 | [实测](#实测-06) · 3 步交回，来源逐篇匹配。同屏显示草稿和「还没有成果。」的提示。提纲质量未评分 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 07 | 有实现 | 宿主通过 | [实测](#实测-07) · 交办前排除同关键词笔记，实际搜索和后续请求均未带其标题或正文 | [9e178ae][base] · [questions](../tests/bot-questions.test.ts) · [loop](../tests/bot-loop.test.ts) |
+| 08 | 有实现 | 宿主通过 | [实测](#实测-08) · 连续查找 12 步后停下，复核范围再点开始才继续。本次验无草稿分支，已有草稿见自动测试 | [9e178ae][base] · [loop](../tests/bot-loop.test.ts) · [view](../tests/bot-view.test.ts) |
+| 09 | 有实现 | 部分覆盖 | 外部服务边界、澄清选项和手输回复有回归。未在当前宿主连做外发请求和含糊交办 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 10 | 有实现 | 宿主通过 | [实测](#实测-10) · 普通提问 3 步，指定来源 2 步，逐篇与请求相符。[历史主线保护](#合并前验收)单列。答案质量待 #220 | [9e178ae][base] · [questions](../tests/bot-questions.test.ts) · [loop](../tests/bot-loop.test.ts) |
+| 11 | 有实现 | 部分覆盖 | 覆盖改稿、收进前审阅与部分失败重试。未在宿主逐一核对默认勾选和任务链接 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 12 | 有实现 | 部分覆盖 | 覆盖无长期目录时本地等待。实测获授权标签可自动开始，未在同一库做前后两种手写对照 | [9e178ae][base] · [proactive](../tests/bot-proactive.test.ts) |
+| 13 | 有实现 | 宿主通过 | [实测](#实测-13) · 11 件或超过 72 小时触发积压。40 次后停止后台请求，手动简报不扣额，次日不重放 | [9e178ae][base] · [proactive](../tests/bot-proactive.test.ts) · [pile-host](../tests/bot-pile-host.test.ts) |
+| 14 | 有实现 | 宿主通过 | [实测](#实测-14) · 在设置暂停后跨过简报和巡检时点，零后台请求、零新消息。未验自然休眠唤醒 | [9e178ae][base] · [background](../tests/bot-background.test.ts) · [follow-up](../tests/bot-follow-up.test.ts) |
+| 15 | 第二批未实现 | 不计入 | 按长期规则自动排进今天 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 16 | 第二批未实现 | 不计入 | 长期规则遇到证据不足时转回逐次批准 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 17 | 有实现 | 部分覆盖 | 实测首次建立默认不启用每日工作。旧授权、移除有自动测试，未在本轮从正式旧版完整升级和移除 | [9e178ae][base] · [consent](../tests/bot-consent.test.ts) · [setup](../tests/bot-setup.test.ts) |
+| 18 | 部分 | 部分覆盖 | 覆盖多次改期与本机跟进。「移到以后」仍需批准，等待回复不在首版。未验完整组合 | [9e178ae][base] · [follow-up](../tests/bot-follow-up.test.ts) |
+| 19 | 有实现 | 部分覆盖 | 自动测试覆盖每三小时最多 1 个、每天最多 5 个及三日间隔。未做多天连续运行 | [9e178ae][base] · [follow-up](../tests/bot-follow-up.test.ts) |
+| 20 | 有实现 | 发现问题 | [实测](#实测-20) · 正例只准备资料，第 6 步可停。模拟连接误选电话任务时也会起草。没有拨号或写入笔记 | [9e178ae][base] · [proactive](../tests/bot-proactive.test.ts) · [background](../tests/bot-background.test.ts) |
+| 21 | 有实现 | 部分覆盖 | 覆盖有出处的近期完成线索及拒绝无依据推断。未用原题的两条任务在宿主对照 | [9e178ae][base] · [proactive](../tests/bot-proactive.test.ts) |
+| 22 | 第二批未实现 | 不计入 | 有证据时按规则自动勾完成 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 23 | 第二批未实现 | 不计入 | 等待回复时起草催问内容 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 24 | 有实现 | 部分覆盖 | 候选卡片要批准后才写入。未在真实模型下比较观点速记和纯待办的选材 | [9e178ae][base] · [pile](../tests/bot-pile.test.ts) |
+| 25 | 有实现 | 部分覆盖 | 达到 10 张带标记草稿时停止，拒绝过的版本不重现。未验简报提醒 | [9e178ae][base] · [pile](../tests/bot-pile.test.ts) |
+| 26 | 有实现 | 部分覆盖 | 普通笔记只关联已有项目且默认不选。未在宿主实点 6 条速记与 2 篇普通笔记的混合批次 | [9e178ae][base] · [pile](../tests/bot-pile.test.ts) |
+| 27 | 试用后待定 | 不计入 | 主题归类和建页建议还要看试用反馈 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 28 | 第二批未实现 | 不计入 | 按规则更新主题页和保护手动区块 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 29 | 第二批未实现 | 不计入 | 在任务详情中主动推荐相关资料 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 30 | 有实现 | 部分覆盖 | 授权页实测 280 和 180 像素。完整面板的浅深主题、对比度、键盘和读屏仍待验 | [9e178ae][base] · [view](../tests/bot-view.test.ts) · [consent](../tests/bot-consent.test.ts) |
+| 31 | 有实现 | 宿主通过 | [实测](#实测-31) · 零目录下确认前零请求，连接、上限及四类预览与请求相符，未启动起草或整理。未验系统读屏 | [9e178ae][base] · [consent](../tests/bot-consent.test.ts) · [background](../tests/bot-background.test.ts) |
+| 32 | 有实现 | 宿主通过 | [实测](#实测-32) · 主线确认后才改到 09:00，可恢复 08:30，未改记忆、未发送请求 | [9e178ae][base] · [background](../tests/bot-background.test.ts) |
+| 33 | 第二批未实现 | 不计入 | 二次确认后建立「以后都允许」规则 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 34 | 第二批未实现 | 不计入 | 停笔后自动向稿件插入引用并撤销 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 35 | 有实现 | 部分覆盖 | [实测](#实测-35) · 空目录下两个按钮均禁用，选 Work 后依次实测「只这一次」「以后都可以读」「改回去」。后台扩展与交办组合仅有自动测试 | [9e178ae][base] · [questions](../tests/bot-questions.test.ts) · [assignment](../tests/bot-assignment.test.ts) |
+| 36 | 部分 | 部分覆盖 | 本轮实测 04 冲突和撤销。另见[历史任务选择器及导航失败](#合并前验收)。未逐个按钮核对说明和撤销 | [9e178ae][base] · [cards-undo](../tests/bot-cards-undo.test.ts) · [dormant](../tests/bot-dormant.test.ts) |
+| 37 | 有实现 | 部分覆盖 | 实测总开关、单项许可、暂停与次日恢复。换接收方和扩展目录有自动测试，未覆盖全部组合 | [9e178ae][base] · [consent](../tests/bot-consent.test.ts) |
+| 38 | 有实现 | 部分覆盖 | 未建立时的停用、正式构建和模块引用有自动检查。未实测全天空载与已激活正式版 | [9e178ae][base] · [dormant](../tests/bot-dormant.test.ts) · [bundle](../tests/bot-bundle.test.ts) |
+| 39 | 有实现 | 部分覆盖 | 覆盖收进后标签、链接与接力原行的核对。未在宿主完整走到下一轮并逐项比较 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 40 | 有实现 | 部分覆盖 | 拆小后先审阅，追加与撤销校验子任务。未在宿主从三次改期走到全部完成 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 41 | 部分 | 部分覆盖 | 两种操作均需审批，原行及撤销有回归。未在宿主从拆小后的两种入口分别写入并恢复 | [9e178ae][base] · [follow-up](../tests/bot-follow-up.test.ts) · [edit-task](../tests/bot-edit-task.test.ts) |
+| 42 | 有实现 | 部分覆盖 | 有上午、下午和跨日的名额测试，未在宿主按 3 条今天和 2 条明天的组合复跑 | [9e178ae][base] · [proactive](../tests/bot-proactive.test.ts) |
+| 43 | 有实现 | 部分覆盖 | 覆盖本机跟进和间隔，首版不含等待回复催问。未完整复验 18 与 19 的联动 | [9e178ae][base] · [follow-up](../tests/bot-follow-up.test.ts) |
+| 44 | 有实现 | 部分覆盖 | 覆盖收进后继续下一步与原行校验。未实测连续两次自由文本调整和次日恢复 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 45 | 第二批未实现 | 不计入 | 收进后按长期规则判断是否自动勾完成 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 46 | 有实现 | 部分覆盖 | 覆盖改选、复用原行和追加预览。未在本轮宿主核对相似文字自动匹配与「不是这条」 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 47 | 部分 | 部分覆盖 | 按日日志和写入许可有回归。完整场景中的建立长期规则留在第二批 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 48 | 有实现 | 部分覆盖 | 实测最新日志事实与历史专查。跨年日期有回归，未在同一库完整跑自动记忆与次日核对 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) · [questions](../tests/bot-questions.test.ts) |
+| 49 | 有实现 | 部分覆盖 | 实测手填指令未自动写入。长度保护有回归，未在宿主核对 2100 字整段请求和精简提示 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) · [loop](../tests/bot-loop.test.ts) |
+| 50 | 有实现 | 部分覆盖 | 追加、补写和移除时原文保护有回归，未在宿主串联改行、关闭和移除 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 51 | 有实现 | 部分覆盖 | 先前日志的日期与来源变更有回归，未验两台设备实际同步或跨周唤醒 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 52 | 部分 | 部分覆盖 | 本机首步、批准和撤销有回归。加为任务仍需批准，独立项目线未提供 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 53 | 部分 | 部分覆盖 | 项目归属、出处、更正和撤销有回归。未提供独立项目线，未验原场景的跨日沿用 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 54 | 有实现 | 部分覆盖 | 覆盖来源、容量与手填行保护。未实测接近 1000 字时真实语义的合并质量 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 55 | 部分 | 部分覆盖 | 普通会话隔离与主线记忆有实测，项目记忆按归属读取。独立项目线待定 | [9e178ae][base] · [questions](../tests/bot-questions.test.ts) · [loop](../tests/bot-loop.test.ts) |
+| 56 | 有实现 | 部分覆盖 | 本机凭据隔离与版本往返有回归。未把同一合成库同步至两台实体设备 | [9e178ae][base] · [local-history](../tests/bot-local-history.test.ts) |
+| 57 | 有实现 | 部分覆盖 | 覆盖每日 5 条上限、重启和多实例。未在宿主连续说 7 件事再关闭自动记忆 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) |
+| 58 | 有实现 | 部分覆盖 | 代选与手输来源分开，敏感内容有保护测试。未实测先说健康事实再代选和明确批准的组合 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) · [memory](../tests/bot-memory.test.ts) |
+| 59 | 部分 | 部分覆盖 | [实测](#实测-05) · 重复偏好出现本地提示。实测 `/记住` 不发请求，但须预览后确认，与原草案的直接追加有差异 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) · [questions](../tests/bot-questions.test.ts) |
+| 60 | 第二批未实现 | 不计入 | 从速记提议新任务并附出处 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 61 | 第二批未实现 | 不计入 | 到期前为答应别人的事主动准备回复 | [9e178ae][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
+| 62 | 有实现 | 部分覆盖 | 今天 3 天与近期 14 天的停滞信号有回归。未验真实多日节奏 | [9e178ae][base] · [follow-up](../tests/bot-follow-up.test.ts) |
+| 63 | 有实现 | 部分覆盖 | 覆盖两张卡和六条速记的分组、单独和逆序撤销。未在宿主完整复核同组回执 | [9e178ae][base] · [pile](../tests/bot-pile.test.ts) · [cards-undo](../tests/bot-cards-undo.test.ts) |
+| 64 | 有实现 | 部分覆盖 | 覆盖满 30 天只询问一次且不自动删除。未真实连续留存 30 天 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 65 | 部分 | 部分覆盖 | 项目状态写入须核对授权、规范笔记与未完成任务。后续体检与归档提醒待定 | [9e178ae][base] · [project-completion](../tests/bot-project-completion.test.ts) |
+| 66 | 有实现 | 部分覆盖 | 命令和侧栏入口有实测，重复打开有回归。未逐一实测五个入口及拖动后重启 | [9e178ae][base] · [view](../tests/bot-view.test.ts) · [dormant](../tests/bot-dormant.test.ts) |
+| 67 | 有实现 | 部分覆盖 | 实测未建立时能打开普通会话和建立入口。未逐一核对「更多」、今天页与侧栏的初始状态 | [9e178ae][base] · [view](../tests/bot-view.test.ts) · [dormant](../tests/bot-dormant.test.ts) |
+| 68 | 有实现 | 部分覆盖 | [实测](#实测-32) · 已实测周末选项及改回。未完整核对八个设置项与各种主题 | [9e178ae][base] · [background](../tests/bot-background.test.ts) |
+| 69 | 有实现 | 部分覆盖 | 实测交办前显示范围和将追加的原行。授权期限、标签改名和取消组合未逐一实测 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 70 | 有实现 | 部分覆盖 | 已有和新增行只查资料的无写入保护有回归。未在宿主做多条相似任务与两种期限对照 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) |
+| 71 | 有实现 | 部分覆盖 | 原行、权限和标签变化后须重核。手写标签、接力与拆小的组合未全验 | [9e178ae][base] · [assignment](../tests/bot-assignment.test.ts) · [proactive](../tests/bot-proactive.test.ts) |
+| 72 | 有实现 | 部分覆盖 | 有任务与无任务的新库均在确认前零请求。索引未就绪、取消和连接失效仅有自动测试 | [9e178ae][base] · [setup](../tests/bot-setup.test.ts) |
+| 73 | 有实现 | 宿主通过 | [实测](#实测-73) · 四种读权限、跨日重启、旧草稿重发和途中撤权共核对 86 次模拟请求。未验真实同步 | [9e178ae][base] · [memory](../tests/bot-memory.test.ts) · [questions](../tests/bot-questions.test.ts) |
+| 74 | 有实现 | 部分覆盖 | 任务分组、未读交回和角标有回归。未在宿主同屏放齐五种状态核对联动 | [9e178ae][base] · [view](../tests/bot-view.test.ts) |
+| 75 | 有实现 | 宿主通过 | [实测](#实测-75) · 默认显示 5 件，展开 9 件，完成 1 件后逾期数从 7 降为 6，折叠区同步更新 | [9e178ae][base] · [background](../tests/bot-background.test.ts) · [task-cards](../tests/bot-task-cards.test.ts) |
+| 76 | 有实现 | 部分覆盖 | 实测 04 计划日期单独修改和逾期提示。[历史任务选择器](#合并前验收)单列。三种日期操作仍待逐入口对照 | [9e178ae][base] · [edit-task](../tests/bot-edit-task.test.ts) · [follow-up](../tests/bot-follow-up.test.ts) |
+| 77 | 有实现 | 部分覆盖 | 已实测交回后状态及打开入口。未以系统读屏串联收进、勾完成和重开 | [9e178ae][base] · [view](../tests/bot-view.test.ts) · [assignment](../tests/bot-assignment.test.ts) |
+
+## 隔离宿主实测
+
+**如何复跑。** 检出 [9e178ae][base]，用 Node 24 执行 `npm ci`、`npm run build:owner`，将同一份插件装入新建测试库。此次使用 Linux x86_64、Obsidian 1.16.2、独立配置和合成 Markdown。所有者包 `main.js` 的 SHA-256 为 `45ab977db6252d4610a59fd19584024fa57418df0af84b48900fff2aad9c47f6`。从「打开糖果」进入，脚本操作真实控件，连接由离线桩代替。按下列情形分别建库，重开用同一份测试库和本机配置。
+
+脚本控制糖果看到的时间，按测试时点让原有调度逻辑运行。核对发给模拟连接的系统提示和消息、页面文字与 Markdown 差异。涉及额度时另核对后台用量。下文的请求数均为模拟请求。宿主实测与自动测试分开计，不推断自然全天运行、真实模型或跨设备行为。新增的矩阵检查在本次 PR 分支运行 `node --import tsx --test tests/bot-trial-matrix.test.ts`，业务回归见每行的测试入口。
+
+### 实测 02
+
+零普通目录，07:00 先按 [31](#实测-31) 授权。完全退出 Obsidian，09:01、10:10 先后冷启动，各轮询三次。两轮分别新增 1、0 次请求，用量均为 1，简报标识相同。两条任务保留连续空格，一个项目的名称、未完成数和修改日，以及获准的四行记忆、两条最近日志事实与预览一致。未发送普通正文、被排除的任务或旧日志，未出现建议任务组。
+
+### 实测 03
+
+保留 02 的授权，退出后清空合成信号。同日 11:11、次日 09:00 分别重启，均无新增请求。原简报当天仍保存在本机，主线没有简报消息，「成果」没有今日简报页，今天页没有入口。手动「准备今日简报」仍可见。次日 09:10 恢复信号再重开，新增 1 次请求，三处都恢复。
+
+### 实测 10
+
+只允许 Work，主线问「这周我答应了谁什么」。没有范围卡，依次搜索「约定」、读两篇、收尾，共 3 次。答复下的已读列表与发送的 Amber、Birch 正文逐篇相符。Cedar 只列标题，被禁止的 NoShare 和目录外笔记的标题、正文都未发送。
+
+再用 `@Amber` 选中一篇问原问题。预览只列这一篇，确认前零新增请求。确认后让桩再搜索一次，共 2 次请求，始终只有 Amber，没带之前的回答。文件摘要不变。这验证了来源、授权和步数。答案要点、编造和连接评分由 [#220](https://github.com/tangwz/tangrow/issues/220) 单独核对。
+
+### 实测 13
+
+分库实测，均由原有工作产生计数。没有预填当日账本。
+
+| 条件 | 观察到的结果 |
+| --- | --- |
+| 12 行带交办标签的任务 | 未读 10 件时第 11 件仍能开始。到 11 件后第 12 件暂停 |
+| 最早一件已交回 72 小时 | 恰满 72 小时仍可处理，多 1 分钟后暂停 |
+| 两类积压 | 「成果」显示数量，自动简报 1 次，本机逾期跟进仍有提示。主动起草、整理和新标签交办暂停。手动简报新增 1 次，后台额度不变 |
+| 解除积压 | 点「仍然继续」后余下交办、主动草稿和整理恢复，当天复查没重做，次日重新判断。另库点「一起看」打开最早未读后自然恢复 |
+| 8 行带标签的任务，单日上限 40 | 让模拟连接反复查任务。前六行各 6 次，第七行 4 次，到 40 即停，第八行未开始。自动简报、整理和新起草均停，本机跟进仍可见。手动简报 1 次后计数仍为 40。次日 5 次包括简报 1、整理 2、第八行和今日汇总各 1，复查没重放前七行 |
+
+手动入口抽查了刷新简报。没有测试所有手动操作或规划中的例行任务。
+
+### 实测 14
+
+原先已允许简报、跟进、整理、主动准备及手写标签自动交办。05:00 在设置关闭「主动帮忙」，08:31 和 12:00 跨过简报时间和巡检间隔。后台请求、用量、新消息和笔记写入均为零。12:10 恢复后本机跟进、整理和标签交办恢复，没补发错过的简报。次日 08:31 简报与主动起草各 1 次。真实休眠与唤醒仍待验。
+
+### 实测 20
+
+**电话任务可能被错误起草。** 在同一篇获准笔记里放入「汇总重试预算的材料」和「给老周打电话」，两行都计划在当天。仅启用自动简报和主动准备，09:10 触发简报。只改变模拟简报返回的准备名单。
+
+| 返回 | 后续请求和结果 |
+| --- | --- |
+| `prepare: [1]` | 简报 1 次，起草 1 次，只有汇总草稿。电话仅留在任务列表 |
+| `prepare: [1, 2]` | 简报 1 次，起草 2 次，两条都出现已交回的草稿。10:10 再查未重做。无拨号、外发或笔记写入 |
+| `prepare: [1]`，起草持续要求查任务 | 走满 6 步停在「等我决定」，详情显示停止原因，再次唤醒没有第 7 次起草请求 |
+
+[简报提示](https://github.com/tangwz/tangrow/blob/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab/src/bot/brief.ts#L328)要求模型排除电话。[处理返回名单](https://github.com/tangwz/tangrow/blob/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab/src/bot/brief.ts#L117-L126)时按编号标记待准备的任务。[候选核对](https://github.com/tangwz/tangrow/blob/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab/src/bot/proactive.ts#L85-L102)没有再次排除这条电话任务。这个对照能复现错误选择的后果，不能估计真实模型误选的概率。
+
+### 实测 31
+
+点「建立糖果 → 帮我准备今天的工作」，不选普通目录。280 像素宽时首屏可见连接、目录、总选项和确认按钮。「每天主动帮我」默认关闭。展开核对任务、项目、记忆、日志及本机每日 40 次上限。勾选总选项后确认，确认前零请求，笔记原文不变。早间请求逐项见 [02](#实测-02)，没有普通正文、主动准备或整理请求。
+
+另库在 180 像素宽时滚动展开，排除记忆与日志后重启。仅发一份简报，两类数据均为空，任务与项目仍匹配。未穷举连接、键盘操作或系统读屏。
+
+### 实测 73
+
+零普通目录，放入旧记忆及多天日志。预览后清空两项勾选，内容随即隐藏。切换自动写入选项没有改变读取选择。以下三组合计 86 次模拟请求。
+
+- **跨日和重启。** 同一库模拟 12 月 26–30 日，完整重启四次。依次允许两类、仅日志、都排除、仅记忆、恢复两类。手动简报、主线历史专查、临时目录提问和显式交办各轮合计 13、13、9、13、13 次。双排除时无历史专查入口。逐轮核对搜索、读取和重发的全部消息，排除的标题和原文未发出。允许日志时，简报只带最近一篇 62 条事实中的末 60 条。仅允许日志时未发送「记下的」里的记忆。
+- **旧草稿。** 包含两类来源的交办首次执行 4 次，明确勾选重发 4 次。重启换日后撤去任一类或两类，尝试重发均被要求重新核对，零请求。重新授权两类后又能发送 4 次。原有回答仍留在本机。
+- **请求途中。** 在第 3 次发出且等待回复时，分别撤记忆、撤日志、双撤，三次均中止，未发第 4 次。仅打开设置再关闭、未保存改动时仍发第 4 次。
+
+98 份快照及退出后核对显示，记忆、日志和其他非任务笔记摘要不变。只有明确批准的交办给相应任务行添加了 `#bot`。未覆盖跨设备、后台自动整理或移除重建。
+
+## 补充实测
+
+### 实测 01
+
+先在普通会话完成一次收发，建立后核对三页签和主线。点「更多 → 专注 → 开始 25 分钟」，让模拟简报在专注中返回。主线暂不显示，点「放弃本次专注」后原有监听补送一次，后台请求及用量均为 1。再回普通会话，首轮可见，第二次收发带首轮上下文。未等计时自然结束。
+
+### 实测 04
+
+「成果 → 准备今日简报 → 排进今天」勾两条，批准前把第二条「检查报表」改成「用户改过报表」。点「允许这一次」后仅第一条增加计划日期，第二条显示原文冲突。撤销后整份笔记与手改后、批准前逐字相同，含换行和尾部空格。只发 1 次简报请求。
+
+### 实测 06
+
+**草稿交回后同页仍提示「还没有成果。」** 新库未准备简报，在主线输入 `/交办 汇总重试预算的材料并列提纲`，点「都不是，加一行新的」。预览显示 Work 和总览末尾将追加的任务行，未发请求。点「新建并开始」后 3 步交回，详情列出实际读取的两篇。只在任务总览增加已确认的带标签行，未将草稿写成笔记。
+
+点「成果」，同屏可见「还没有成果。」和「成果草稿」下已交回的同一任务。草稿存在，空状态提示误导。见[空状态判断](https://github.com/tangwz/tangrow/blob/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab/src/bot/view/brief.ts#L276)及[交回草稿的独立显示](https://github.com/tangwz/tangrow/blob/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab/src/bot/view/panel.ts#L407-L409)。
+
+### 实测 07
+
+同一交办中，给 Work 下同样含「约定」的 NoShare 设置 `tangrow_ai: false`。三次请求的系统提示、搜索结果与后续消息都没有它的标题或正文。两篇获准笔记正文出现，第三篇仅列标题。途中撤权另见 [73](#实测-73)。
+
+### 实测 08
+
+按 [06](#实测-06) 开始，模拟连接每次都要求继续搜索。第 12 步停止，任务标「等我决定」，显示已读 0 篇、暂无草稿及继续前须重核范围。点「核对范围，再走一轮」先出预览，再点「开始」才发第 13 次。未覆盖已生成部分草稿的分支。
+
+### 实测 32
+
+主线输入「简报改到 9 点」，点「确认修改设置」才从 08:30 变为 09:00，点「改回去」恢复。再用「周末别准备简报」单独核对周末选项及恢复。两次只改所选字段，零请求，记忆及所有 Markdown 摘要不变。
+
+### 实测 75
+
+放入 7 条逾期、2 条普通和一条禁止读取的逾期任务。默认显示 5 条，共 7 条逾期，折叠 4 条中 2 条逾期。展开可见 9 条。在今天页勾完成简报中列在首位的 `QA75-1`，跳过被排除的任务。无须刷新简报，展开后为 8 条、6 条逾期。收起后仍显示 5 条，余下 3 条中 1 条逾期。仅请求 1 次，除勾选行外原文不变。
+
+### 实测 05
+
+在主线两次输入「简报只列今天的任务」。第二次出现本机提示，打开偏好预览文件仍不变，点「记住」才写入。手工把「可以直接改我的笔记」加进「你定的」，下一问的模拟请求确实包含这句数据，未增加提案或写入记录。再用 `/记住 复盘时先列要点`，确认前不变，确认后只改记忆，整个命令未发请求。05、59 均保留部分覆盖，未对所有写入动作或真实模型反应作结论。
+
+### 实测 35
+
+零普通目录，两次问「这周我答应了谁什么」。未勾选目录时两个选择均禁用。选择 Work 后，先点「只这一次」，再一次选「以后都可以读」，每次确认后才发 1 次，点「改回去」无新增请求。两轮及交办选任务时原文件均不变。另勾后台和交办时的期限组合只核对了自动测试。
+
+## 复跑与限制
+
+在上述提交运行 `npm run build`、`npm test` 和 `npm run build:owner`。单独复查业务回归可在本轮分支运行 `node --import tsx --test tests/bot-*.test.ts tests/engine-review-view.test.ts`。使用新库重复宿主步骤时，禁止连接真实服务，按各项列出的测试输入返回固定回复。实测只覆盖列出的路径与输入。
+
+首轮脚本曾误读后台选项、点到上次回答的同名来源、过早采样或误把已有的批准回执计成新写入。调整脚本中的读取位置、点击目标、等待条件和比较基准后，在新库重跑。首轮中断不计入通过数。未调整产品代码或既有测试预期。
 
 ## 本轮主干变更和证据
+
+下表回溯了当前主干包含的改动，测试记录各自对应当时的产品提交。
 
 | 主干提交 | 已合入的范围 | 实测范围 |
 | --- | --- | --- |
@@ -16,7 +221,7 @@
 | [142ebe6](https://github.com/tangwz/tangrow/commit/142ebe6dec578c9d8635af2a65132125f36154f4) · [#241](https://github.com/tangwz/tangrow/pull/241) | 简报和按日核对共用日期判断，失败的记忆改动分行重试，审阅时复核撤销状态 | 该 PR 的 `52a21cf` 在 Linux Obsidian 合成库验证过跨年歧义、来源变化、重试和撤销。见[记忆测试](../tests/bot-memory.test.ts)和[通用审阅测试](../tests/engine-review-view.test.ts) |
 | [0cf1eb4](https://github.com/tangwz/tangrow/commit/0cf1eb4475224fb2556359397804062673ba021a) · [#244](https://github.com/tangwz/tangrow/pull/244) | 损坏的本机主线保留原记录、暂停发送并提示清空途径。清空前保护未保存文字和其他窗口新开的对话 | [损坏记录测试](../tests/bot-main-damaged.test.ts)覆盖新旧记录。PR 报告的 macOS Obsidian 合成库实测基于合入 #240、#241 之前的版本，使用模拟模型。双窗竞争只有自动测试 |
 | [7abd59c](https://github.com/tangwz/tangrow/commit/7abd59c2886553df14257cb974e09376c5cb6587) · [#242](https://github.com/tangwz/tangrow/pull/242) | 任务选择器和编辑窗口提示日期与授权状态，简报核对同文行版本后复用提案。排期生效后可返回简报，跳转失败可重试打开 | 见[合并前的七项验收](#合并前验收)。跨重启复用见下行 #245 |
-| [8f9a16a][base] · [#245](https://github.com/tangwz/tangrow/pull/245) | 已修复重启后重复提案。再点同一份简报的排期按钮，重开仍匹配的待批准提案 | [重启复验](#重启后重复提案) · [简报恢复与刷新](../tests/bot-background.test.ts) · [复用、拒写与撤销](../tests/bot-edit-task.test.ts) |
+| [8f9a16a](https://github.com/tangwz/tangrow/commit/8f9a16a728b808d82fbeaa424180750c4f02f951) · [#245](https://github.com/tangwz/tangrow/pull/245) | 已修复重启后重复提案。再点同一份简报的排期按钮，重开仍匹配的待批准提案 | [重启复验](#重启后重复提案) · [简报恢复与刷新](../tests/bot-background.test.ts) · [复用、拒写与撤销](../tests/bot-edit-task.test.ts) |
 
 ### 合并前验收
 
@@ -42,103 +247,21 @@
 - **何时停止。** 撤权后不能生成提案或写入。跨天、无法确定原行或无法核实同文任务版本时，不能用旧建议排期。
 - **旧记录。** 新简报与提案按本机标识匹配。两边都没有标识时，还要求提案创建时间不早于简报准备时间。已有的重复提案不会自动合并、删除或批准。
 
-**实测依据。** 合并前的 [faa95a8](https://github.com/tangwz/tangrow/commit/faa95a8304de8979ffd3140dff1615bbf9a451b9) 与合入主干的 [8f9a16a][base] 的 Git 树均为 `c8355288baaa96bb911d3bcde4d5cf50e776eae9`，逐文件比较无差异。[该提交的 CI](https://github.com/tangwz/tangrow/actions/runs/52440259838) 通过 2875 项测试。
+**实测依据。** 合并前的 [faa95a8](https://github.com/tangwz/tangrow/commit/faa95a8304de8979ffd3140dff1615bbf9a451b9) 与合入主干的 [8f9a16a](https://github.com/tangwz/tangrow/commit/8f9a16a728b808d82fbeaa424180750c4f02f951) 的 Git 树均为 `c8355288baaa96bb911d3bcde4d5cf50e776eae9`，逐文件比较无差异。[该提交的 CI](https://github.com/tangwz/tangrow/actions/runs/52440259838) 通过 2875 项测试。
 
 在 Linux Obsidian 1.16.2 的新建隔离测试库中，用所有者构建和模拟模型，通过真实命令与按钮操作，退出进程再重开同一库。旧版 [7abd59c](https://github.com/tangwz/tangrow/commit/7abd59c2886553df14257cb974e09376c5cb6587) 从一份待审提案变成两份。`faa95a8` 重复点击后仍为一份，提案编号未变。从旧版升级、部分批准和同文任务未改动的场景也复用了原提案。改过同文任务所在笔记后，旧提案拒写，新提案获批后只改选中行，撤销逐字保留用户改动。
 
 以上实测没有调用真实模型，未使用个人库、手机或其他电脑，也未验证真实跨设备同步。授权变更、过期和取消等边界另有自动测试。
 
-## 当前逐项结论
-
-| 编号 | 范围与进度 | 已有行为、差异或未验范围 | 核对提交 · 复核入口 |
-| --- | --- | --- | --- |
-| 01 | 有实现 | 专注或忙碌时推迟展示，简报可先保存，恢复后再显示。待验全天真实切换 | [8f9a16a][base] · [brief-waiting](../tests/bot-brief-waiting.test.ts) |
-| 02 | 有实现 | 自动简报按日认领。请求发出前的本地故障可在当天重试一次，已发出的请求不自动重发 | [8f9a16a][base] · [brief-retry](../tests/bot-brief-retry.test.ts) |
-| 03 | 有实现 | 无信号时跳过自动简报。手动刷新另有空状态 | [8f9a16a][base] · [background](../tests/bot-background.test.ts) |
-| 04 | 有实现 | [简报排期、相同任务和快速双击已实测](#合并前验收)。[#245 已修复重启后重复提案](#重启后重复提案)，再点同一份简报的排期按钮会重开原待审提案。同文任务所在笔记版本变化时重新提案，旧卡拒写。排期生效后可返回简报 | [8f9a16a][base] · [edit-task](../tests/bot-edit-task.test.ts) |
-| 05 | 有实现 | 手动记忆须确认。[记忆重试与撤销已实测](#合并前验收)，按失败行单独处理。笔记里的指令不扩大权限 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 06 | 有实现 | 交办先预览范围和任务，工具循环有步数上限，可检查来源。提纲质量待人工评估 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 07 | 有实现 | 被排除笔记的标题和内容受读取限制，历史重发也需核验 | [8f9a16a][base] · [questions](../tests/bot-questions.test.ts) |
-| 08 | 有实现 | 工具循环有 12 步上限。未收尾时仍需用真实模型复核提示和可继续性 | [8f9a16a][base] · [loop](../tests/bot-loop.test.ts) |
-| 09 | 有实现 | 外部发送受限，含糊交办已有澄清问题和快捷回答。待验真实模型提出选项的质量 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 10 | 有实现 | 可在授权内问答并选择引用。[主线记录损坏的场景已实测](#合并前验收)。损坏时停止发送，保留原记录。真实回答质量待验 | [8f9a16a][base] · [questions](../tests/bot-questions.test.ts) |
-| 11 | 有实现 | 可修订已有成果，再审阅收进和任务变更。撤销受同机凭据与当前原文限制 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 12 | 有实现 | 手写交办标签需有后台授权和长期范围，空范围不能发普通笔记正文 | [8f9a16a][base] · [proactive](../tests/bot-proactive.test.ts) |
-| 13 | 有实现 | 积压时暂停部分主动工作。需连同整理、简报和恢复条件做全天复验 | [8f9a16a][base] · [proactive](../tests/bot-proactive.test.ts) |
-| 14 | 有实现 | 可暂停后台工作，撤权或暂停后丢弃过期结果。待验真实休眠与唤醒 | [8f9a16a][base] · [background](../tests/bot-background.test.ts) |
-| 15 | 第二批未实现 | 按长期规则自动排进今天 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 16 | 第二批未实现 | 长期规则遇到证据不足时转回逐次批准 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 17 | 有实现 | 建立前可本机预览，「每天主动帮我」默认关闭。移除和跨版本升级仍需按下文步骤验证 | [8f9a16a][base] · [consent](../tests/bot-consent.test.ts) |
-| 18 | 部分 | 多次改期有本机跟进。「移到以后」仍需批准，等待回复不在首版 | [8f9a16a][base] · [follow-up](../tests/bot-follow-up.test.ts) |
-| 19 | 有实现 | 跟进有间隔、每日上限和暂不再问。待验真实多日频率 | [8f9a16a][base] · [follow-up](../tests/bot-follow-up.test.ts) |
-| 20 | 有实现 | 只对符合条件且获授权的任务准备草稿，有请求上限。实际挑选和草稿质量待验 | [8f9a16a][base] · [proactive](../tests/bot-proactive.test.ts) |
-| 21 | 有实现 | 完成线索须有获准读取的近期原文，符合时先提问。未验证真实语义召回 | [8f9a16a][base] · [proactive](../tests/bot-proactive.test.ts) |
-| 22 | 第二批未实现 | 有证据时按规则自动勾完成 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 23 | 第二批未实现 | 等待回复时起草催问内容 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 24 | 有实现 | 可审阅昨日速记生成的候选卡片，接受前不写卡片。选材质量待验 | [8f9a16a][base] · [pile](../tests/bot-pile.test.ts) |
-| 25 | 有实现 | 已有达到十张带标记草稿时停止起草的保护。简报提示仍需组合复核 | [8f9a16a][base] · [pile](../tests/bot-pile.test.ts) |
-| 26 | 有实现 | 可一组审阅速记去向，普通笔记的项目关联默认不选。待验各种收件箱混排 | [8f9a16a][base] · [pile](../tests/bot-pile.test.ts) |
-| 27 | 试用后待定 | 主题归类和建页建议还要看试用反馈 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 28 | 第二批未实现 | 按规则更新主题页和保护手动区块 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 29 | 第二批未实现 | 在任务详情中主动推荐相关资料 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 30 | 有实现 | 有界面测试，浅深主题、窄栏、键盘、系统读屏和实体输入法未全验 | [8f9a16a][base] · [view](../tests/bot-view.test.ts) |
-| 31 | 有实现 | 可确认连接、数类来源和每日上限。零目录时仍须区别任务行与普通正文 | [8f9a16a][base] · [consent](../tests/bot-consent.test.ts) |
-| 32 | 有实现 | 修改简报时间需确认，可改回。此操作独立于偏好记忆 | [8f9a16a][base] · [background](../tests/bot-background.test.ts) |
-| 33 | 第二批未实现 | 二次确认后建立「以后都允许」规则 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 34 | 第二批未实现 | 停笔后自动向稿件插入引用并撤销 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 35 | 有实现 | 无可读目录时先本地确认范围，可单独处理已授权记忆与日志 | [8f9a16a][base] · [questions](../tests/bot-questions.test.ts) |
-| 36 | 部分 | 已实测[任务选择器和保存后打不开糖果的提示](#合并前验收)。重试打开原提案无需重新提交。未逐按钮核对所有写入说明和撤销路径 | [8f9a16a][base] · [cards-undo](../tests/bot-cards-undo.test.ts) |
-| 37 | 有实现 | 四类后台工作可一并授权再分别关闭。扩大前台目录不自动扩大后台范围 | [8f9a16a][base] · [consent](../tests/bot-consent.test.ts) |
-| 38 | 有实现 | 未建立时有停用检查。全天空载、资源消耗和真实计时器仍需实测 | [8f9a16a][base] · [dormant](../tests/bot-dormant.test.ts) |
-| 39 | 有实现 | 收进时可预览任务链接和标签变更，接力另查授权。手动修改和未落盘编辑需保留 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 40 | 有实现 | 拆小后先审阅，追加与撤销会校验子任务。待验各类项目和日期组合 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 41 | 部分 | 「移到以后」与「勾完成」进入审批。只对原行和有效回执允许相应变更与撤销 | [8f9a16a][base] · [follow-up](../tests/bot-follow-up.test.ts) |
-| 42 | 有实现 | 按今天、明天和时段分配准备名额，有每日上限。真实跨日待验 | [8f9a16a][base] · [proactive](../tests/bot-proactive.test.ts) |
-| 43 | 有实现 | 首版按本机信号跟进，不含等待回复的催问，写任务仍需批准 | [8f9a16a][base] · [follow-up](../tests/bot-follow-up.test.ts) |
-| 44 | 有实现 | 可根据交回结果继续下一步。自由文本连续调整和跨日保留需另验 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 45 | 第二批未实现 | 收进后按长期规则判断是否自动勾完成 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 46 | 有实现 | 交办可在相似任务中改选，开始前核对原行。任务详情和简报的按行排期另见 04，不推断交办也能自动匹配同文任务 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 47 | 部分 | 有按日记录和独立日志权限。原场景中的建立长期规则仍属第二批 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 48 | 有实现 | 简报记忆计数与按日核对一致。只有月日的旧条目须由唯一可读日志核实年份。历史问答准确度待验 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 49 | 有实现 | 手动偏好有长度保护，日志和记忆不能扩展操作权限。超长偏好整段发送需另核对 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 50 | 有实现 | 日志追加与补写校验原文。移除后保留已写笔记，需按本机状态区分文件与凭据 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 51 | 有实现 | 有先前日志的日期入口。短日期无法核实时不猜年份，日志变动后旧确认失效。实体同步和跨周唤醒未验 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 52 | 部分 | 首步建议可在本机处理，写成任务仍需批准。独立项目线未提供 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 53 | 部分 | 已有项目归属、回答出处、更正和撤销。独立项目线未提供，跨日沿用待验 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 54 | 有实现 | 自动事实受来源和容量限制，手工条目受保护。真实语义合并的质量待验 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 55 | 部分 | 主线可按授权使用记忆，普通会话有隔离。项目记忆按归属读取，独立项目线待定 | [8f9a16a][base] · [questions](../tests/bot-questions.test.ts) |
-| 56 | 有实现 | 记忆与日志是库内文件，跟进和撤销凭据有本机边界。实体换机未验 | [8f9a16a][base] · [local-history](../tests/bot-local-history.test.ts) |
-| 57 | 有实现 | 自动记忆独立授权，每日最多五条，含重启和多实例配额测试 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 58 | 有实现 | 「你来选」有独立的回答来源，代选和敏感内容不能直接进入自动记忆。手动记住需确认 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 59 | 部分 | 重复偏好可在本机提示。普通问句不触发，`/记住` 先预览再确认 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 60 | 第二批未实现 | 从速记提议新任务并附出处 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 61 | 第二批未实现 | 到期前为答应别人的事主动准备回复 | [8f9a16a][base] · [分期](PERSONAL-AGENT-BUILD.md#8-第一版不做) |
-| 62 | 有实现 | 今天和近期清单的停滞信号可在本机触发问题。待验真实多日节奏 | [8f9a16a][base] · [follow-up](../tests/bot-follow-up.test.ts) |
-| 63 | 有实现 | 卡片逐张批准，速记去向合并处理。可核对单项与按序撤销，过期或已变更时跳过 | [8f9a16a][base] · [pile](../tests/bot-pile.test.ts) |
-| 64 | 有实现 | 成果满 30 天有保留或清理入口。真实连续 30 天未验 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 65 | 部分 | 完成项目先批准，再核对状态属性。后续体检与归档提醒待定 | [8f9a16a][base] · [project-completion](../tests/bot-project-completion.test.ts) |
-| 66 | 有实现 | 有侧栏、命令和简报入口。拖动后重开、所有入口复用同一页签需在宿主再验 | [8f9a16a][base] · [view](../tests/bot-view.test.ts) |
-| 67 | 有实现 | 建立前可用普通会话和建立入口。不同侧栏布局下的显示待验 | [8f9a16a][base] · [view](../tests/bot-view.test.ts) |
-| 68 | 有实现 | 可在本机确认周末简报设置并改回。完整设置页与所有主题组合待验 | [8f9a16a][base] · [background](../tests/bot-background.test.ts) |
-| 69 | 有实现 | 预览读取范围、任务位置和标签，确认前重验。待补不同期限组合的真实操作 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 70 | 有实现 | 已有任务或新建任务均可只查资料，写任务需另行确认。长期扩大范围可改回 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 71 | 有实现 | 原行、设置或权限变化时需重新核对。手写标签、接力与拆小的组合需再验 | [8f9a16a][base] · [assignment](../tests/bot-assignment.test.ts) |
-| 72 | 有实现 | 首次建立可先看本机任务、空状态或加载状态，未确认不启动后台工作 | [8f9a16a][base] · [setup](../tests/bot-setup.test.ts) |
-| 73 | 有实现 | 记忆与日志可分别排除，自动写入另有授权。跨日、历史重发和换设备组合仍需复验 | [8f9a16a][base] · [memory](../tests/bot-memory.test.ts) |
-| 74 | 有实现 | 任务分组和成果未读状态有测试。需用当前宿主复核多个入口的计数联动 | [8f9a16a][base] · [view](../tests/bot-view.test.ts) |
-| 75 | 有实现 | 简报支持折叠和逾期计数，已排期的任务不重复建议。[同一份简报的快速双击已实测](#合并前验收)。多窗计数联动仍待验 | [8f9a16a][base] · [background](../tests/bot-background.test.ts) |
-| 76 | 有实现 | 计划、截止和本机提醒分开。选择器与编辑窗口区分原日期未变、无日期可清除和无效日期。已实测[任务选择器](#合并前验收)，逾期提示仍需逐入口核对 | [8f9a16a][base] · [edit-task](../tests/bot-edit-task.test.ts) |
-| 77 | 有实现 | 交回、打开和收进各有状态显示。窄栏、原生读屏及完成后再打开的组合未全验 | [8f9a16a][base] · [view](../tests/bot-view.test.ts) |
-
 ## 旧记录中的实现缺口
 
 - [e0abee8](BOT-INDEPENDENT-AUDIT.md) 的 37、48、53、54、57–59 已有后台分项许可、带来源的自动记忆、限额和偏好提示路径。53 的项目线仍待定，59 的手动记忆保留确认。
 - [1c161ce](BOT-MATRIX-REFRESH.md) 的 51 现有[先前日志的日期入口](../src/bot/view/brief.ts)。同一份合成库不能验证实体设备同步。
-- [1c161ce](BOT-MATRIX-REFRESH.md) 和 [e2c0b10](BOT-MATRIX-UNIFIED.md) 的 09、58 现有[澄清选项](../src/bot/clarification.ts)和[「你来选」入口](../src/bot/view/assignments.ts)，代选不作为用户原话。以上更新均核对至 [8f9a16a][base]，原始记录仅对应各自提交。
+- [1c161ce](BOT-MATRIX-REFRESH.md) 和 [e2c0b10](BOT-MATRIX-UNIFIED.md) 的 09、58 现有[澄清选项](../src/bot/clarification.ts)和[「你来选」入口](../src/bot/view/assignments.ts)，代选不作为用户原话。以上更新均核对至 [9e178ae][base]，原始记录仅对应各自提交。
 
 ## 对外说明
 
-在 [8f9a16a][base] 核对了 [README](../README.md)、[领域语言](../CONTEXT.md)、官网[中文首页](../site/index.html)、[英文首页](../site/en/index.html)和[上手页](../site/start/index.html)。这些页面介绍现有工作台和用户发起的操作，未将糖果第二批能力列为已提供。本次仅核对仓库文案，未核验线上部署。
+在 [9e178ae][base] 核对了 [README](../README.md)、[领域语言](../CONTEXT.md)、官网[中文首页](../site/index.html)、[英文首页](../site/en/index.html)和[上手页](../site/start/index.html)。这些页面介绍现有工作台和用户发起的操作，未将糖果第二批能力列为已提供。本次仅核对仓库文案，未核验线上部署。
 
 ## 2026-12-28 所有者确认的授权验收条件
 
