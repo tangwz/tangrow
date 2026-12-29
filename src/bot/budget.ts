@@ -1,7 +1,8 @@
 import type { BotHost } from './host';
 import { providerUsage } from '../engine/providers/usage';
 import type { ProviderUsage } from '../engine/providers/types';
-import { removeWaiting, type BriefWriter } from './storage/briefs';
+import { removeWaiting } from './storage/briefs';
+import type { SharedTransaction } from './storage/database';
 import { changeRetry, changeUsage, measured, refundBudget, takeWaitingBrief, updateBudget } from './storage/budget';
 import type { Waiting } from './brief-waiting';
 import { load } from './store';
@@ -96,11 +97,11 @@ export function removeWaitingBrief(host: BotHost, id: string) {
 // A saved brief is delivered once: whoever removes the waiting copy shows it.
 export type Delivery = 'wait' | 'replaced' | 'saved';
 export async function deliverAutomaticBrief(host: BotHost, { id, brief }: Waiting, saved: boolean, ready: () => boolean,
-  write: BriefWriter): Promise<Delivery> {
+  write: (shared: SharedTransaction) => void): Promise<Delivery> {
   let outcome: Delivery = 'wait';
-  await takeWaitingBrief(host, brief, id, ready, (usage, mine, store) => {
+  await takeWaitingBrief(host, brief, id, ready, (usage, mine, shared) => {
     if ((usage?.retried && usage.manual) || (saved && !mine)) { outcome = 'replaced'; return; }
-    write(store);
+    write(shared);
     outcome = 'saved';
   });
   return outcome;

@@ -49,7 +49,8 @@ export class Briefs extends EventTarget {
       if (auth && auth !== 'removing' && auth.memoryGrant && auth.briefConsent === brief.consent) {
         return firstFocusKey(auth);
       }
-    }, store => this.first.stage(store, brief.first));
+    });
+    this.first.stage(shared, brief.first);
   }
 
   get approved() {
@@ -153,9 +154,9 @@ export class Briefs extends EventTarget {
   private async show(waiting: Waiting, valid: () => boolean) {
     const log = this.capture?.();
     const idle = () => untilIdle(this.host, valid, wake => { this.wake = wake; });
-    const outcome = await deliverWaiting(this.host, waiting, valid, idle, ready => deliverAutomaticBrief(this.host, waiting, this.saved, ready, store => {
-      this.deliver(store, { ...waiting.brief, preparedAt: this.host.automatic!.now().getTime(), unread: true });
-      log?.stage(store, 'brief');
+    const outcome = await deliverWaiting(this.host, waiting, valid, idle, ready => deliverAutomaticBrief(this.host, waiting, this.saved, ready, shared => {
+      this.deliver(shared, { ...waiting.brief, preparedAt: this.host.automatic!.now().getTime(), unread: true });
+      log?.stage(shared, 'brief');
     }));
     if (outcome === 'wait') return true;
     this.loaded = undefined;

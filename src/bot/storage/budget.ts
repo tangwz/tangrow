@@ -1,7 +1,7 @@
 import type { Brief } from '../brief';
 import type { BotHost } from '../host';
 import { deleteWaiting, getLatest, getWaiting } from './briefs';
-import { withStore } from './database';
+import { withStore, type SharedTransaction } from './database';
 
 interface Retry { reason: 'local-files'; from: string; scope: string; due: number; claim?: string }
 interface Usage {
@@ -87,7 +87,7 @@ export function changeRetry(host: BotHost, day: string, checkLatest: boolean, cu
 }
 
 export function takeWaitingBrief(host: BotHost, brief: Brief, id: string, ready: () => boolean,
-  deliver: (usage: Usage | undefined, mine: boolean, store: IDBObjectStore) => void) {
+  deliver: (usage: Usage | undefined, mine: boolean, shared: SharedTransaction) => void) {
   return withStore(host, 'readwrite', store => {
     const usage: IDBRequest<Usage | undefined> = store.get(budgetKey(brief.day));
     const waiting = getWaiting(store);
