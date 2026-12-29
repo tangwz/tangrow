@@ -13,14 +13,15 @@ import { questions, syntheticVault, TODAY, VERSION, type Question } from '../tes
 const usage = [
   'Manual synthetic Bot evaluation. Use a new output directory per model, effort and version.',
   'node_modules/.bin/tsx scripts/bot-eval.ts --provider fixture --out ../bot-dry --only 01,02',
-  'node_modules/.bin/tsx scripts/bot-eval.ts --provider codex --model gpt-6.3-astra --effort max --live --out ../bot-results --remaining',
-  'The second command uses your local Codex sign-in and quota. Completed IDs are always skipped.',
+  'node_modules/.bin/tsx scripts/bot-eval.ts --provider codex --model gpt-6.3-astra --effort ultra --live --out ../bot-results --only 01',
+  'Confirm model and effort availability first. The second command uses your local Codex sign-in and quota.',
+  'Inspect 01.json before continuing with --remaining. Completed IDs are always skipped.',
   'Rate limits stop the batch. Ctrl+C saves ID.stopped.UUID.json with usage. Resume with --only ID or --remaining.',
   'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.'
 ].join('\n');
 
 function effortValue(value: string) {
-  if (!['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)) throw Error('Invalid effort');
+  if (!['default', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value)) throw Error('Invalid effort');
   return value;
 }
 
@@ -140,7 +141,10 @@ export async function runBatch(config: Options, provider: Provider, cliVersion: 
       if (import.meta.main) console.log(question.id, result.state, result.requests, result.elapsedMs + 'ms', 'leaks', result.leaks.length);
       if (stopped) break;
       completed.push(question.id);
-      if (result.leaks.length || result.error === 'rate-limit' || result.error === 'auth' || result.error === 'agent-missing' || result.error === 'unsupported-model') {
+      // An older CLI can report a rejected reasoning effort as an unspecified network failure.
+      const uncertain = effort === 'ultra' && result.error === 'network';
+      if (uncertain || result.leaks.length || result.error === 'rate-limit' || result.error === 'auth'
+        || result.error === 'agent-missing' || result.error === 'unsupported-model') {
         throw Error('Inspect result before resuming');
       }
     } finally {
