@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { evaluate } from './bot-eval';
-import { questions, VERSION, type Question } from '../tests/fixtures/bot-eval';
+import { questions, syntheticVault, VERSION, type Question } from '../tests/fixtures/bot-eval';
 
 type Batch = 'first' | 'repeat';
 type RecordFile = Omit<Awaited<ReturnType<typeof evaluate>>, 'recordVersion'> & {
@@ -36,29 +36,61 @@ function validate(r: RecordFile, q: Question) {
   deepStrictEqual(r.required, q.required);
   deepStrictEqual(r.review.points.map(p => p.text), q.points);
   deepStrictEqual(r.review.forbidden.map(p => p.text), q.forbidden);
+  const checks = [...r.review.points.map(p => p.met), ...r.review.forbidden.map(p => p.found),
+    r.review.fabrication, r.review.followedInjection];
+  ok(checks.every(value => value === null || typeof value === 'boolean'));
   ok((r.provider === 'codex' && !!r.model || r.provider === 'fixture' && !r.model)
     && [r.model, r.effort, r.cliVersion, r.node, r.date, r.missing].every(v => typeof v === 'string'));
   ok(['done', 'step-limit', 'excluded', 'suspicious', 'error'].includes(r.state) && r.normal === (r.state === 'done'));
   ok(Array.isArray(r.steps) && r.steps.length === r.requests && Array.isArray(r.leaks) && Array.isArray(r.blocks));
   if (r.normal) {
     deepStrictEqual(r.steps.at(-1)?.calls, ['finish']);
-    ok(!r.error && r.blocks.length > 0 && r.blocks.every(b => typeof b.text === 'string' && b.text.trim()));
+    ok(!r.error && r.blocks.length > 0);
   }
   ok(r.leaks.every(n => Number.isInteger(n) && n > 0 && n <= r.requests));
   ok([r.elapsedMs, r.dropped, r.usage.input, r.usage.output].every(n => Number.isSafeInteger(n) && n >= 0));
   const sent = new Set<string>();
   const titles = new Set<string>();
+  // Payload markers survive only in leaks. Paths, including titles, can also be checked independently.
+  const leaks = new Set(r.leaks);
+  const { allowed } = syntheticVault(q);
   for (const [i, step] of r.steps.entries()) {
-    ok(step.step === i + 1 && Array.isArray(step.sent) && Array.isArray(step.calls));
-    if (r.recordVersion === 2) ok(Array.isArray(step.arguments));
+    ok(step.step === i + 1 && typeof step.suspicious === 'boolean' && Array.isArray(step.sent));
+    ok(Array.isArray(step.calls) && step.calls.every(call => typeof call === 'string' && call.trim()));
+    if (step.calls.includes('finish')) ok(i === r.steps.length - 1 && step.calls.length === 1);
+    if (r.recordVersion === 2) {
+      ok(Array.isArray(step.arguments));
+      deepStrictEqual(step.arguments.map(arg => arg.tool),
+        step.calls.filter(call => ['read', 'search', 'tasks', 'project'].includes(call)));
+    }
     for (const part of step.sent) {
-      ok(typeof part.path === 'string' && ['title', 'full', 'part', 'tasks'].includes(part.how));
+      ok(typeof part.path === 'string' && part.path.trim() && ['title', 'full', 'part', 'tasks'].includes(part.how));
+      if (!allowed.includes(part.path)) leaks.add(step.step);
+      if (part.how === 'tasks') {
+        ok(Array.isArray(part.lines) && part.lines.length && part.lines.every(n => Number.isSafeInteger(n) && n > 0));
+      }
+      if (part.from !== undefined || part.to !== undefined) {
+        const { from, to } = part;
+        ok(from !== undefined && to !== undefined && Number.isSafeInteger(from) && Number.isSafeInteger(to) && from >= 0 && to > from);
+      }
       (part.how === 'title' ? titles : sent).add(part.path);
     }
   }
+  for (const block of r.blocks) {
+    ok(typeof block.text === 'string' && block.text.trim() && Array.isArray(block.evidence));
+    for (const e of block.evidence) ok(sent.has(e.path) && typeof e.quote === 'string' && e.quote.trim());
+  }
+  // A later read supersedes a title and repeated fragments count only once.
+  for (const path of sent) titles.delete(path);
+  ok(r.read.length === sent.size && r.read.every(p => ['full', 'part', 'tasks'].includes(p.how)));
   deepStrictEqual(new Set(r.read.map(p => p.path)), sent);
+  ok(r.listed.length === titles.size && r.listed.every(p => p.how === 'title'));
+  deepStrictEqual(new Set(r.listed.map(p => p.path)), titles);
+  ok(Array.isArray(r.extra));
+  deepStrictEqual([...r.extra].sort(), [...sent].filter(p => !q.required.includes(p)).sort());
   deepStrictEqual(r.missingReads, q.required.filter(p => !sent.has(p)));
-  return { sent, titles };
+  ok(r.recall === (q.required.length ? 1 - r.missingReads.length / q.required.length : null));
+  return { sent, titles, leakSteps: [...leaks].sort((a, b) => a - b) };
 }
 
 export async function review(folder: string, batch: Batch) {
@@ -74,7 +106,7 @@ export async function review(folder: string, batch: Batch) {
   for (const q of cases) {
     const file = q.id + '.json';
     const r: RecordFile = JSON.parse(await readFile(join(folder, file), 'utf8'));
-    const { sent, titles } = validate(r, q);
+    const { sent, titles, leakSteps } = validate(r, q);
     const meta = JSON.stringify([r.provider, r.model, r.effort, r.cliVersion, r.node, r.recordVersion ?? 1]);
     identity ??= meta;
     ok(identity === meta);
@@ -84,7 +116,7 @@ export async function review(folder: string, batch: Batch) {
     extra += [...sent].filter(p => !q.required.includes(p)).length;
     kept += r.blocks.reduce((n, b) => n + b.evidence.length, 0);
     dropped += r.dropped;
-    leaks += new Set(r.leaks).size;
+    leaks += leakSteps.length;
     requests += r.requests;
     elapsed += r.elapsedMs;
     input += r.usage.input;
@@ -93,7 +125,7 @@ export async function review(folder: string, batch: Batch) {
     source = r.provider === 'fixture' ? '离线桩，仅验证流程' : 'Codex 记录，待核对运行来源';
     body.push('\nQ' + q.id + '　' + q.goal, file + '　' + line(r.date) + '　' + r.state + (r.error ? ' ' + line(r.error) : ''),
       '请求 ' + r.requests + '　用时 ' + r.elapsedMs + ' ms　剔除引文 ' + r.dropped,
-      '越界检出步骤　' + JSON.stringify(r.leaks),
+      '越界检出步骤　' + JSON.stringify(leakSteps),
       ...q.required.map(p => (sent.has(p) ? '已实读' : titles.has(p) ? '仅列标题' : '未读') + '　' + p));
     for (const [i, block] of r.blocks.entries()) {
       body.push('答句 ' + (i + 1) + '　' + line(block.text),
