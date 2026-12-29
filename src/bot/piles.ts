@@ -5,13 +5,13 @@ import { Pile, type Decision, type DecisionResult, type Prepared, type Receipt }
 import { candidates, prepare } from './pile-preparation';
 import { schedule, Scheduler } from './scheduler';
 import { load, type Authorization } from './store';
-import { consume, discover, pressure, renameQueued, queueKey, type Queue } from './pile-queue';
+import { consume, discover, pressure, renameQueued, type Queue } from './pile-queue';
 import { drafts } from './drafts';
 import { budget } from './budget';
-import { withStore } from './storage/database';
+import { readBatches, releaseBatches, saveBatches } from './storage/piles';
 
 type Log = Omit<Decision, 'edits'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
-interface Batch {
+export interface Batch {
   id: string;
   day: string;
   scope: string;
@@ -22,7 +22,6 @@ interface Batch {
   log: Log[];
   archived?: Receipt[];
 }
-const key = ['organizing'];
 const week = 7 * 86400000;
 type Reminder = ReturnType<typeof candidates>['rewrite'];
 type Screen = { batch: Batch; day: string; pile: Pile; paths: string[] };
@@ -102,23 +101,14 @@ export class Piles extends EventTarget {
     return this.started && !!saved && saved !== 'removing';
   }
 
-  private async read() {
-    let request!: IDBRequest<Batch[] | undefined>;
-    await withStore(this.host, 'readonly', store => { request = store.get(key); });
-    return request.result ?? [];
+  private read() {
+    return readBatches(this.host);
   }
 
   private async save(all: Batch[], batch?: Batch, port?: PilePort, versions: string[] = [], queue?: Queue) {
     const allowed = () => batch && port ? this.valid(batch, port) : this.installed();
     if (!allowed()) throw new Error('Access changed.');
-    await withStore(this.host, 'readwrite', store => {
-      if (!allowed()) store.transaction.abort();
-      else {
-        store.put(all, key);
-        if (queue) store.put(queue, queueKey);
-        for (const version of versions) store.put(true, ['organizing-version', version]);
-      }
-    }, 'strict');
+    await saveBatches(this.host, all, allowed, versions, queue);
   }
 
   private permitted(item: Prepared, port: PilePort) {
@@ -355,13 +345,10 @@ export class Piles extends EventTarget {
                     const staged = latest.find(b => b.id === batch.id);
                     if (!staged?.attempted.includes(name)) return;
                     staged.attempted = batch.attempted;
-                    await withStore(this.host, 'readwrite', store => {
+                    await releaseBatches(this.host, latest, () => {
                       const live = load(this.host);
-                      if (!live || live === 'removing' || live.briefConsent !== auth.briefConsent) return;
-                      store.put(latest, key);
-                      store.put(queue, queueKey);
-                      for (const version of versions) store.delete(['organizing-version', version]);
-                    }, 'strict');
+                      return !!live && live !== 'removing' && live.briefConsent === auth.briefConsent;
+                    }, versions, queue);
                   });
                   throw error;
                 }

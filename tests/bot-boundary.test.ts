@@ -152,10 +152,9 @@ const BROWSER_USES: Record<string, number> = { 'bot/facts.ts': 2, 'bot/split.ts'
 // R4. BotHost should describe what the core needs without knowing the core's own modules.
 const HOST_TYPES = ['bot/delegate', 'bot/memory', 'bot/pile', 'bot/pile-queue'];
 // R5. The storage layer. A new group of records gets its own file here.
-const STORAGE = ['database', 'drafts', 'facts', 'journal', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
+const STORAGE = ['briefs', 'budget', 'database', 'drafts', 'facts', 'journal', 'piles', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
 // Move these behind the storage layer. Do not add another direct user.
-const DATABASE_USERS = ['briefs', 'budget', 'first', 'focus', 'follow-up', 'host',
-  'pile-preparation', 'pile-queue', 'piles', 'store'].map(name => 'bot/' + name + '.ts');
+const DATABASE_USERS = ['first', 'focus', 'follow-up', 'host', 'store'].map(name => 'bot/' + name + '.ts');
 // These only use the database object to keep one queue per database. They may not open a transaction.
 const QUEUE_OWNERS = ['bot/facts.ts', 'bot/split.ts'];
 // R6. The core reaching for host.ui.

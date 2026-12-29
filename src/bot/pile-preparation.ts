@@ -3,7 +3,7 @@ import { revisionOfParts } from '../engine/revision';
 import { exclusionReason } from '../engine/context';
 import { allowedSource, LookupAccess } from './access';
 import type { BotHost, PilePort } from './host';
-import { withStore } from './storage/database';
+import { usedVersion } from './storage/piles';
 import type { Permit } from './scheduler';
 import { requestWithUsage } from './budget';
 import type { Authorization } from './store';
@@ -58,9 +58,7 @@ export async function prepare(host: BotHost, port: PilePort, auth: Authorization
       // card. Keep only a digest per task/path/body, cleared with Bot on removal.
       if (candidate) {
         const version = revisionOfParts(null, '', JSON.stringify([job.task, path, note.body]));
-        let seen!: IDBRequest;
-        await withStore(host, 'readonly', store => { seen = store.getKey(['organizing-version', version]); });
-        if (seen.result !== undefined) { consume(queue, job.task, [path]); return null; }
+        if (await usedVersion(host, version)) { consume(queue, job.task, [path]); return null; }
         sources.push(path);
         versions.push(version);
       }

@@ -2,7 +2,7 @@ import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
 import type { BotHost, BotIndex } from './host';
 import { load, type Authorization } from './store';
-import { withStore } from './storage/database';
+import { changeQueue, readQueue } from './storage/piles';
 
 interface Pending { path: string; modified: number; card: boolean; filing: boolean }
 export interface Queue {
@@ -12,14 +12,11 @@ export interface Queue {
   items: Pending[];
   continued?: string;
 }
-export const queueKey = ['organizing-queue'];
 
 /** This device stores only eligible paths and the remaining kinds of work.
  * Never scan earlier than the first yesterday covered by the current grant. */
 export async function discover(host: BotHost, auth: Authorization, scope: string, index: BotIndex, inbox: string) {
-  let read!: IDBRequest<Queue | undefined>;
-  await withStore(host, 'readonly', store => { read = store.get(queueKey); });
-  const old = read.result;
+  const old = await readQueue(host);
   const previous = old?.scope === scope ? old : undefined;
   const yesterday = previousDayKey(host.today());
   const first = previous?.from ?? (old && !previous ? yesterday : auth.pileFrom ?? yesterday);
@@ -61,22 +58,18 @@ export function pressure(pending: Waiting[], now: number) {
  * the metadata cache settles, so only update the queue, never open a note here.
  * Discovery and LookupAccess must still approve the destination before use. */
 export async function renameQueued(host: BotHost, consent: string, from: string, to: string) {
-  await withStore(host, 'readwrite', store => {
-    const request: IDBRequest<Queue | undefined> = store.get(queueKey);
-    request.onsuccess = () => {
-      const queue = request.result;
-      const auth = load(host);
-      if (!queue || !auth || auth === 'removing' || auth.briefConsent !== consent || !auth.automaticPile) return;
-      const matches = (path: string) => path === from || path.startsWith(from + '/');
-      if (!queue.items.some(item => matches(item.path))) return;
-      const exclusions = host.pile!.exclusions();
-      queue.items = queue.items.filter(item => {
-        if (!matches(item.path)) return true;
-        item.path = to + item.path.slice(from.length);
-        return allowedSource(item.path, host.note(item.path)?.fields, exclusions,
-          { folders: auth.pileFolders ?? auth.folders, channel: 'main', memory: false, log: false });
-      });
-      store.put(queue, queueKey);
-    };
-  }, 'strict');
+  await changeQueue(host, queue => {
+    const auth = load(host);
+    if (!queue || !auth || auth === 'removing' || auth.briefConsent !== consent || !auth.automaticPile) return;
+    const matches = (path: string) => path === from || path.startsWith(from + '/');
+    if (!queue.items.some(item => matches(item.path))) return;
+    const exclusions = host.pile!.exclusions();
+    queue.items = queue.items.filter(item => {
+      if (!matches(item.path)) return true;
+      item.path = to + item.path.slice(from.length);
+      return allowedSource(item.path, host.note(item.path)?.fields, exclusions,
+        { folders: auth.pileFolders ?? auth.folders, channel: 'main', memory: false, log: false });
+    });
+    return queue;
+  });
 }

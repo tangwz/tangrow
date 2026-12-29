@@ -4,7 +4,7 @@ import { exclusionReason } from '../engine/context';
 import { openProjectFields } from './project-history';
 import { briefFields, preview, taskKey } from './setup';
 import { localSettings } from './brief-settings';
-import { dailyUsage, deliverAutomaticBrief, removeWaitingBrief, saveWaitingBrief, updateBriefRetry, WAITING_BRIEF } from './budget';
+import { dailyUsage, deliverAutomaticBrief, removeWaitingBrief, saveWaitingBrief, updateBriefRetry } from './budget';
 import { FirstSteps } from './first';
 import type { BotHost } from './host';
 import { deliverWaiting, holds, untilIdle, type Receipt, type Waiting } from './brief-waiting';
@@ -14,9 +14,8 @@ import { schedule, changeSchedule, Scheduler, type Schedule } from './scheduler'
 import { load } from './store';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
-import { withStore } from './storage/database';
-
-const key = ['brief', 'latest'];
+import { changeCompletion, markBriefRead, readBriefs, replaceBrief, stageBrief } from './storage/briefs';
+import type { SharedTransaction } from './storage/database';
 
 // One controller per plugin, shared by all leaves. No timers or data access
 // during construction. A separate opt-in is required for automatic work.
@@ -43,14 +42,14 @@ export class Briefs extends EventTarget {
     private capture?: () => import('./journal-log').JournalCapture,
     private settle?: (brief: Brief) => Promise<void>, private onSend?: () => void) { super(); this.first = new FirstSteps(host, () => this.changed()); }
 
-  private deliver(store: IDBObjectStore, brief: Brief) {
-    store.put(brief, key);
-    // Consume the approved first priorities only with the durable delivery.
-    const auth = load(this.host);
-    if (auth && auth !== 'removing' && auth.memoryGrant && auth.briefConsent === brief.consent) {
-      store.delete(firstFocusKey(auth));
-    }
-    this.first.stage(store, brief.first);
+  private deliver(shared: SharedTransaction, brief: Brief) {
+    stageBrief(shared, brief, () => {
+      // Consume the approved first priorities only with the durable delivery.
+      const auth = load(this.host);
+      if (auth && auth !== 'removing' && auth.memoryGrant && auth.briefConsent === brief.consent) {
+        return firstFocusKey(auth);
+      }
+    }, store => this.first.stage(store, brief.first));
   }
 
   get approved() {
@@ -240,13 +239,8 @@ export class Briefs extends EventTarget {
     const current = this.current;
     if (!current?.unread || !this.approved) return;
     current.unread = false;
-    void withStore(this.host, 'readwrite', store => {
-      const read = store.get(key);
-      read.onsuccess = () => {
-        if (this.current === current && this.approved && read.result?.consent === current.consent
-          && read.result.preparedAt === current.preparedAt) store.put({ ...read.result, unread: false }, key);
-      };
-    }, 'strict', () => this.approved).catch(() => {
+    void markBriefRead(this.host, () => this.current === current && this.approved,
+      latest => latest?.consent === current.consent && latest.preparedAt === current.preparedAt, () => this.approved).catch(() => {
       if (this.current !== current || !this.approved) return;
       current.unread = true;
       this.changed();
@@ -273,17 +267,13 @@ export class Briefs extends EventTarget {
     if (!this.approved || this.loaded === this.host.today() || this.requesting) return;
     const revision = this.revision;
     const today = this.host.today();
-    let read: IDBRequest<Brief | undefined> | undefined;
-    let held: IDBRequest<Waiting | undefined> | undefined;
-    await withStore(this.host, 'readonly', store => { read = store.get(key); held = store.get(WAITING_BRIEF); });
+    const { brief, waiting } = await readBriefs(this.host);
     if (revision !== this.revision || !this.approved || today !== this.host.today()) return;
     await this.first.restore();
     if (revision !== this.revision || !this.approved || today !== this.host.today()) return;
-    const brief = read?.result;
     this.current = brief?.day === today && brief.consent === this.consent() && Array.isArray(brief.tasks) ? brief : undefined;
     this.loaded = today;
     this.saved = true;
-    const waiting = held?.result;
     this.waiting = waiting && !this.current && holds(this.host, waiting) ? waiting : undefined;
     if (waiting && !this.waiting) await this.discard(waiting);
     if (this.current?.factBatch && this.active) await this.settle?.(this.current).catch(() => {});
@@ -313,14 +303,12 @@ export class Briefs extends EventTarget {
     if (this.current !== current || !this.approved) return;
     const original = current.tasks.find(t => t.key === keyOfTask);
     if (original) delete original.completed;
-    await withStore(this.host, 'readwrite', store => {
-      const read: IDBRequest<Brief | undefined> = store.get(key);
-      read.onsuccess = () => {
-        const latest = read.result;
-        if (!latest || !this.approved || latest.consent !== current.consent || latest.preparedAt !== current.preparedAt) return;
-        const target = latest.tasks.find(t => t.key === keyOfTask && t.raw === task.raw);
-        if (target) { delete target.completed; store.put(latest, key); }
-      };
+    await changeCompletion(this.host, latest => {
+      if (!latest || !this.approved || latest.consent !== current.consent || latest.preparedAt !== current.preparedAt) return false;
+      const target = latest.tasks.find(t => t.key === keyOfTask && t.raw === task.raw);
+      if (!target) return false;
+      delete target.completed;
+      return true;
     });
     this.changed();
   }
@@ -369,15 +357,10 @@ export class Briefs extends EventTarget {
       const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, sent: this.onSend });
       if (!valid() || preview(this.host).loading) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
-      await withStore(this.host, 'readwrite', store => {
-        if (!valid()) return;
-        store.delete(WAITING_BRIEF);
-        if (result) {
-          this.deliver(store, result);
-          log?.stage(store, 'brief');
-        }
-        else store.delete(key);
-      }, 'strict');
+      await replaceBrief(this.host, valid, result ? shared => {
+        this.deliver(shared, result);
+        log?.stage(shared, 'brief');
+      } : undefined);
       if (!valid()) return;
       await this.first.restore();
       if (!valid()) return;
