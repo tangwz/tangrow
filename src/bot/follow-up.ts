@@ -289,6 +289,8 @@ export class FollowUps extends EventTarget {
     let saved: Ledger | undefined;
     await changeFollowUps(this.host, (stored, save) => {
       if (!live()) return;
+      // Moves below edit the stored rows in place, so keep what is on disk to compare with.
+      const before = JSON.stringify(stored);
       const state: Ledger = { day, count: 0, next: 0, rows: [], ...stored };
       for (const [from, to] of this.moves) {
         for (const row of state.rows) if (row.path === from || row.path.startsWith(from + '/')) row.path = to + row.path.slice(from.length);
@@ -317,8 +319,11 @@ export class FollowUps extends EventTarget {
       if (!live()) return;
       // A ledger dated tomorrow stays as it is on disk. Only this window waits before it looks again.
       const next = stored && state.day !== day ? stored.next : state.next;
-      const shared = save({ ...state, next, rows: state.rows.concat(pending) });
-      journal?.stage(shared, 'ignored');
+      const ledger = { ...state, next, rows: state.rows.concat(pending) };
+      if (JSON.stringify(ledger) !== before) {
+        const shared = save(ledger);
+        journal?.stage(shared, 'ignored');
+      }
       saved = state;
     });
     if (!saved || !live()) return false;

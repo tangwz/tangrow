@@ -122,8 +122,8 @@ async function open(t: TestContext, name?: Name) {
   }
   async function start() {
     briefs.dispatchEvent(new Event('change'));
-    // Startup always reconciles and saves, even if nothing has changed.
-    const rows = await check(save);
+    // Startup always reconciles. A restored record that already matches is only read.
+    const rows = await check(name ? read : save);
     assert.ok(follow.visible);
     events.length = 0;
     return rows;
@@ -182,7 +182,7 @@ test('an empty project is asked about once and retains its cooldown after a resc
   assert.equal(follow.projectQuestion?.path, project.path);
   follow.invalidate();
   await follow.poll();
-  assert.deepEqual(await check(save), written('project'));
+  assert.deepEqual(await check(read), written('project'));
 });
 
 test('two snoozes and undo preserve the previous reminder, stale or invalid answers never write', async t => {
