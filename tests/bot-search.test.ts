@@ -252,3 +252,106 @@ test('a cold search reads each target revision once for links across batches and
   assert.deepEqual(sources.map(source => source?.body), ['[…]', '[…]', '[…]', '[…]']);
   assert.equal(f.count(target), 4);
 });
+
+const hit = 'Work/Hits/A.md';
+
+for (const [role, path] of [['hit', hit], ['link target', target]] as const) {
+  for (const change of ['revoke', 'scope', 'property', 'folder', 'rename', 'delete', 'revision']) {
+    test(`search handles ${change} during the ${role} read`, async () => {
+      const f = fixture([{ path: hit, body: link, revision: '1' }]);
+      const { read, note } = f.vault;
+      const grantChanged = change === 'revoke' || change === 'scope';
+      f.vault.read = async file => {
+        const pending = read(file);
+        if (file !== path || f.count(path) !== 2) return pending;
+        // Let the independent scan of the target finish before changing its link visibility.
+        await new Promise(resolve => setImmediate(resolve));
+        const source = f.files.get(path)!;
+        f.vault.note = next => {
+          assert.ok(!grantChanged, 'check the grant before inspecting another note');
+          if (path === hit) assert.notEqual(next, target, 'reject a stale hit before following links');
+          return note(next);
+        };
+        if (grantChanged) f.scope.folders = change === 'revoke' ? [] : ['Work', 'Other'];
+        if (change === 'property') source.liveFields = hidden;
+        if (change === 'folder') f.index.exclusions = { aiExcludedFolders: [path.slice(0, path.lastIndexOf('/'))] };
+        if (change === 'rename') f.files.set('Work/Renamed.md', source);
+        if (change === 'rename' || change === 'delete') f.files.delete(path);
+        if (change === 'revision') source.revision = '2';
+        return pending;
+      };
+      if (grantChanged || change === 'revision') await assert.rejects(f.search('beacon'), AccessChanged);
+      else assert.equal((await f.search('beacon')).text, 'Nothing found.');
+      assert.equal(f.count(hit), path === hit ? 2 : 1);
+    });
+  }
+
+  test(`search verifies the ${role} again before dispatch with unchanged metadata`, async () => {
+    const f = fixture([{ path: hit, body: link, revision: '1' }]);
+    assert.deepEqual((await f.search('beacon')).fragments.map(p => p.path), [hit]);
+    if (path === target) {
+      // Only the visibility of this link was used, not the target's body.
+      f.ref.body = 'edited';
+      await f.access.verify();
+      assert.equal(f.count(target), 3);
+      f.ref.fields = hidden;
+    } else f.files.get(hit)!.body += ' edited';
+    await assert.rejects(f.access.verify(), AccessChanged);
+  });
+
+  test(`the final synchronous check rejects a newly excluded ${role} after search`, async () => {
+    const f = fixture([{ path: hit, body: link, revision: '1' }]);
+    await f.search('beacon');
+    await f.access.verify();
+    f.files.get(path)!.liveFields = hidden;
+    assert.throws(() => f.access.verifyNow(), AccessChanged);
+  });
+}
+
+for (const change of ['opt-out', 'read failure']) {
+  test('search drops a reopened hit after a one-time ' + change + ' and retries on the next search', async () => {
+    const f = fixture([{ path: a, body: 'beacon', revision: '1' }]);
+    const { read } = f.vault;
+    f.vault.read = async path => {
+      const pending = read(path);
+      if (path !== a || f.count(a) !== 2) return pending;
+      if (change === 'read failure') throw Error('read failed');
+      return { body: 'beacon', fields: hidden };
+    };
+    assert.equal((await f.search('beacon')).text, 'Nothing found.');
+    assert.equal((await f.search('beacon')).text, 'N1 | A | Work | 2026-12-20');
+    assert.equal(f.count(a), 4);
+  });
+}
+
+for (const change of ['revision', 'property']) {
+  test('search stops if the hit changes ' + change + ' while checking its link', async () => {
+    const source: Note = { path: a, body: link, revision: '1' };
+    const f = fixture([source]);
+    const { read } = f.vault;
+    f.vault.read = path => {
+      const pending = read(path);
+      if (path === target && f.count(target) === 2) {
+        if (change === 'revision') source.revision = '2';
+        else source.liveFields = hidden;
+      }
+      return pending;
+    };
+    await assert.rejects(f.search('beacon'), AccessChanged);
+    assert.equal(f.count(a), 1);
+  });
+}
+
+test('bare links keep local precedence and mask ambiguous normalized names', async () => {
+  const local = 'Work/Hits/Target.md';
+  const f = fixture([
+    { path: hit, body: '[[ target.MD |local]] [ambiguous](Café.md) [[Tea%20leaf]]' },
+    { path: local, body: '' }, { path: 'Target.md', body: '' },
+    { path: 'Work/Hits/CAFÉ.md', body: '' }, { path: 'Work/Hits/Cafe\u0301.md', body: '' },
+    { path: 'Work/Hits/Tea leaf.md', body: '' }, { path: 'Work/Hits/Tea%20leaf.md', body: '' }
+  ]);
+  const source = await f.access.require(hit);
+  assert.equal(source.body, '[[ target.MD |local]] […] [[Tea%20leaf]]');
+  assert.deepEqual([...source.links], [local, 'Work/Hits/Tea leaf.md']);
+  assert.equal((await f.search('ambiguous')).text, 'Nothing found.');
+});
