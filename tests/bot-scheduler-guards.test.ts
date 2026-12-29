@@ -3,6 +3,7 @@ import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { AccessChanged } from '../src/bot/access';
 import { budget, type Job } from '../src/bot/budget';
+import { localCheck } from '../src/bot/follow-up';
 import type { BotHost } from '../src/bot/host';
 import { changeSchedule, schedule, Scheduler, type Permit, type Schedule } from '../src/bot/scheduler';
 import { load, SCHEDULE_KEY, type Authorization } from '../src/bot/store';
@@ -37,7 +38,11 @@ function fixture() {
     connections: () => [{ id: 'codex', recipient: 'synthetic', model: state.model, label: 'Local', isDefault: true }],
     index: () => ({ ready: state.ready, exclusions: { aiExcludedFolders: state.excluded }, laterTag: 'later', notes: [], tasks: [], projects: [], original: () => undefined })
   } as unknown as BotHost;
-  const scheduler = new Scheduler(host, clock);
+  let stopped = false;
+  const scheduler = new class extends Scheduler {
+    override stop() { stopped = true; super.stop(); }
+  }(host, clock);
+  const check = () => localCheck(host, host.automatic!, () => stopped);
   const set = (patch: Partial<Schedule>) => local.set(SCHEDULE_KEY, { ...schedule(host), ...patch });
   const allow = (patch: Partial<Authorization> | null) => { if (patch) local.set(ACCESS, { ...access, ...patch }); else local.delete(ACCESS); };
   const quietIn = (n: number) => { state.asked = 0; state.quietAt = n; };
@@ -51,7 +56,7 @@ function fixture() {
     const result = await s.tick(job, async permit => { started = true; await work(permit); return 'done'; });
     return result ?? (started ? 'started' : 'nothing');
   };
-  return { host, local, state, scheduler, set, allow, quietIn, charge, used, run };
+  return { host, local, state, scheduler, check, set, allow, quietIn, charge, used, run };
 }
 type Fixture = ReturnType<typeof fixture>;
 type Change = (f: Fixture) => void;
@@ -219,7 +224,7 @@ test('nothing starts once the daily limit or the twelve organizing requests are 
 });
 
 test('a local check needs its own consent, today, and an unchanged pause state', async () => {
-  assert.ok(fixture().scheduler.localCheck().canAsk());
+  assert.ok(fixture().check().canAsk());
   const before: Record<string, Change> = {
     'check-ins off': f => f.allow({ followUps: undefined }), 'no consent': f => f.allow({ briefConsent: undefined }),
     'paused': f => f.set({ active: false }), ...ENDINGS
@@ -229,13 +234,13 @@ test('a local check needs its own consent, today, and an unchanged pause state',
     const f = fixture();
     change(f);
     if (name === 'midnight in the vault') continue;
-    assert.equal(f.scheduler.localCheck().valid(), false, name);
+    assert.equal(f.check().valid(), false, name);
   }
   const during: Record<string, Change> = { ...ENDINGS, 'check-ins off': f => f.allow({ followUps: undefined }), 'new consent': f => f.allow({ briefConsent: 'other' }) };
   delete during['another vault']; delete during['access changed'];
   for (const [name, change] of Object.entries(during)) {
     const f = fixture();
-    const check = f.scheduler.localCheck();
+    const check = f.check();
     change(f);
     assert.equal(check.valid(), false, name);
     assert.equal(check.canAsk(), false, name);
@@ -243,7 +248,7 @@ test('a local check needs its own consent, today, and an unchanged pause state',
   // Paused when the check began, and resumed without a new epoch by an older window.
   const f = fixture();
   f.set({ active: false });
-  const check = f.scheduler.localCheck();
+  const check = f.check();
   f.set({ active: true });
   assert.equal(check.valid(), false);
 });
@@ -257,7 +262,7 @@ test('a question also needs questions switched on since the check began, and no 
     const f = fixture();
     f.set({ questions: true });
     before(f);
-    const check = f.scheduler.localCheck();
+    const check = f.check();
     during(f);
     assert.equal(check.valid(), true);
     assert.equal(check.canAsk(), false);

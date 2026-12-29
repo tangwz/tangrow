@@ -57,7 +57,8 @@ async function open(t: TestContext, name?: Name) {
   const db = new IDBFactory();
   const initial = name ?? 'legacy';
   const morning = ['legacy', 'normal', 'moved'].includes(initial);
-  const state = { now: new Date(morning ? '2026-12-25T09:00Z' : '2026-12-25T12:00Z'), quiet: initial === 'legacy',
+  // The project sample was saved at 12:01. Reading it any earlier means the clock was set back.
+  const state = { now: new Date('2026-12-25T' + (morning ? '09:00' : name === 'project' ? '12:01' : '12:00') + 'Z'), quiet: initial === 'legacy',
     consent: true, active: true, logging: true, group: () => {} };
   const tasks = records(initial).map(task);
   if (name === 'unreadable') tasks[1]!.pending = true;
