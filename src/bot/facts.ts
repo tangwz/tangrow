@@ -14,7 +14,7 @@ import type { JournalCapture } from './journal-log';
 import { schedule } from './scheduler';
 import { suspiciousTask } from './task-safety';
 import { logFactLines, memoryProjects, ordinaryNotes } from './setup';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 type Answer = { path: string; line: number; original: string };
 type Candidate = NonNullable<ReturnType<typeof statement>>;

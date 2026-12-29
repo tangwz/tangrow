@@ -3,7 +3,8 @@ import test from 'node:test';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import type { BotHost } from '../src/bot/host';
 import { clear, type Authorization } from '../src/bot/store';
-import { Threads, withStore, type Thread, type Turn } from '../src/bot/threads';
+import { withStore } from '../src/bot/storage/database';
+import { Threads, type Thread, type Turn } from '../src/bot/threads';
 
 const header = ['main-thread', 'draft'];
 const at = (n: number) => ['main-thread', n];

@@ -9,7 +9,7 @@ import type { BotHost, TaskCards } from './host';
 import { ordinaryNotes, connections, taskKey } from './setup';
 import { VaultLinks } from './links';
 import { sameRow, scheduledRow } from './relay';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import { load, lookupFolders, type Authorization } from './store';
 
 type Receipts = ReturnType<TaskCards['list']>;

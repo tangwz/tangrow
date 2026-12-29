@@ -3,7 +3,8 @@ import test from 'node:test';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import type { BotHost } from '../src/bot/host';
 import type { Authorization } from '../src/bot/store';
-import { Threads, withStore, type Thread, type Turn } from '../src/bot/threads';
+import { withStore } from '../src/bot/storage/database';
+import { Threads, type Thread, type Turn } from '../src/bot/threads';
 
 // An older build does not know the split records. Run after an upgrade, it starts a blank 'main' next to them.
 const header = ['main-thread', 'draft'];

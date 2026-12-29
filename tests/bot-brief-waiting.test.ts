@@ -3,7 +3,7 @@ import test from 'node:test';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
-import { withStore } from '../src/bot/threads';
+import { withStore } from '../src/bot/storage/database';
 import { dayKey } from '../src/model';
 import { results } from '../src/bot/view/brief';
 import { translator } from '../src/bot/view/labels';
@@ -60,13 +60,20 @@ async function waiting(options: { memory?: boolean; log?: boolean; hold?: boolea
       watch(tick) { watchers.add(tick); return () => { watchers.delete(tick); }; }
     }
   };
-  const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 2)); };
+  // Storage advances one step per turn of the event loop, and a busy machine makes few turns in a fixed time.
+  const settle = async () => {
+    for (let i = 0; i < 12; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
+    }
+  };
   const pulse = async () => { for (const tick of watchers) tick(); await settle(); };
   const open = async () => { const bot = createBot(host)!; bot.start(); await settle(); return bot; };
   const bot = createBot(host)!;
   const access = { connection: 'custom', folders: options.journal ? ['Journal'] : options.proactive ? ['Captures'] : [], memory: options.memory === true, log: false, journal: options.log === true };
   assert.ok(await bot.confirm(await bot.review(access), access, true, false, { proactive: options.proactive }));
   bot.start();
+  for (let i = 0; i < 100 && !state.sent; i++) await settle();
   await settle();
   host.databases = () => db;
   assert.equal(state.sent, 1);

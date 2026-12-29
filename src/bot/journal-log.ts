@@ -1,5 +1,5 @@
 import type { BotHost } from './host';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import type { JournalEvent } from '../engine/journal';
 
 const prefix = 'journal/';

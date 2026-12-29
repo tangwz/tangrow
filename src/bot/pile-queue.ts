@@ -2,7 +2,7 @@ import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
 import type { BotHost, BotIndex } from './host';
 import { load, type Authorization } from './store';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 interface Pending { path: string; modified: number; card: boolean; filing: boolean }
 export interface Queue {

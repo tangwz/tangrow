@@ -1,7 +1,7 @@
 import type { BotHost } from './host';
 import { providerUsage } from '../engine/providers/usage';
 import type { ProviderUsage } from '../engine/providers/types';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import type { Waiting } from './brief-waiting';
 import { load } from './store';
 

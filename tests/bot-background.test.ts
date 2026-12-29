@@ -11,7 +11,7 @@ import { trialSettings } from '../src/bot/view/trial';
 import { translator } from '../src/bot/view/labels';
 import type { ProviderUsage } from '../src/engine/providers/types';
 import { ViewElement } from './fixtures/bot-view';
-import { withStore } from '../src/bot/threads';
+import { withStore } from '../src/bot/storage/database';
 import { briefPage, prepareBrief, suggestions, type BriefStart } from '../src/bot/brief';
 import { mainBrief, results, startBriefTask } from '../src/bot/view/brief';
 import { QuestionView } from '../src/bot/view/question';
@@ -1154,7 +1154,7 @@ test('manual brief and journal envelope share a strict transaction and retry the
 });
 
 test('a synchronous outbox failure rolls back the saved brief in the same transaction', async () => {
-  const { withStore } = await import('../src/bot/threads');
+  const { withStore } = await import('../src/bot/storage/database');
   const { host } = await fixture();
   await assert.rejects(withStore(host, 'readwrite', store => {
     store.put('brief', ['brief', 'latest']);

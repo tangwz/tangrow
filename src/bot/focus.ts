@@ -5,7 +5,7 @@ import { exclusionReason } from '../engine/context';
 import { briefFields, reviewSignals, taskKey } from './setup';
 import type { Authorization } from './store';
 import { suspiciousTask } from './task-safety';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 export function firstFocusKey(access: Authorization) {
   return 'first-focus/' + JSON.stringify([access.briefConsent, access.memoryGrant, access.connection, access.recipient, access.model]);

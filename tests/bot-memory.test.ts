@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
-import { withStore } from '../src/bot/threads';
+import { withStore } from '../src/bot/storage/database';
 import { save as saveAccess } from '../src/bot/store';
 import type { BotHost } from '../src/bot/host';
 import { EngineRuntime } from '../src/engine/runtime';

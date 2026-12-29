@@ -3,7 +3,7 @@ import { revisionOfParts } from '../engine/revision';
 import { exclusionReason } from '../engine/context';
 import { allowedSource, LookupAccess } from './access';
 import type { BotHost, PilePort } from './host';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import type { Permit } from './scheduler';
 import { requestWithUsage } from './budget';
 import type { Authorization } from './store';

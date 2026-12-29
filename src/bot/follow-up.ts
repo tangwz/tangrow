@@ -9,7 +9,7 @@ import { safeTaskLinks } from './brief';
 import { VaultLinks } from './links';
 import { Scheduler } from './scheduler';
 import { load } from './store';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 
 const key = ['follow-up', 'v1'];
 const interval = 3 * 60 * 60 * 1000;

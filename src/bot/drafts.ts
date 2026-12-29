@@ -1,6 +1,6 @@
 import type { BotHost } from './host';
 import type { AssignmentPatch } from '../engine/assignment';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import { scheduledDraft } from './relay';
 import type { LoopOutcome } from './loop';
 

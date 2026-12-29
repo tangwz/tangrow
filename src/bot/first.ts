@@ -2,7 +2,7 @@ import { scheduledRow, scheduledFirst, sameRow } from './relay';
 import type { Row } from '../engine/assignment';
 import type { BotHost } from './host';
 import { load } from './store';
-import { withStore } from './threads';
+import { withStore } from './storage/database';
 import { taskKey } from './setup';
 import { AccessChanged } from './access';
 
