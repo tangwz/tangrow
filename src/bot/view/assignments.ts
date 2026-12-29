@@ -20,7 +20,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let revision = 0;
   let indicators: (() => void)[] = [];
   let listing = false;
-  let waiting: { id: string; heading: HTMLElement } | undefined;
+  let waiting: { id: string; refresh: (item: Draft) => void } | undefined;
   const reset = () => { indicators = []; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   const show = (result: LoopOutcome, timedOut = result.error === 'timeout') => {
@@ -193,12 +193,11 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     indicators.push(refresh);
     refresh();
   }
-  function indicator(el: HTMLElement, item: Draft) {
+  function indicator(el: HTMLElement, initial: Draft) {
     let previous = '';
-    const refresh = () => {
+    const refresh = (item = service.list.find(d => d.id === initial.id) ?? initial) => {
       const done = bot.relays.completed(item);
-      const current = service.list.find(d => d.id === item.id) ?? item;
-      const next = current.state === 'filed' ? bot.relays.displayStep(current) : current.outcome?.next;
+      const next = item.state === 'filed' ? bot.relays.displayStep(item) : item.outcome?.next;
       const state = done ? t('Task completed') : status(item);
       const raw = item.patch.original || item.patch.after;
       const task = openTaskLabel(raw) || raw;
@@ -215,7 +214,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       el.createSpan({ text: label });
     };
     indicators.push(refresh);
-    refresh();
+    refresh(initial);
+    return refresh;
   }
   async function write(operation: () => Promise<void>, filed?: string) {
     const ticket = reset();
@@ -234,8 +234,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     reset();
     button(parent, listTitle, list);
     folderReceipt(parent, bot, t, () => detail(item));
-    const heading = parent.createEl('h4', { text: status(item) });
-    indicator(heading, item);
+    const refresh = indicator(parent.createEl('h4'), item);
     if (item.preparation?.missing) note(parent, t('Choose folders before starting. No request has been sent.'));
     if (item.state === 'returned' && !item.opened) void service.mark(item).catch(fail);
     note(parent, item.patch.path);
@@ -265,7 +264,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
 
     if (service.busy) {
-      waiting = { id: item.id, heading };
+      waiting = { id: item.id, refresh };
       if (item.state === 'working') button(parent, t('Stop'), () => { service.cancel(); list(); });
       return;
     }
@@ -378,7 +377,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     if (waiting) {
       const item = service.list.find(d => d.id === waiting?.id);
       if (!item) return list();
-      if (service.busy) { waiting.heading.textContent = status(item); return; }
+      if (service.busy) return waiting.refresh(item);
       const focused = parent.contains(parent.ownerDocument.activeElement);
       detail(item);
       if (focused) parent.querySelector('button')?.focus({ preventScroll: true });
