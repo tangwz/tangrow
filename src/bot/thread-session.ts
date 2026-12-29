@@ -17,7 +17,7 @@ export interface Entry {
 }
 export const PAGE_SIZE = 20;
 export type Snapshot = { stored?: Thread; baseline?: string; first: number };
-type PendingWrite = { access: Authorization; state: 'queued' | 'deferred' | 'expired' | 'conflict' | 'failed' };
+type PendingWrite = { access: Authorization; state: 'queued' | 'retrying' | 'deferred' | 'expired' | 'conflict' | 'failed' };
 
 export interface Turn {
   question: string;
@@ -198,7 +198,9 @@ export abstract class ThreadSession {
     if (this.closed || pending?.state === 'conflict' || pending?.state === 'expired' && !renewed) return;
     const access = renewed ?? pending?.access ?? this.access();
     if (!access) return;
-    const ticket: PendingWrite = { access, state: 'queued' };
+    // A redraw must still show the failed save until the latest write commits.
+    const retry = (pending?.state === 'failed' || pending?.state === 'retrying') && !renewed && !this.data.get(key)?.unread;
+    const ticket: PendingWrite = { access, state: retry ? 'retrying' : 'queued' };
     this.dirty.set(key, ticket);
     this.writes = this.writes.then(async () => {
       const value = this.data.get(key);
@@ -235,7 +237,7 @@ export abstract class ThreadSession {
         }
       } catch {
         if (this.closed || this.dirty.get(key) !== ticket) return;
-        if (ticket.state === 'queued') ticket.state = 'failed';
+        if (ticket.state === 'queued' || ticket.state === 'retrying') ticket.state = 'failed';
       }
       this.announce(key, pending?.state === 'deferred' || !!renewed || unread !== value.unread);
       // A put can succeed but its commit fail. Retry only after an actual commit.
