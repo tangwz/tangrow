@@ -1,7 +1,7 @@
 import { revisionOfParts } from '../engine/revision';
 import { projectReferences } from '../engine/memory-patch';
 import { VaultLinks } from './links';
-import { exclusionReason, folderExclusion, type ContextExclusions } from '../engine/context';
+import { exclusionReason, folderExclusion, optedOut, type ContextExclusions } from '../engine/context';
 import type { BotHost, BotIndex } from './host';
 import { dateInputValue } from '../task-lists';
 import { filterLog, projectedRows, memoryProjects } from './setup';
@@ -114,6 +114,7 @@ export class LookupAccess {
   private readonly project?: Set<string>;
   private readonly key: string;
   private readonly links: VaultLinks;
+  private readonly linkReads = new Map<string, Promise<boolean | null>>();
   private readonly projects = new Map<string, string>();
   private readonly memoryDependencies = new Map<string, string | undefined>();
   private readonly memoryProjects = new Map<string, { key: string; reference?: string }>();
@@ -189,6 +190,34 @@ export class LookupAccess {
     return { text, now };
   }
 
+  private async linkAllowed(path: string): Promise<boolean> {
+    this.check();
+    const before = this.live(path);
+    if (!before) return false;
+    // Only the file's opt-out is stable for a revision. Each caller must check live access on both sides of the await.
+    const cache = before.revision === undefined ? undefined : this.linkReads;
+    const key = JSON.stringify([path, before.revision]);
+    const shared = cache?.get(key);
+    let visible: boolean | null;
+    if (shared) {
+      visible = await shared;
+    } else {
+      const read = this.vault.read(path).then(text => text && !optedOut(text.fields), () => null);
+      cache?.set(key, read);
+      visible = await read;
+      if (visible === null) {
+        cache?.delete(key);
+        visible = false;
+      }
+    }
+    this.check();
+    const now = this.live(path);
+    if (!now || visible === false) return false;
+    if (before.revision !== now.revision) throw new AccessChanged();
+    // A failed read masks only its own link. Waiters still need a chance to read.
+    return visible ?? this.linkAllowed(path);
+  }
+
   private activeProject(name: string, index: BotIndex, reference?: string, archived = archivedProjectNames(index)) {
     const boundary = historyBoundary(this.vault, index, name, reference);
     if (boundary === undefined || !reference && archived(name)) return;
@@ -249,7 +278,7 @@ export class LookupAccess {
     return { ...await this.links.filter(path, body, allowed, rows), rows };
   }
 
-  async open(path: string): Promise<SourceText | null> {
+  async open(path: string, freshLinks = false): Promise<SourceText | null> {
     const source = await this.raw(path);
     if (!source) return null;
     const { text, now } = source;
@@ -261,7 +290,8 @@ export class LookupAccess {
     const owners = includeMemory && projectReferences(includeMemory.text.body);
     const sections = owners && memoryProjects(owners.body, true);
     const tags = special ? '' : String(text.fields?.tags ?? '');
-    const allowed = async (target: string) => target === path || !!await this.raw(target);
+    const allowed = async (target: string) => target === path ||
+      (freshLinks ? !!await this.raw(target) : await this.linkAllowed(target));
     const visible = isLog ? await filterLog(this.links, path, text.body, allowed, !!includeMemory,
       async (name, line, tag) => {
         if (!owners || !sections) return false;
@@ -284,8 +314,8 @@ export class LookupAccess {
     this.tracked.set(source.path, source);
   }
 
-  async require(path: string) {
-    const source = await this.open(path);
+  async require(path: string, freshLinks = false) {
+    const source = await this.open(path, freshLinks);
     if (!source) throw new AccessChanged();
     this.track(source);
     return source;
@@ -294,7 +324,7 @@ export class LookupAccess {
   async verify() {
     this.check();
     this.included.clear();
-    await Promise.all([...this.tracked.keys()].map(path => this.require(path)));
+    await Promise.all([...this.tracked.keys()].map(path => this.require(path, true)));
     this.verifyNow();
   }
 
