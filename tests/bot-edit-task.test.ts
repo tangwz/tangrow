@@ -9,8 +9,8 @@ import { EngineRuntime } from '../src/engine/runtime';
 import { prepareExternalProposal } from '../src/engine/external-proposal';
 import { DEFAULT_SETTINGS } from '../src/types';
 import { readChange } from '../src/engine/validate';
-import { taskPatch, taskPreview } from '../src/engine/task-patch';
-import { editTaskDialog } from '../src/engine/task-dialog';
+import { duplicateTaskRevisions, taskPatch, taskPreview } from '../src/engine/task-patch';
+import { editTaskDialog, taskSubmissions } from '../src/engine/task-dialog';
 import * as dates from '../src/task-lists';
 import { taskReview } from '../src/engine/task-review';
 import { taskDescription, type TaskEdit } from '../src/task-edit';
@@ -1756,5 +1756,128 @@ test('reopening a brief after editing a note with identical tasks creates a new 
   const result = await apply(next);
   assert.equal(state.text, edited.replace('# B\n' + raw, '# B\n' + raw + ' ⏳ ' + day));
   await runtime.undo(result.changeSetId);
+  assert.equal(state.text, edited);
+});
+
+function briefSession(legacy = false) {
+  const { runtime, state, host: engine } = fixture();
+  const day = '2026-12-26';
+  let grant = 'grant';
+  engine.allowBriefPlan = (token, edit) => token === grant && edit.kind === 'date' && edit.date === day;
+  const brief = { day, consent: grant, preparedAt: state.clock, planId: legacy ? undefined : 'first' };
+  let opened = 0;
+  class Notice { constructor() { assert.fail('unexpected task review notice'); } }
+  const buttons = (source = brief) => {
+    const tasks = taskSubmissions(runtime, Notice as unknown as typeof import('obsidian').Notice, async () => { opened++; },
+      k => k, () => source);
+    const raw = (line: number) => state.text.split(/\r?\n/)[line]!;
+    const revision = ({ line }: { line: number }) =>
+      duplicateTaskRevisions(new Map([[1, raw(1)], [2, raw(2)]]), state.text)?.get(line);
+    const host = {
+      today: () => day,
+      index: () => ({ ready: true, tasks: [1, 2].map(line => ({ path, line, done: false })),
+        notes: [{ path, modified: 0 }], exclusions: {}, original: ({ line }: { line: number }) => raw(line), duplicateRevision: revision }),
+      ui: { tasks }
+    } as unknown as BotHost;
+    return (...lines: number[]) => planToday(host, day,
+      lines.map(line => ({ key: JSON.stringify([path, line]), raw: raw(line), rowRevision: revision({ line }) })), source.consent);
+  };
+  const reload = (source = brief) => {
+    runtime.load(JSON.parse(JSON.stringify(runtime.toJSON())));
+    return buttons(structuredClone(source));
+  };
+  function reauthorize() {
+    grant = 'new';
+    return { ...brief, consent: grant };
+  }
+  return { state, runtime, brief, buttons, reload, opened: () => opened, reauthorize };
+}
+
+test('a restarted brief reopens the pending review without saving, approving or duplicating it', async () => {
+  const { state, runtime, brief, buttons, reload, opened } = briefSession();
+  // A local clock correction between preparing and saving must not change the identity.
+  state.clock = brief.preparedAt - 1000;
+  const saved = await buttons()(2);
+  assert.ok(saved);
+  const restored = reload();
+  const snapshot = runtime.toJSON();
+  state.fail = true; // Reopening must not require another save.
+  assert.deepEqual(await Promise.all([restored(2), restored(2)]), [saved, saved]);
+  state.fail = false;
+  assert.equal(opened(), 2);
+  assert.equal(runtime.pendingCount(), 1);
+  assert.deepEqual(runtime.toJSON(), snapshot);
+  assert.equal(state.text, original);
+  const result = await runtime.apply(saved, new Set([runtime.proposal(saved)!.proposal.changes[0]!.id]));
+  assert.equal(state.text, original.replace('Other', 'Other ⏳ 2026-12-26'));
+  assert.equal(runtime.pendingCount(), 0);
+  await runtime.undo(result.changeSetId);
+  assert.equal(state.text, original);
+});
+
+test('a restarted brief reopens only the remaining rows of a partially approved proposal', async () => {
+  const { state, runtime, buttons, reload } = briefSession();
+  const saved = await buttons()(1, 2);
+  assert.ok(saved);
+  const applied = await runtime.apply(saved, new Set([runtime.proposal(saved)!.proposal.changes[0]!.id]));
+  const partial = state.text;
+  assert.notEqual(partial, original);
+  assert.equal(await reload()(2), saved);
+  assert.equal(runtime.pendingCount(), 1);
+  assert.equal(state.text, partial);
+  await runtime.undo(applied.changeSetId);
+  assert.equal(state.text, original);
+});
+
+test('restoring a brief never reuses a manual edit, another batch, grant, expired or dismissed proposal', async () => {
+  for (const mode of ['manual', 'batch', 'grant', 'expired', 'dismissed', 'changed', 'newer', 'fresh']) {
+    const { runtime, state, buttons, reload, brief, reauthorize } = briefSession();
+    const saved = mode === 'manual'
+      ? (await runtime.submitBot([{ ...request({ ...plan, date: brief.day }), original: original.split('\r\n')[1]! }])).proposal.id
+      : await buttons()(...(mode === 'batch' ? [1, 2] : [1]));
+    assert.ok(saved);
+    if (mode === 'dismissed') await runtime.dismiss(saved);
+    if (mode === 'expired') state.clock += 8 * 86400000;
+    if (mode === 'changed') state.text = original.replace('Demo', 'Edited');
+    const before = state.text;
+    const source = mode === 'grant' ? reauthorize() : mode === 'newer' ? { ...brief, planId: 'second' } : brief;
+    const click = mode === 'fresh' ? buttons({ ...source, planId: 'fresh' }) : reload(source);
+    const next = await click(1);
+    assert.ok(next, mode);
+    assert.notEqual(next, saved, mode);
+    assert.equal(await click(1), next, mode);
+    assert.equal(state.text, before, mode);
+  }
+});
+
+test('legacy pending plans reopen only when the saved brief can account for them', async () => {
+  const { state, runtime, brief, buttons, reload } = briefSession(true);
+  const id = await buttons()(2);
+  assert.ok(id);
+  assert.equal(runtime.proposal(id)!.briefPlanId, undefined);
+  assert.equal(await reload()(2), id);
+  assert.notEqual(await reload({ ...brief, preparedAt: ++state.clock })(2), id);
+  assert.equal(state.text, original);
+});
+
+test('a restart never reuses a stale revision of an identical task row', async () => {
+  const { runtime, state, buttons, reload } = briefSession();
+  const raw = '- [ ] Same';
+  const note = state.text = ['# Day', raw, raw].join('\n');
+  const saved = await buttons()(2);
+  assert.ok(saved);
+  assert.equal(await reload()(2), saved);
+  const edited = state.text = note + '\nUser edit';
+  const next = await reload()(2);
+  assert.ok(next);
+  assert.notEqual(next, saved);
+  assert.equal(await reload()(2), next);
+  assert.equal(state.text, edited);
+  const apply = (id: string) => runtime.apply(id, new Set([runtime.proposal(id)!.proposal.changes[0]!.id]));
+  assert.equal((await apply(saved)).summary.paused[0]?.reason, 'conflict');
+  assert.equal(state.text, edited);
+  const applied = await apply(next);
+  assert.equal(state.text, note + ' ⏳ 2026-12-26\nUser edit');
+  await runtime.undo(applied.changeSetId);
   assert.equal(state.text, edited);
 });

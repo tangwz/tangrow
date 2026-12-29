@@ -24,7 +24,7 @@ import { reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, projectMove, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { editTaskLine, type TaskLineRef, type TaskEdit } from '../task-edit';
-import { validateChanges, type ValidationHost } from './validate';
+import { isSafeId, validateChanges, type ValidationHost } from './validate';
 import { emptyWikiState, type WikiCursor, type WikiMaterialState, type WikiState } from './wiki-state';
 
 export const ACCESS_REQUIRED = 'Activate Tangrow to use this feature.';
@@ -677,7 +677,8 @@ export class EngineRuntime {
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
-  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string; rowRevision?: string })[], briefConsent?: string): Promise<StoredProposal> {
+  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string; rowRevision?: string })[],
+    briefConsent?: string, briefPlanId?: string): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
       if (input.length > 50) return Promise.reject(new Error('Select up to 50 tasks.'));
@@ -715,6 +716,7 @@ export class EngineRuntime {
         this.requireAccess();
         const stored: StoredProposal = { sources: [], usage: null, proposal: { ...result, id: this.deps.id(), source: 'bot',
           createdAt: new Date(this.deps.now()).toISOString(), taskId: plan.taskId, taskVersion: 1, revisions: Object.fromEntries(targets) } };
+        if (briefConsent && isSafeId(briefPlanId)) stored.briefPlanId = briefPlanId;
         this.runs.proposals.push(stored);
         try { await this.deps.persist('bot'); }
         catch (error) { this.runs.proposals.splice(this.runs.proposals.indexOf(stored), 1); throw error; }

@@ -5,8 +5,10 @@ import { taskPreview } from './task-patch';
 import type { EditTaskChange } from './types';
 import type { EngineRuntime } from './runtime';
 
+interface BriefSource { planId?: string; preparedAt?: number }
+
 export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('obsidian').Notice,
-  open: () => Promise<void> | undefined, t: (key: string) => string, brief: () => object | undefined) {
+  open: () => Promise<void> | undefined, t: (key: string) => string, brief: () => BriefSource | undefined) {
   async function show() {
     try {
       const opening = open();
@@ -20,8 +22,8 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
     }
   }
   type Requests = Parameters<EngineRuntime['submitBot']>[0];
-  async function save(requests: Requests, consent?: string) {
-    const stored = await engine.submitBot(requests, consent);
+  async function save(requests: Requests, consent?: string, planId?: string) {
+    const stored = await engine.submitBot(requests, consent, planId);
     // Keep the submitting card busy until review opens or the retry notice is ready.
     await show();
     return stored.proposal.id;
@@ -30,6 +32,17 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
   // navigation finishes. Share that operation only inside the same live brief.
   type Plans = { opening: Map<string, Promise<string>>; saved: Set<string> };
   const plans = new WeakMap<object, Plans>();
+  // Restoring a brief creates a fresh object. Recover pending IDs only from
+  // this preparation. Older pairs have no ID, so exclude reviews predating the brief.
+  function restorePlans(source: BriefSource, consent: string) {
+    const saved = new Set<string>();
+    for (const { proposal, briefPlanId } of engine.proposals()) {
+      if (proposal.source !== 'bot' || proposal.taskId !== 'edit-task' || briefPlanId !== source.planId) continue;
+      if (!briefPlanId && !(source.preparedAt !== undefined && Date.parse(proposal.createdAt) >= source.preparedAt)) continue;
+      if (proposal.changes.every(c => c.kind === 'edit-task' && c.briefConsent === consent)) saved.add(proposal.id);
+    }
+    return saved;
+  }
   function remaining(ids: Set<string>, requests: Requests, consent: string) {
     for (const id of ids) {
       const entry = engine.proposal(id);
@@ -46,13 +59,13 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
   async function submitBatch(requests: Requests, consent?: string) {
     const source = consent && brief();
     if (!source || !consent) return save(requests, consent);
-    const group = plans.get(source) ?? { opening: new Map<string, Promise<string>>(), saved: new Set<string>() };
+    const group = plans.get(source) ?? { opening: new Map<string, Promise<string>>(), saved: restorePlans(source, consent) };
     plans.set(source, group);
     const key = JSON.stringify([consent, requests]);
     const active = group.opening.get(key);
     if (active) return active;
     const pending = remaining(group.saved, requests, consent);
-    const opening = pending ? show().then(() => pending) : save(requests, consent);
+    const opening = pending ? show().then(() => pending) : save(requests, consent, source.planId);
     group.opening.set(key, opening);
     try {
       const id = await opening;
