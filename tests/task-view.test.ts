@@ -8,6 +8,7 @@ import type { TangrowTasks as TasksClass } from '../src/task-view';
 import { parseTaskDisplay } from '../src/task-display';
 import { editTaskLine, type TaskEdit, type TaskLineRef } from '../src/task-edit';
 import type { TaskItem } from '../src/task-lists';
+import { ViewElement } from './fixtures/bot-view';
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundle = await build({
@@ -27,6 +28,7 @@ const NOTE = 'Tasks.md';
 interface Internals {
   mounted: boolean;
   render(): void;
+  renderDetail(parent: HTMLElement, item: TaskItem, done: boolean, today: Date): void;
   items(data: unknown): TaskItem[];
   write(shown: TaskItem, edit: TaskEdit): Promise<void>;
 }
@@ -68,6 +70,106 @@ function setup(initial: string) {
     hold: () => { let release!: () => void; gate = new Promise((resolve) => { release = resolve; }); return () => { gate = Promise.resolve(); release(); }; }
   };
 }
+
+function detailDates() {
+  const label = 'A ⏳ 2026-12-10';
+  const { view, row } = setup(`- [ ] ${label}`);
+  const writes: TaskEdit[] = [];
+  view.write = async (_item, edit) => { writes.push(edit); };
+  class DateInput extends EventTarget {
+    ownerDocument = { defaultView: globalThis };
+    validity = { badInput: false };
+    private date = '';
+    get value() { return this.date; }
+    // In Chromium even assigning '' again discards the partially filled segments.
+    set value(value: string) { this.date = value; this.validity.badInput = false; }
+    partial() { this.value = ''; this.validity.badInput = true; }
+  }
+  const dates: DateInput[] = [];
+  const parent = {
+    dataset: {},
+    createDiv() { return this; },
+    createSpan() {},
+    createEl(tag: string, options: { type?: string }) {
+      if (options.type !== 'date') return new ViewElement(tag);
+      const input = new DateInput();
+      dates.push(input);
+      return input;
+    }
+  };
+  view.renderDetail(parent as unknown as HTMLElement, row(label), false, new Date());
+  return { plan: dates[0]!, due: dates[1]!, writes };
+}
+
+test('blur restores a deleted date segment without writing, even on a second blur', () => {
+  const { plan, writes } = detailDates();
+  plan.partial();
+  plan.dispatchEvent(new Event('blur'));
+  assert.equal(plan.value, '2026-12-10');
+  plan.dispatchEvent(new Event('blur'));
+  assert.deepEqual(writes, []);
+});
+
+test('blurring an out-of-range date restores the latest date committed in the same field', () => {
+  const { plan, writes } = detailDates();
+  plan.value = '2027-01-02';
+  plan.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter' }));
+  assert.deepEqual(writes, [{ kind: 'date', marker: '⏳', date: '2027-01-02' }]);
+  plan.value = '3020-01-01';
+  plan.dispatchEvent(new Event('blur'));
+  assert.equal(plan.value, '2027-01-02');
+  assert.equal(writes.length, 1);
+});
+
+test('blurring a partial date in a previously empty field discards the remaining segments', () => {
+  const { due, writes } = detailDates();
+  due.partial();
+  due.dispatchEvent(new Event('blur'));
+  assert.equal(due.value, '');
+  assert.equal(due.validity.badInput, false);
+  assert.deepEqual(writes, []);
+});
+
+test('the timer and Enter leave partial dates editable', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { plan, writes } = detailDates();
+  plan.partial();
+  plan.dispatchEvent(new Event('change'));
+  t.mock.timers.tick(800);
+  assert.equal(plan.validity.badInput, true);
+  plan.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Enter' }));
+  assert.equal(plan.validity.badInput, true);
+  assert.deepEqual(writes, []);
+});
+
+test('a complete date entered after restoration writes once at 800 ms', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { plan, writes } = detailDates();
+  plan.partial();
+  plan.dispatchEvent(new Event('blur'));
+  assert.equal(plan.value, '2026-12-10');
+  assert.deepEqual(writes, []);
+  plan.value = '2027-01-02';
+  plan.dispatchEvent(new Event('change'));
+  t.mock.timers.tick(799);
+  assert.deepEqual(writes, []);
+  t.mock.timers.tick(1);
+  assert.deepEqual(writes, [{ kind: 'date', marker: '⏳', date: '2027-01-02' }]);
+  plan.dispatchEvent(new Event('blur'));
+  assert.equal(writes.length, 1);
+});
+
+test('blur still commits a complete date and an explicitly cleared picker', () => {
+  const { plan, writes } = detailDates();
+  plan.value = '2027-01-02';
+  plan.dispatchEvent(new Event('blur'));
+  plan.value = '';
+  plan.dispatchEvent(new Event('blur'));
+  assert.deepEqual(writes, [
+    { kind: 'date', marker: '⏳', date: '2027-01-02' },
+    { kind: 'date', marker: '⏳', date: null }
+  ]);
+});
 
 test('an edit queued behind a refused one never lands on another task moved to the same line', async () => {
   notices.length = 0;
