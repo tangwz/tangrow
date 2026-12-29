@@ -153,11 +153,10 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
   if (assignment && json.complete === false) {
     outcome.question = clarification(str(json.missing), json.options, english);
     outcome.missing = outcome.question.question;
-    outcome.state = 'done';
-    return true;
+  } else {
+    if (!outcome.blocks.length) return false;
+    outcome.missing = str(json.missing);
   }
-  if (!outcome.blocks.length) return false;
-  outcome.missing = str(json.missing);
   if (outcome.requests < limit || json.complete === true) outcome.state = 'done';
   return true;
 }
