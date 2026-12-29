@@ -63,6 +63,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
   allowMemory?: EngineHost['allowMemory'];
   declare saveTaskEdit?: EngineHost['saveTaskEdit'];
   declare taskReady?: EngineHost['taskReady'];
+  declare taskFile?: EngineHost['taskFile'];
   declare laterTag?: EngineHost['laterTag'];
   allowTaskEdit?: EngineHost['allowTaskEdit'];
   declare saveTask?: EngineHost['saveTask'];
@@ -116,6 +117,7 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
         || this.factVersion(path) !== version) return;
       return version;
     };
+    ownerBot: this.taskFile = path => this.file(path);
     ownerBot: this.taskReady = change => {
       const file = this.file(change.target);
       if (!file || file.path !== change.target) return 'blocked';
@@ -221,7 +223,11 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     let matched = false;
     await this.app.vault.process(file, (content) => {
       // Re-checked inside the atomic update: an editor that started diverging since is left alone.
-      if (!permitted() || content !== expected || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      if (!permitted() || content !== expected || this.views(file).some((view) => view.getViewData() !== content)) {
+        // Returning identical text can still commit a write on some adapters.
+        ownerBot: taskGuard?.abort?.();
+        return content;
+      }
       matched = true;
       return next;
     });

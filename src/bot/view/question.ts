@@ -8,7 +8,7 @@ import { mainBrief, type BriefNavigation } from './brief';
 import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
-import { followCard, projectCard } from './follow-up';
+import { followQuestions } from './follow-up';
 import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards, scheduleTaskExpiry } from './tasks';
 import type { ViewHost } from '../host';
@@ -198,16 +198,13 @@ export class QuestionView {
     reconcileCards(this.relaySlot, this.relayCards, cards);
   }
   private followSlot?: HTMLElement;
-  refreshFollow() {
+  refreshFollow() { this.refreshTasks(true); }
+  private paintFollow() {
     if (!this.followSlot || !this.follow || this.disposed) return;
     this.followSlot.empty();
     this.extra?.(this.followSlot);
-    const row = this.follow.question;
-    if (row) followCard(this.followSlot, this.follow, row, this.t, false,
+    followQuestions(this.followSlot, this.follow, this.t,
       this.delegate ? (target, goal) => this.delegate!(goal, undefined, target) : undefined);
-    const project = this.follow.projectQuestion;
-    if (project) projectCard(this.followSlot, this.follow, project, this.t);
-    this.refreshSplits();
   }
 
   private splitSlot?: HTMLElement;
@@ -246,18 +243,21 @@ export class QuestionView {
   }
 
   private taskList?: HTMLElement;
-  private taskRevision?: number;
+  private taskRevision?: string;
   private taskBrief?: Bot['taskBrief'];
   private hasBrief = false;
   private clearTaskExpiry?: () => void;
-  refreshTasks() {
+  refreshTasks(follow = false) {
     this.refreshSplits();
     const tasks = this.host.tasks;
     if (!tasks || !this.taskList) return;
     const brief = this.hasBrief ? this.bot?.taskPlan : undefined;
-    if (this.taskRevision === tasks.revision() && this.taskBrief === brief) return;
+    const answer = this.follow?.actions?.last?.id;
+    const revision = JSON.stringify([tasks.revision(), answer]);
+    if (follow || (answer && this.taskRevision !== revision)) this.paintFollow();
+    if (this.taskRevision === revision && this.taskBrief === brief) return;
     this.taskBrief = brief;
-    this.taskRevision = tasks.revision();
+    this.taskRevision = revision;
     const active = this.taskList.ownerDocument?.activeElement as HTMLElement | null;
     const focused = active && this.taskList.contains(active) ? active.dataset?.tangrowTaskChange : undefined;
     const scroll = this.feed.scrollTop;
@@ -265,7 +265,7 @@ export class QuestionView {
     this.taskList.empty();
     this.clearTaskExpiry?.();
     const cards = tasks.list();
-    renderTaskCards(this.taskList, this.t, tasks, cards, undefined,
+    renderTaskCards(this.taskList, this.t, tasks, cards.filter(card => card.id !== answer), undefined,
       brief && this.bot && this.navigation && { brief, bot: this.bot, see: this.navigation.see });
     this.clearTaskExpiry = scheduleTaskExpiry(this.taskList, cards, () => {
       if (this.disposed) return;
@@ -369,10 +369,9 @@ export class QuestionView {
       this.followSlot = this.feed.createDiv();
       this.splitSlot = this.feed.createDiv();
       this.splitCards.clear();
-      this.refreshFollow();
       this.taskList = this.feed.createDiv();
       this.taskRevision = undefined;
-      this.refreshTasks();
+      this.refreshFollow();
     }
     const piles = this.bot?.piles;
     if (!conversation && piles?.choice) {

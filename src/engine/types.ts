@@ -169,6 +169,8 @@ export type ChangeSetState = 'applying' | 'applied' | 'undoing' | 'undone';
 
 export interface ChangeSetRecord {
   version: 1;
+  /** A live click cannot be replayed. The raw file digest also covers intervening edits at undo time. */
+  followUp?: { expected: string; issue?: 'changed' | 'duplicate' | 'unverified' | 'unchanged' | 'unavailable' };
   id: string;
   taskId: string;
   taskVersion: number;
@@ -231,6 +233,7 @@ export interface EngineHost {
   allowMemory?(path: string, content: string | null, grant: string, journal: boolean): boolean;
   saveTaskEdit?(stage: () => void, rollback: () => void): Promise<void>;
   taskReady?(change: EditTaskChange): 'busy' | 'blocked' | 'ready';
+  taskFile?(path: string): { stat: { ctime: number } } | null;
   taskNow?(): number;
   laterTag?(): string;
   allowTaskEdit?(path: string, content: string): boolean;
@@ -242,7 +245,7 @@ export interface EngineHost {
   readForWrite?(path: string): Promise<{ content: string | null; fromEditor: boolean }>;
   create(path: string, content: string, guard?: (() => boolean) & { created?(file: object): void }): Promise<void>;
   /** Replace the whole body text when the current content still equals `expected`; returns false otherwise. */
-  replace(path: string, expected: string, next: string, taskGuard?: (() => boolean) & { diskOnly?: boolean }): Promise<boolean>;
+  replace(path: string, expected: string, next: string, taskGuard?: (() => boolean) & { diskOnly?: boolean; abort?(): never }): Promise<boolean>;
   /**
    * Update properties through the host's properties API in one atomic step. When `unchanged` is given, the update
    * runs only if it holds for the note's content at that moment (unsaved editor text included); returns false,

@@ -9,6 +9,8 @@ import { localNotes, readyAt, unfinishedBrief } from './brief-status';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
+import { lastAnswer } from './tomorrow';
+import { scheduleTaskExpiry } from './tasks';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
 import { briefMemory, type DateRetry } from './brief-memory';
@@ -124,6 +126,7 @@ function preparedDrafts(bot: Bot, page: BriefPage) {
 
 export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   const briefs = bot.briefs;
+  let clearExpiry: (() => void) | undefined;
   let expanded = false;
   let loading = true;
   let feedback: 'empty' | 'failed' | 'timeout' | undefined;
@@ -201,10 +204,13 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const changes = prior && batch?.day === prior.date ? bot.facts?.count(batch) ?? 0 : 0;
     const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
-    const state = JSON.stringify([recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
+    const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
+    const state = JSON.stringify([bot.followUps.actions?.last, receipt, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, returned, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
+    clearExpiry?.();
+    clearExpiry = receipt?.undoable ? scheduleTaskExpiry(parent, [receipt], render) : undefined;
     parent.empty();
     parent.createEl('h3', { text: t('Results') });
     if (!approved || !connected) {
@@ -212,6 +218,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       button(parent, t('Manage read access'), consent);
       return;
     }
+    lastAnswer(parent, bot.followUps, t, receipt);
     if (loading || pending) {
       note(parent, t('Loading the task index…')).setAttribute('role', 'status');
       return;
@@ -275,7 +282,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
       note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
-    } else if (!feedback && !busy && !returned && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
+    } else if (!bot.followUps.actions?.last && !feedback && !busy && !returned && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
       list.open = !page || priorities.length > 0;
@@ -349,6 +356,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   });
   return { render, destroy() {
     disposed = true;
+    clearExpiry?.();
     summary.clear();
     visibility.disconnect();
     doc.removeEventListener('visibilitychange', seen);

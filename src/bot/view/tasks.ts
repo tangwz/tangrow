@@ -4,6 +4,7 @@ import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 import { identicalResults, taskDiff, taskPosition } from './task-diff';
+import { tomorrowReceipt } from './tomorrow';
 export { taskActions } from './task-picker';
 
 export class TaskCardState {
@@ -76,6 +77,7 @@ type BriefLink = (actions: HTMLElement, entry: TaskCard) => void;
 function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
   link: BriefLink, read?: ConflictReader) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
+  if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry);
   let generation = 0;
   function hide() {
     generation++;

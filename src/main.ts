@@ -51,6 +51,7 @@ import { projectIdUndo, projectNoteWithId } from './engine/project-note';
 import { EngineRuntime } from './engine/runtime';
 import { taskReview } from './engine/task-review';
 import { duplicateTaskRevisions } from './engine/task-patch';
+import { revisionOfParts } from './engine/revision';
 import { PROPOSAL_TTL_MS, proposalOpen, type StoredRuns } from './engine/runs';
 import { memoryWrites } from './engine/memory-writes';
 import { CHANGE_KIND_LABELS, ENGINE_REVIEW_VIEW_TYPE, TASK_LABELS, TangrowEngineReview } from './engine/review-view';
@@ -165,7 +166,7 @@ interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
 
-interface TaskLabelRead { file: TFile; path: string; mtime: number; size: number }
+interface TaskLabelRead { file: TFile; path: string; mtime: number; size: number; revision?: string }
 
 class PromptModal extends Modal {
   private opened = false;
@@ -844,6 +845,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           subscribe: listener => this.subscribe(listener),
           tasks: {
             ...review,
+            planTomorrow: this.engine.planTomorrow,
             ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key), () => this.bot?.briefs.unreadItem),
             manualRows: () => this.bot?.taskAccess() ? manualTaskRows(botHost?.index()) : [],
             taskLines: () => {
@@ -930,6 +932,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           };
         },
         note: path => botIndexReady() ? inspectNote(path)?.note ?? null : null,
+        followFile: path => {
+          const file = inspectNote(path)?.file;
+          const read = this.taskLabels.get(path);
+          if (file && read?.revision && this.currentTaskRead(read, file)) return { file, revision: read.revision };
+        },
         currentFields: async path => {
           const text = await this.engineHost.read(path);
           if (text === null) return null;
@@ -2959,6 +2966,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           if (label !== null) lines.set(index, line);
         });
         ownerBot: duplicates = duplicateTaskRevisions(lines, content);
+        ownerBot: read.revision = duplicates?.values().next().value ?? revisionOfParts(null, content, content);
       } catch { /* Keep the location label when the source cannot be read. */ }
       if (!this.alive) break;
       if (this.taskReads.get(path) !== read) continue;

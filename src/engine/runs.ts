@@ -45,7 +45,8 @@ export interface StoredChangeSet {
   /** Device that applied it: only that device resumes or undoes it (section 7, step 5). */
   device: string;
   proposalId: string;
-  record: ChangeSetRecord;
+  // Older snapshots may still contain the discarded timestamp before decoding.
+  record: ChangeSetRecord & { followUp?: { expected: string; created?: number } };
   /** Changes of this set the user edited in the review before applying. */
   edited?: string[];
 }

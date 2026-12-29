@@ -4,6 +4,7 @@ import { after, signal, type Follow, type FollowUps } from '../follow-up';
 import { button, note } from './controls';
 import type { EmptyProject } from '../project-completion';
 import type { Translate } from './labels';
+import { failure, lastAnswer, planText } from './tomorrow';
 
 function reason(t: Translate, kind: ReturnType<typeof signal>, moves: number) {
   switch (kind) {
@@ -36,6 +37,16 @@ export function projectCard(parent: HTMLElement, service: FollowUps, project: Em
 }
 
 export type FirstAction = (row: import('../../engine/assignment').Row, goal: string) => void;
+
+export function followQuestions(parent: HTMLElement, service: FollowUps, t: Translate, first?: FirstAction) {
+  const receipt = service.actions?.receipt(service.tasks);
+  lastAnswer(parent, service, t, receipt);
+  const row = service.question;
+  if (row && !(receipt?.state === 'applied' && receipt.tomorrow === 'confirmed' && service.actions.last?.row === row.id))
+    followCard(parent, service, row, t, false, first);
+  const project = service.projectQuestion;
+  if (project) projectCard(parent, service, project, t);
+}
 
 export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
@@ -99,11 +110,33 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
       input.addEventListener('input', update);
       update();
       const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
-      if (kind === 'today' || kind === 'idle') {
-        const day = kind === 'today' ? after(today, 1) : today;
-        button(actions, t(kind === 'today' ? 'Do it tomorrow' : 'Plan for today'), () => run(async () =>
-          today === service.today && service.review(item, { kind: 'date', marker: '⏳', date: day })));
-        if (kind === 'today' && first) {
+      if (kind === 'idle') button(actions, t('Plan for today'), () => run(async () =>
+        today === service.today && service.review(item, { kind: 'date', marker: '⏳', date: today })));
+      if (kind === 'today') {
+        const day = after(today, 1);
+        const direct = service.tomorrow(item, day);
+        const preview = direct && planText(t, item.path, item.line, item.plan, day, item.due);
+        if (preview) note(actions, preview);
+        const plan = button(actions, t('Do it tomorrow'), async () => {
+          if (busy || plan.disabled || card.isConnected === false) return;
+          if (today !== service.today) {
+            plan.disabled = true;
+            const current = service.lookup(item);
+            if (current) render(current);
+            else error.textContent = failure(t, 'unchanged');
+            await service.poll().catch(() => note(card, failure(t, 'unchanged')).setAttribute('role', 'alert'));
+            return;
+          }
+          if (!direct) return run(() => service.review(item, { kind: 'date', marker: '⏳', date: day }));
+          busy = plan.disabled = true;
+          const result = await direct().finally(() => { busy = false; });
+          if (!result) return;
+          if (result !== 'applied') { error.textContent = failure(t, result); return; }
+          card.empty();
+          if (service.actions.last?.id) lastAnswer(card, service, t, service.actions.receipt(service.tasks));
+          else note(card, preview + ' · ' + t('Undo within 7 days on this device.'));
+        });
+        if (first) {
           const label = t('Help me take the first step');
           button(actions, label, () => run(async () => {
             if (today !== service.today || !service.current(item)) return false;
