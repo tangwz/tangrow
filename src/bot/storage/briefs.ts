@@ -2,6 +2,7 @@ import type { Brief } from '../brief';
 import type { Waiting } from '../brief-waiting';
 import type { BotHost } from '../host';
 import { storeOf, withStore, type SharedTransaction } from './database';
+import { deleteFocus } from './focus';
 
 const latest = ['brief', 'latest'];
 // An automatic brief that is finished but not shown yet.
@@ -66,13 +67,9 @@ export function replaceBrief(host: BotHost, valid: () => boolean, deliver?: (sha
   }, 'strict');
 }
 
-// Remove the raw store callback once FirstSteps moves into storage.
-export type BriefWriter = (store: IDBObjectStore) => void;
-
-export function stageBrief(shared: SharedTransaction, brief: Brief, focus: () => string | undefined, stage: BriefWriter) {
+export function stageBrief(shared: SharedTransaction, brief: Brief, focus: () => string | undefined) {
   const store = storeOf(shared);
   store.put(brief, latest);
   const key = focus();
-  if (key !== undefined) store.delete(key);
-  stage(store);
+  if (key !== undefined) deleteFocus(store, key);
 }

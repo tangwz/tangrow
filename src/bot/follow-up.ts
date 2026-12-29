@@ -9,9 +9,8 @@ import { safeTaskLinks } from './brief';
 import { VaultLinks } from './links';
 import { Scheduler } from './scheduler';
 import { load } from './store';
-import { withStore } from './storage/database';
+import { changeFollowUps, type Ledger } from './storage/follow-up';
 
-const key = ['follow-up', 'v1'];
 const interval = 3 * 60 * 60 * 1000;
 const date = (value: Date | null) => value?.toISOString().slice(0, 10);
 export const after = (day: string, days: number) => date(new Date(Date.parse(day) + days * 86400000))!;
@@ -39,15 +38,6 @@ export interface Follow extends Row {
   previous?: string;
   ignored?: boolean;
   history: Update[];
-}
-interface Ledger {
-  rows: Follow[];
-  day: string;
-  count: number;
-  next: number;
-  latest?: string;
-  project?: string;
-  askedProjects?: [string, string][];
 }
 
 function scan(host: BotHost, now: Date) {
@@ -277,37 +267,34 @@ export class FollowUps extends EventTarget {
     const { day } = permit;
     const journal = action?.update.kind === 'ignore' ? this.capture?.() : undefined;
     let saved: Ledger | undefined;
-    await withStore(this.host, 'readwrite', store => {
-      const read = store.get(key);
-      read.onsuccess = () => {
-        if (!live()) return;
-        const state: Ledger = read.result ?? { day, count: 0, next: 0, rows: [] };
-        for (const [from, to] of this.moves) {
-          for (const row of state.rows) if (row.path === from || row.path.startsWith(from + '/')) row.path = to + row.path.slice(from.length);
-        }
-        // Indexing can move a task before its text is available. Preserve
-        // unmatched rows from that file only, never offer them for actions.
-        const previous = state.rows;
-        state.rows = reconcile(previous, rows, day);
-        for (const row of state.rows) if (row.moves >= 3 && this.splits.group({ ...row, original: row.raw })) row.moves = 0;
-        const matched = new Set(state.rows.map(row => row.id));
-        const pending = previous.filter(row => unreadable.has(row.path) && !matched.has(row.id));
-        if (action) {
-          const row = state.rows.find(r => r.id === action.row.id);
-          if (!row || taskKey(row) !== taskKey(action.row) || row.raw !== action.row.raw
-            || row.previous !== action.row.previous || row.reminder !== action.row.reminder || row.ignored || day !== action.update.day) return;
-          const { kind, value } = action.update;
-          if (kind === 'ignore') row.ignored = true;
-          if (kind === 'snooze') { row.previous = row.reminder; row.reminder = value; }
-          if (kind === 'undo') { row.reminder = row.previous; row.previous = undefined; }
-          log(row, action.update);
-        } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime(), snapshot.projects);
-        if (!live()) return;
-        store.put({ ...state, rows: state.rows.concat(pending) }, key);
-        journal?.stage(store, 'ignored');
-        saved = state;
-      };
-    }, 'strict');
+    await changeFollowUps(this.host, (stored, save) => {
+      if (!live()) return;
+      const state: Ledger = stored ?? { day, count: 0, next: 0, rows: [] };
+      for (const [from, to] of this.moves) {
+        for (const row of state.rows) if (row.path === from || row.path.startsWith(from + '/')) row.path = to + row.path.slice(from.length);
+      }
+      // Indexing can move a task before its text is available. Preserve
+      // unmatched rows from that file only, never offer them for actions.
+      const previous = state.rows;
+      state.rows = reconcile(previous, rows, day);
+      for (const row of state.rows) if (row.moves >= 3 && this.splits.group({ ...row, original: row.raw })) row.moves = 0;
+      const matched = new Set(state.rows.map(row => row.id));
+      const pending = previous.filter(row => unreadable.has(row.path) && !matched.has(row.id));
+      if (action) {
+        const row = state.rows.find(r => r.id === action.row.id);
+        if (!row || taskKey(row) !== taskKey(action.row) || row.raw !== action.row.raw
+          || row.previous !== action.row.previous || row.reminder !== action.row.reminder || row.ignored || day !== action.update.day) return;
+        const { kind, value } = action.update;
+        if (kind === 'ignore') row.ignored = true;
+        if (kind === 'snooze') { row.previous = row.reminder; row.reminder = value; }
+        if (kind === 'undo') { row.reminder = row.previous; row.previous = undefined; }
+        log(row, action.update);
+      } else if (permit.canAsk() && (rows.length || !unreadable.size)) ask(state, day, clock.now().getTime(), snapshot.projects);
+      if (!live()) return;
+      const shared = save({ ...state, rows: state.rows.concat(pending) });
+      journal?.stage(shared, 'ignored');
+      saved = state;
+    });
     if (!saved || !live()) return false;
     this.observedDay = day;
     this.deferred = !action && !permit.canAsk();

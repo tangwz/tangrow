@@ -5,7 +5,7 @@ import { exclusionReason } from '../engine/context';
 import { briefFields, reviewSignals, taskKey } from './setup';
 import type { Authorization } from './store';
 import { suspiciousTask } from './task-safety';
-import { withStore } from './storage/database';
+import { readFocus, writeFocus } from './storage/focus';
 
 export function firstFocusKey(access: Authorization) {
   return 'first-focus/' + JSON.stringify([access.briefConsent, access.memoryGrant, access.connection, access.recipient, access.model]);
@@ -16,7 +16,7 @@ const plainMemoryText = (value: string) => plainEntry(value) && !value.includes(
 type Task = ReturnType<typeof reviewSignals>['tasks'][number];
 type Source = { key: string; title: string };
 const focusVersion = 6;
-type Focus = { version: typeof focusVersion; access: string; lines: { text: string; sources: Source[] }[] };
+export type Focus = { version: typeof focusVersion; access: string; lines: { text: string; sources: Source[] }[] };
 
 const titleOf = (task: Task) => task.title.replace(/\s+\^[\w-]+$/u, '').trim();
 
@@ -148,18 +148,13 @@ export function saveFocus(host: BotHost, access: Authorization, initial: ReturnT
   const { sources, draft } = initial;
   const lines = input && bindPriorities(input, sources, draft.focus === input ? draft.beforeAppend : undefined);
   if (initial.vault !== host.vaultId() || initial.access !== key || !current()) throw Error('Access changed');
-  return withStore(host, 'readwrite', store => {
-    if (input?.trim() && lines) store.put({ version: focusVersion, access: key, lines } satisfies Focus, key);
-    else store.delete(key);
-  }, 'strict', current);
+  return writeFocus(host, key, input?.trim() && lines ? { version: focusVersion, access: key, lines } : undefined, current);
 }
 
 export async function loadFocus(host: BotHost, access: Authorization, tasks: Task[]) {
   if (!access.memory || !access.briefConsent || !access.memoryGrant) return;
   const key = firstFocusKey(access);
-  let read: IDBRequest<Focus | undefined> | undefined;
-  await withStore(host, 'readonly', store => { read = store.get(key); });
-  const entry = read?.result;
+  const entry = await readFocus(host, key);
   if (entry?.version !== focusVersion || entry.access !== key || !Array.isArray(entry.lines)) return;
   const available = new Map(tasks.map(task => [task.key, titleOf(task)]));
   const lines: string[] = [];

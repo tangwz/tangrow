@@ -1,0 +1,42 @@
+{
+  "plain": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the room capacity","day":"2026-12-26","consent":"59388678-b133-4830-86e6-8912f231bbe8","version":"85460bea-7a6f-437a-a7d6-ed4b30c0bad5"}]
+  ],
+  "replaced": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the opening hours","day":"2026-12-26","consent":"59388678-b133-4830-86e6-8912f231bbe8","version":"d181a0dd-2bfc-49f8-9275-fbf1dc22160c","removed":false,"previous":"Check the room capacity"}]
+  ],
+  "undone": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the room capacity","day":"2026-12-26","consent":"59388678-b133-4830-86e6-8912f231bbe8","version":"f5aa353f-cfb6-4360-a3d2-1688ca9d59ee","removed":false}]
+  ],
+  "removed": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the room capacity","day":"2026-12-26","consent":"59388678-b133-4830-86e6-8912f231bbe8","version":"b819e54f-486e-48f4-bf03-11c1a5817d8d","removed":true,"previous":"Check the room capacity"}]
+  ],
+  "scheduled": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the room capacity","day":"2026-12-26","consent":"59388678-b133-4830-86e6-8912f231bbe8","version":"85460bea-7a6f-437a-a7d6-ed4b30c0bad5","scheduled":"- [ ] Reserve a room 📅 2026-12-27"}]
+  ],
+  "oldConsent": [
+    ["brief","first-steps"],
+    [{"row":{"path":"Club/Meetup.md","line":0,"original":"- [ ] Reserve a room 📅 2026-12-26"},"text":"Check the room capacity","day":"2026-12-26","consent":"06511ec0-8e0f-4f1f-8c79-f0bd7b6c8398","version":"dd860720-4bf1-425d-9cc5-470c68498a28"}]
+  ],
+  "focus": [
+    "first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]",
+    {"version":6,"access":"first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]","lines":[{"text":"Reserve a room","sources":[{"key":"[\"Club/Meetup.md\",0]","title":"Reserve a room"}]},{"text":"Sketch the agenda","sources":[]}]}
+  ],
+  "older": [
+    "first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]",
+    {"version":5,"access":"first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]","lines":[{"text":"Reserve a room","sources":[{"key":"[\"Club/Meetup.md\",0]","title":"Reserve a room"}]},{"text":"Sketch the agenda","sources":[]}]}
+  ],
+  "mismatch": [
+    "first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]",
+    {"version":6,"access":"first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"other\"]","lines":[{"text":"Reserve a room","sources":[{"key":"[\"Club/Meetup.md\",0]","title":"Reserve a room"}]},{"text":"Sketch the agenda","sources":[]}]}
+  ],
+  "damaged": [
+    "first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]",
+    {"version":6,"access":"first-focus/[\"59388678-b133-4830-86e6-8912f231bbe8\",\"aacc2631-74b4-4b12-929f-6c74b3a420d1\",\"stub\",\"mock\",\"fake\"]","lines":[{"text":"Reserve a room","sources":[{"key":"[\"Club/Meetup.md\",0]","title":"Reserve a room"}]},{"text":"Sketch the agenda","sources":null}]}
+  ]
+}

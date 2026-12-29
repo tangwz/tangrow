@@ -11,7 +11,7 @@ import { budget, dailyUsage, deliverAutomaticBrief, releaseUnsent, removeWaiting
 import { firstFocusKey } from '../src/bot/focus';
 import type { BotHost } from '../src/bot/host';
 import { journal } from '../src/bot/journal-log';
-import { withStore } from '../src/bot/storage/database';
+import { storeOf, withStore } from '../src/bot/storage/database';
 import type { Authorization } from '../src/bot/store';
 
 // Captured on 9e178ae with made-up tasks and replies. The two unmirrored rows were seeded as by the earlier scheduler.
@@ -206,11 +206,11 @@ test('a waiting copy can only be removed by its id, and a manual result wins eve
 
 test('automatic delivery rolls back the waiting deletion with the staged write and allows an unsaved reply', async t => {
   const { host, check } = await open(t, samples.waiting!);
-  const deliver = (saved: boolean) => deliverAutomaticBrief(host, waiting, saved, active, store => { store.put(latest, ['brief', 'latest']); });
+  const deliver = (saved: boolean) => deliverAutomaticBrief(host, waiting, saved, active, store => { storeOf(store).put(latest, ['brief', 'latest']); });
   const commit = delivery + ' delete waiting put latest';
   await assert.rejects(deliverAutomaticBrief(host, waiting, true, active, store => {
-    store.put(latest, ['brief', 'latest']);
-    store.transaction.abort();
+    storeOf(store).put(latest, ['brief', 'latest']);
+    storeOf(store).transaction.abort();
   }));
   assert.deepEqual(await check(commit), samples.waiting);
   assert.equal(await deliver(true), 'saved');
