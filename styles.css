@@ -1318,8 +1318,17 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 
 .tangrow-access-gate {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--size-4-2);
   padding: var(--size-4-4);
+}
+
+.tangrow-access-gate > input { min-inline-size: 0; inline-size: 100%; }
+.tangrow-redemption-format {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Same mix as #116: plain --text-error is under 4.5:1 on light backgrounds. */
@@ -1591,6 +1600,18 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-settings .setting-item-control { flex-wrap: wrap; }
 .tangrow-settings .setting-item-control input,
 .tangrow-settings .setting-item-control textarea { max-inline-size: 100%; }
+.tangrow-settings .tangrow-redemption-controls {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  flex-grow: 1;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.tangrow-settings .tangrow-redemption-controls > input[type="text"] {
+  flex: 1 1 18em;
+  min-inline-size: 0;
+}
 /* Obsidian stretches settings controls at narrow widths, including native checkboxes. */
 .tangrow-settings .setting-item-control > input[type='checkbox'] { max-inline-size: var(--checkbox-size); }
 .tangrow-settings details { margin-block-start: var(--size-4-4); }

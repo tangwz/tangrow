@@ -52,9 +52,15 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
   }
   const redemption = rows.row(container, 'redemption');
   const redemptionHelp = redemption.descEl.textContent;
+  const formatId = `tangrow-redemption-format-${crypto.randomUUID()}`;
+  redemption.controlEl.addClass('tangrow-redemption-controls');
   const code = redemption.controlEl.createEl('input', {
     type: 'text', placeholder: 'TGRW-XXXX-XXXX-XXXX-XXXX',
-    attr: { 'aria-label': t('Redemption code'), autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' }
+    attr: { 'aria-label': t('Redemption code'), 'aria-describedby': formatId, autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false' }
+  });
+  const format = redemption.infoEl.createDiv({
+    cls: 'tangrow-redemption-format', text: t('Format: {code}', { code: code.placeholder }),
+    attr: { id: formatId, 'aria-hidden': 'true' }
   });
   const activate = redemption.controlEl.createEl('button', { cls: 'mod-cta', text: t('Activate this device') });
   const purchaseRow = rows.row(container, 'purchase');
@@ -91,6 +97,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     const hasLease = access.hasLease();
     const full = access.deviceLimitReached;
     redemption.descEl.textContent = hasLease ? t(accessErrorMessage('release_first')) : redemptionHelp;
+    format.hidden = hasLease;
     code.disabled = hasLease;
     activate.disabled = busy || hasLease;
     purchaseRow.settingEl.hidden = hasLease;
