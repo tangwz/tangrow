@@ -255,11 +255,14 @@ export class AiPanel {
   private sessionTitle(session: ChatSession): string { return session.title ?? this.t('New conversation'); }
 
   /** Title ▾ (the list), rename, ＋ (new conversation), proposals to confirm (hidden at 0), and ⋯. */
-  private renderTop(): void {
+  private renderTop(returnFromSearch = false): void {
     const bar = this.top;
     if (!bar) return;
     // An answer arriving while the title is being edited must not reset what the user is typing.
     if (this.renaming && this.renameInput) return;
+    // History can refresh just after Escape and replace the focused list button again.
+    const active = bar.ownerDocument?.activeElement;
+    const focusTitle = returnFromSearch || (active && bar.contains(active) && active.getAttribute('aria-haspopup') === 'listbox');
     bar.empty();
     const session = this.session;
     if (this.renaming) this.renderRename(bar, session);
@@ -268,6 +271,7 @@ export class AiPanel {
       title.createSpan({ cls: 'tangrow-ai-title-text', text: this.sessionTitle(session) });
       icon(title, 'chevron-down');
       title.addEventListener('click', () => this.toggleList());
+      if (focusTitle) title.focus({ preventScroll: true });
       if (session.stored) this.ui.button(bar, 'Rename conversation', () => { this.renaming = true; this.renderTop(); }, { level: 'text', icon: 'pencil', cls: 'tangrow-ai-icon-button' });
     }
     this.ui.button(bar, 'New conversation', () => this.startConversation([]), { level: 'text', icon: 'plus', cls: 'tangrow-ai-icon-button tangrow-ai-new', disabled: this.blank(session) });
@@ -355,12 +359,13 @@ export class AiPanel {
     if (open) void this.sessions.refreshHistory();
     this.list = { open, query: open ? this.list.query : '', note: open ? note : null };
     const list = this.sessionList;
+    const returnFromSearch = !open && list && list.search.ownerDocument?.activeElement === list.search;
     if (list) {
       list.box.hidden = !open;
       list.search.value = this.list.query;
       if (open) list.search.focus();
     }
-    this.renderTop();
+    this.renderTop(returnFromSearch);
     this.renderSessionRows();
   }
 

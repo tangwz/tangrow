@@ -2626,6 +2626,34 @@ const sessionRows = (root: Element) => root.byClass('tangrow-ai-session');
 const rowTitles = (root: Element) => sessionRows(root).map((row) => row.byClass('tangrow-ai-session-name')[0]!.textContent);
 const titleButton = (root: Element) => root.querySelectorAll('button').find((button) => button.className.includes('tangrow-ai-title'))!;
 
+test('30 · Escape from conversation search returns focus to the current list button, even across refresh', async () => {
+  const { root, panel } = mountPanel(panelHost().host);
+  try {
+    root.document = { activeElement: null };
+    const search = root.byClass('tangrow-ai-sessions-search')[0]!;
+    titleButton(root).dispatchEvent(new Event('click'));
+    assert.equal(root.document.activeElement, search);
+    search.value = 'example';
+    search.dispatchEvent(new Event('input'));
+    search.dispatchEvent(keyEvent('Escape', { isComposing: true }));
+    assert.equal(root.document.activeElement, search);
+    assert.equal(titleButton(root).getAttribute('aria-expanded'), 'true');
+    const escape = keyEvent('Escape');
+    search.dispatchEvent(escape);
+    assert.ok(escape.defaultPrevented);
+    assert.equal(search.value, '');
+    assert.equal(titleButton(root).getAttribute('aria-expanded'), 'false');
+    assert.ok(root.document.activeElement === titleButton(root), 'focus returns to the rebuilt button');
+    await flush();
+    panel.refresh();
+    assert.ok(root.document.activeElement === titleButton(root), 'history refresh does not drop focus');
+    const other = new Element('input');
+    root.document.activeElement = other;
+    panel.refresh();
+    assert.equal(root.document.activeElement, other, 'a later refresh leaves other controls alone');
+  } finally { panel.destroy(); }
+});
+
 test('conversation search keeps the full hint outside the single-line field in a narrow pane', () => {
   const { root, panel } = mountPanel(panelHost().host);
   try {

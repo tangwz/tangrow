@@ -192,7 +192,12 @@ export function registerTab(host: ViewHost, bot: Bot) {
     async open(source?: ChatSource) {
       if (disposed) return;
       const leaf = await reveal();
-      if (source && !disposed && leaf.view instanceof BotView) leaf.view.ask(source);
+      if (disposed || !(leaf.view instanceof BotView)) return;
+      if (source) return leaf.view.ask(source);
+      const root = leaf.view.contentEl;
+      if (!root.contains(root.ownerDocument.activeElement)) {
+        root.querySelector('.tangrow-bot-header')?.querySelector('button')?.focus({ preventScroll: true });
+      }
     },
     dispose() {
       disposed = true;
