@@ -1,9 +1,22 @@
 import { parseTaskDisplay } from '../task-display';
 import { TASK_LINE } from '../task-tools';
-import type { BotHost, TaskEditRequest } from './host';
+import type { BotHost, BotIndex, TaskEditRequest } from './host';
 import { ordinaryNotes } from './setup';
 
 export interface BriefTaskRow { key: string; raw: string; rowRevision?: string }
+
+export function manualTaskRows(index: BotIndex | undefined) {
+  if (!index?.ready) return [];
+  const notes = ordinaryNotes(index);
+  return index.tasks.flatMap(task => {
+    if (task.done || task.labelPending || !notes.has(task.path)) return [];
+    const original = index.original(task);
+    const match = original && TASK_LINE.exec(original);
+    if (!original || !match || ![' ', '/'].includes(match[2]!)) return [];
+    return [{ path: task.path, line: task.line, label: match[4] ?? '', status: match[2]!, original,
+      rowRevision: index.duplicateRevision?.(task) }];
+  });
+}
 
 /**
  * Called on an explicit click with briefPage(...).planToday. Resolve keys against the

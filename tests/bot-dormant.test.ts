@@ -4,11 +4,17 @@ import test from 'node:test';
 import { build, type BuildOptions } from 'esbuild';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import * as obsidian from './obsidian-mock';
+import labels from '../src/locales/bot.zh-CN.json';
+import type { Draft } from '../src/bot/drafts';
 import type { Bot } from '../src/bot/entry';
+import type { Follow } from '../src/bot/follow-up';
 import type { BotHost } from '../src/bot/host';
 import { matchesSearch, orderSessions, provisionalTitle, type ChatSession, type ChatSessions } from '../src/chat-sessions';
 import type { ItemView } from 'obsidian';
 import { QuestionView } from '../src/bot/view/question';
+import { followCard } from '../src/bot/view/follow-up';
+import { relayCard } from '../src/bot/view/relay';
+import { splitCard } from '../src/bot/view/split';
 import { ViewElement } from './fixtures/bot-view';
 
 const builds: Record<string, BuildOptions> = await import(new URL('../scripts/plugin-build.mjs', import.meta.url).href);
@@ -61,6 +67,115 @@ async function boot(options: BuildOptions, inspect?: (plugin: Owner, app: obsidi
   try { await inspect?.(plugin, app); } finally { plugin.onunload(); }
   return { effects, reads, views, commands };
 }
+
+test('saved task proposals survive failed navigation and retry only opening Bot', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; settings: { language: string }; bot: { tab: { openTasks(): Promise<void> } } };
+    owner.settings.language = 'en';
+    const tasks = (owner.bot.questions as unknown as { host: BotHost }).host.ui!.tasks!;
+    let saved = 0, opened = 0;
+    const save = async () => ({ proposal: { id: 'saved-' + ++saved } });
+    Object.assign(owner.engine, { submitBot: save, submitProjectCompletion: save });
+    owner.bot.tab.openTasks = async () => { if (++opened % 3) throw Error('sidebar'); };
+    const request = { path: 'Work/A.md', line: 0, original: '- [ ] Check', label: 'Check', status: ' ',
+      edit: { kind: 'status', done: true } } as const;
+    const submits = [
+      () => tasks.submitBatch([request], 'grant'), () => tasks.manualBatch([request]),
+      () => tasks.submit(request), () => tasks.completeProject!('Work/A.md', 'grant')
+    ];
+    for (const [i, submit] of submits.entries()) {
+      owner.settings.language = i === 1 ? 'zh-CN' : 'en';
+      const id = await submit();
+      if (i === 0) assert.equal(id, 'saved-1');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await new Promise(resolve => setImmediate(resolve));
+        const notice = obsidian.Notice.last!;
+        const message = 'Changes saved for review. Could not open Bot.';
+        assert.equal(notice.text, i === 1 ? labels[message] : message);
+        const retry = notice.messageEl.children.find(el => el.tag === 'button')!;
+        const action = 'Open proposal for review';
+        assert.equal(retry.text, i === 1 ? labels[action] : action);
+        retry.click();
+        retry.click();
+        assert.ok(notice.hidden);
+      }
+      assert.equal(saved, i + 1);
+      assert.equal(opened, (i + 1) * 3);
+    }
+    Object.assign(owner.engine, { submitBot: async () => { throw Error('disk'); } });
+    await assert.rejects(tasks.manualBatch([request]), /disk/);
+    assert.equal(opened, submits.length * 3);
+  });
+});
+
+test('task cards keep their submission lock while the saved proposal opens', async t => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; bot: { tab: { openTasks(): Promise<void> } } };
+    const { relays, splits, delegate, followUps } = owner.bot;
+    const row = { path: 'Work/A.md', line: 0, original: '- [ ] Check 📅 2026-12-25' };
+    const draft: Draft = { id: 'filed', at: 0, goal: 'Check', state: 'filed', changes: [],
+      patch: { ...row, tag: 'bot', after: row.original }, relay: { row, version: '1', next: { owner: 'done', text: '' } } };
+    const due = '2026-12-25';
+    const overdue: Follow = { ...row, id: 'follow', raw: row.original, title: 'Check', due, list: 'today',
+      linked: 0, first: due, changed: due, since: due, moves: 0, history: [] };
+    // Keep the row eligible in each service while exercising its real submit path.
+    Object.defineProperty(relays, 'list', { value: [draft] });
+    Object.assign(delegate, { candidates: () => [row] });
+    Object.assign(splits, { grants: () => ({}), progress: () => 1, canUndo: () => false });
+    Object.defineProperty(followUps, 'today', { value: '2026-12-26' });
+    Object.assign(followUps, { current: () => true, lookup: () => overdue });
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    for (const name of ['relay', 'finished subtasks', 'overdue follow-up']) await t.test(name, async () => {
+      let attempts = 0, saved = 0, opened = 0;
+      const opening = Promise.withResolvers<void>();
+      Object.assign(owner.engine, { submitBot: async () => {
+        if (++attempts === 3) throw Error('disk');
+        return { proposal: { id: String(++saved) } };
+      } });
+      owner.bot.tab.openTasks = async () => {
+        if (++opened === 1) await opening.promise;
+        else if (opened === 2) throw Error('sidebar');
+      };
+      const root = new ViewElement();
+      const parent = root as unknown as HTMLElement;
+      Object.assign(splits, { group: () => name === 'finished subtasks' ? { children: [row] } : undefined });
+      if (name === 'relay') relayCard(parent, relays, draft, key => key);
+      else if (name === 'finished subtasks') splitCard(parent, splits, row, key => key);
+      else followCard(parent, followUps, overdue, key => key);
+      const click = async () => {
+        root.all().find(el => el.tag === 'button' && el.textContent === 'Mark complete')!.click();
+        await settle();
+      };
+      const hasError = () => root.all().some(el => el.attributes.role === 'alert' && el.textContent);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [1, 1, 1]);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [1, 1, 1]);
+      opening.resolve();
+      await settle();
+
+      // A fresh submission is allowed. If opening it fails, retry only navigation.
+      const previous = obsidian.Notice.last;
+      await click();
+      assert.deepEqual([attempts, saved, opened], [2, 2, 2]);
+      assert.equal(hasError(), false);
+      const notice = obsidian.Notice.last!;
+      assert.notEqual(notice, previous);
+      const retry = notice.messageEl.children.find(el => el.tag === 'button')!;
+      retry.click();
+      retry.click();
+      await settle();
+      assert.deepEqual([attempts, saved, opened], [2, 2, 3]);
+
+      // A rejected save must release the card for a real resubmission.
+      await click();
+      assert.deepEqual([attempts, saved, opened], [3, 2, 3]);
+      assert.equal(hasError(), true);
+      await click();
+      assert.deepEqual([attempts, saved, opened], [4, 3, 4]);
+    });
+  });
+});
 
 test('local brief counts reuse a current Wiki count without scanning materials on a cache miss', async () => {
   await boot(builds.ownerBuildOptions!, async (plugin, app) => {
@@ -1528,4 +1643,61 @@ test('an unreadable conversation still identifies its lookup after clear fails a
   });
   assert.ok(!(await rawRecords(device.db, 'chat')).has(id));
   assert.ok(!(await rawRecords(device.db, 'bot')).has('chat/' + id));
+});
+
+test('a redrawn brief coalesces submission and reopens its saved proposal after a navigation failure', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; bot: { tab: { openTasks(): Promise<void> } } };
+    const tasks = (owner.bot.questions as unknown as { host: BotHost }).host.ui!.tasks!;
+    const row = { path: 'Work/A.md', line: 0, original: '- [ ] Work', label: 'Work', status: ' ',
+      edit: { kind: 'date', marker: '⏳', date: '2026-12-26' } } as const;
+    let source = {};
+    Object.defineProperty(owner.bot.briefs, 'unreadItem', { get: () => source });
+    const opening = Promise.withResolvers<void>();
+    let saved = 0, opened = 0, pending = true;
+    Object.assign(owner.engine, {
+      submitBot: async () => ({ proposal: { id: 'saved-' + ++saved } }),
+      proposal: (id: string) => pending ? { proposal: { id, changes: [
+        { ...row, kind: 'edit-task', target: row.path, briefConsent: 'grant' }
+      ] } } : undefined, expired: () => false
+    });
+    owner.bot.tab.openTasks = async () => {
+      if (++opened === 1) { await opening.promise; throw Error('sidebar'); }
+    };
+    const submit = () => tasks.submitBatch([{ ...row }], 'grant');
+    const first = submit();
+    await new Promise(resolve => setImmediate(resolve));
+    const second = submit();
+    opening.resolve();
+    assert.deepEqual(await Promise.all([first, second]), ['saved-1', 'saved-1']);
+    assert.deepEqual([saved, opened], [1, 1]);
+    assert.equal(await submit(), 'saved-1');
+    assert.deepEqual([saved, opened], [1, 2]);
+    source = {};
+    assert.equal(await submit(), 'saved-2');
+    pending = false;
+    assert.equal(await submit(), 'saved-3');
+    assert.deepEqual([saved, opened], [3, 4]);
+  });
+});
+
+test('planning the remaining row in the same brief reopens its partially approved proposal', async () => {
+  await boot(builds.ownerBuildOptions!, async plugin => {
+    const owner = plugin as Owner & { engine: object; bot: { tab: { openTasks(): Promise<void> } } };
+    const tasks = (owner.bot.questions as unknown as { host: BotHost }).host.ui!.tasks!;
+    Object.defineProperty(owner.bot.briefs, 'unreadItem', { value: {} });
+    let saved = 0, opened = 0;
+    const requests = [0, 1].map(line => ({ path: 'Work/A.md', line, original: '- [ ] Work ' + line,
+      label: 'Work ' + line, status: ' ', edit: { kind: 'date', marker: '⏳', date: '2026-12-26' } } as const));
+    const changes = requests.map(row => ({ ...row, target: row.path, kind: 'edit-task', briefConsent: 'grant' }));
+    Object.assign(owner.engine, {
+      submitBot: async () => ({ proposal: { id: 'saved-' + ++saved, changes } }),
+      proposal: (id: string) => ({ proposal: { id, changes } }), expired: () => false
+    });
+    owner.bot.tab.openTasks = async () => { opened++; };
+    assert.equal(await tasks.submitBatch(requests, 'grant'), 'saved-1');
+    changes.shift();
+    assert.equal(await tasks.submitBatch(requests.slice(1), 'grant'), 'saved-1');
+    assert.deepEqual([saved, opened], [1, 2]);
+  });
 });

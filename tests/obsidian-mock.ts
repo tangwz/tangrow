@@ -1,4 +1,5 @@
 import momentLibrary from 'moment';
+import { ViewElement } from './fixtures/bot-view';
 import type { KeymapContext, KeymapEventListener, Modifier } from 'obsidian';
 
 export const notices: string[] = [];
@@ -358,6 +359,7 @@ export class Plugin {
 }
 
 export class Notice {
+  readonly messageEl = new ViewElement();
   /** The notice shown last, so tests can click it. */
   static last: Notice | undefined;
   /** Clicking the notice dispatches `click` here, as on Obsidian's notice element. */
