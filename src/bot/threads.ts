@@ -50,37 +50,75 @@ function validHeader(meta: Header | undefined) {
     && typeof meta.revision === 'string' && meta.revision.length > 0;
 }
 
+const isRecord = (value: unknown): boolean => !!value && typeof value === 'object';
+
+function validLegacy(thread: Thread | undefined) {
+  return validDraft(thread) && Array.isArray(thread!.turns) && thread!.turns.every(isRecord);
+}
+
 // Both formats exist after an older build ran on migrated data. Only opening
 // the thread joins them. Anything else stops and leaves both as they are.
-function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: Header, legacy?: Thread) => void, join = false) {
+function withMain(store: IDBObjectStore, current: () => boolean, next: (meta?: Header, legacy?: Thread) => void,
+  join = false, damaged = () => store.transaction.abort()) {
   const old = store.get('main');
   const read = store.get(head);
   read.onsuccess = () => {
     const meta = read.result as Header | undefined;
     const legacy = old.result as Thread | undefined;
-    if (!current() || (meta !== undefined && (legacy !== undefined && !join || !validHeader(meta)))
-      || (legacy !== undefined && (!validDraft(legacy) || !Array.isArray(legacy.turns)))) {
+    if (!current() || (meta !== undefined && legacy !== undefined && !join)) {
       store.transaction.abort();
+      return;
+    }
+    if ((meta !== undefined && !validHeader(meta)) || (legacy !== undefined && !validLegacy(legacy))) {
+      damaged();
       return;
     }
     next(meta, legacy);
   };
 }
 
-function readPage(store: IDBObjectStore, before: number, from = Math.max(0, before - PAGE_SIZE)): Turn[] {
+function readPage(store: IDBObjectStore, before: number, from = Math.max(0, before - PAGE_SIZE),
+  damaged = () => store.transaction.abort()): Turn[] {
   const turns: Turn[] = [];
   for (let index = from; index < before; index++) {
     const read = store.get(keyAt(index));
     read.onsuccess = () => {
-      if (!read.result) store.transaction.abort();
+      if (!isRecord(read.result)) damaged();
       else turns.push(read.result);
     };
   }
   return turns;
 }
 
+// Some IndexedDB hosts omit the global range API.
+function mainKeys(from: IDBValidKey, to: IDBValidKey) {
+  return typeof IDBKeyRange === 'undefined' ? undefined : IDBKeyRange.bound(from, to, false, true);
+}
+
+// The header and its turns are always written together. A turn at or after the
+// header's count means that the header was lost: a new answer could not be saved.
+function findStray(store: IDBObjectStore, count: number, damaged: () => void) {
+  const range = mainKeys(keyAt(count), [head[0]!, '']);
+  const keys = range ? store.getAllKeys(range, 1) : store.getAllKeys();
+  keys.onsuccess = () => {
+    if (keys.result.some(key => Array.isArray(key) && key[0] === head[0] && Number(key[1]) >= count)) damaged();
+  };
+}
+
 export class Threads extends ThreadSession {
   private retriesLoaded = false;
+  private damaged = false;
+
+  /** The stored main conversation was found damaged. It stays as it is until the user clears it. */
+  get mainDamaged() { return this.damaged && !!this.data.get('main')?.unread; }
+
+  /** Text entered since then exists only in memory, so a clear must not discard it. */
+  get unsavedDamage() { return this.mainDamaged && this.unsavedMain(); }
+
+  private unsavedMain() {
+    const thread = this.data.get('main')?.thread;
+    return !!thread && (!!thread.edited || thread.turns.length > 0);
+  }
 
   private async store(mode: IDBTransactionMode, run: (store: IDBObjectStore) => void, current = () => this.current()) {
     if (!current()) throw new AccessChanged();
@@ -171,29 +209,37 @@ export class Threads extends ThreadSession {
       return { stored: request.result, baseline: JSON.stringify(request.result), first: 0 };
     }
     let snapshot: Snapshot = { first: 0 };
-    await this.store('readwrite', store => withMain(store, current, (meta, legacy) => {
-      const show = ({ revision, count, ...draft }: Header, turns: Turn[]) => {
-        snapshot = { first: Math.max(0, count - PAGE_SIZE), baseline: revision, stored: { ...draft, turns } };
+    await this.store('readwrite', store => {
+      const damaged = () => {
+        this.damaged = true;
+        store.transaction.abort();
       };
-      if (!legacy) {
-        if (meta) show(meta, readPage(store, meta.count));
-        return;
-      }
-      const saved = meta ? readPage(store, meta.count, 0) : [];
-      // Runs after the reads above, in the transaction that also removes the old record.
-      store.get(head).onsuccess = () => {
-        if (!current()) { store.transaction.abort(); return; }
-        const thread = meta ? joinThreads({ ...meta, turns: saved }, legacy) : legacy;
-        const next = header(thread, thread.turns.length);
-        store.put(next, head);
-        thread.turns.forEach((turn, index) => {
-          if (index >= saved.length) store.add(turn, keyAt(index));
-          else if (turn !== saved[index]) store.put(turn, keyAt(index));
-        });
-        store.delete('main');
-        show(next, thread.turns.slice(-PAGE_SIZE));
-      };
-    }, true), current);
+      withMain(store, current, (meta, legacy) => {
+        findStray(store, meta?.count ?? 0, damaged);
+        const show = ({ revision, count, ...draft }: Header, turns: Turn[]) => {
+          snapshot = { first: Math.max(0, count - PAGE_SIZE), baseline: revision, stored: { ...draft, turns } };
+        };
+        if (!legacy) {
+          if (meta) show(meta, readPage(store, meta.count, undefined, damaged));
+          return;
+        }
+        const saved = meta ? readPage(store, meta.count, 0, damaged) : [];
+        // Runs after the reads above, in the transaction that also removes the old record.
+        store.get(head).onsuccess = () => {
+          if (!current()) { store.transaction.abort(); return; }
+          const thread = meta ? joinThreads({ ...meta, turns: saved }, legacy) : legacy;
+          const next = header(thread, thread.turns.length);
+          store.put(next, head);
+          thread.turns.forEach((turn, index) => {
+            if (index >= saved.length) store.add(turn, keyAt(index));
+            else if (turn !== saved[index]) store.put(turn, keyAt(index));
+          });
+          store.delete('main');
+          show(next, thread.turns.slice(-PAGE_SIZE));
+        };
+      }, true, damaged);
+    }, current);
+    this.damaged = false;
     return snapshot;
   }
 
@@ -264,20 +310,18 @@ export class Threads extends ThreadSession {
       await this.store(remove ? 'readwrite' : 'readonly', store => {
         const legacy = store.get('main');
         const draft = store.get(head);
-        // In Obsidian this bounded range covers only the header and its
-        // numbered positions. Some IndexedDB hosts omit the global range API.
-        const range = remove && typeof IDBKeyRange !== 'undefined'
-          ? IDBKeyRange.bound([head[0]], [head[0], []], true, true) : undefined;
+        // This range covers only the header and its numbered positions.
+        const range = remove ? mainKeys([head[0]!], [head[0]!, []]) : undefined;
         const keys = remove && !range ? store.getAllKeys() : undefined;
         (keys ?? draft).onsuccess = () => {
           const entry = this.data.get('main');
           if (!current() || this.dirty.has('main') || this.loading.has('main')) return;
           if (entry?.unread) {
             // The thread could not be opened, so the two formats were not
-            // joined. Explicit deletion is possible if we can now identify
-            // both records and have no unsaved local edits.
-            if (!validHeader(draft.result) || !validDraft(legacy.result) || !Array.isArray(legacy.result.turns)
-              || entry.thread.edited || entry.thread.turns.length) return;
+            // joined. Explicit deletion is possible if the record is damaged
+            // or we can now identify both, and there are no unsaved local edits.
+            if (this.unsavedMain() || !this.mainDamaged && (!validHeader(draft.result) || !validDraft(legacy.result)
+              || !Array.isArray(legacy.result.turns))) return;
           } else if (entry && entry.baseline !== draft.result?.revision) return;
           const now = JSON.stringify([draft.result?.revision, legacy.result]);
           if (expected !== undefined && now !== expected) return;
@@ -293,6 +337,9 @@ export class Threads extends ThreadSession {
     const snapshot = (async () => {
       await this.loading.get('main');
       await this.flush();
+      // Another window may have cleared the damage and started again.
+      const entry = this.data.get('main');
+      if (entry && this.mainDamaged) await this.reread('main', entry);
       return inspect();
     })().catch(() => undefined);
     return async (remove: boolean) => {
@@ -303,6 +350,7 @@ export class Threads extends ThreadSession {
       this.writes = this.writes.then(async () => {
         if (await inspect(expected, true) !== expected) return;
         deleted = true;
+        this.damaged = false;
         const entry = this.data.get('main');
         if (!entry) return;
         // A composer can still receive a new keystroke during commit. Keep

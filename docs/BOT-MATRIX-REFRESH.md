@@ -1,7 +1,7 @@
 # Bot 首版独立复验 · 1c161ce
 
 > 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。
-> 1c161ce 中列为缺失的 09、51、58 在 [310f24e](https://github.com/tangwz/tangrow/commit/310f24ea412b3931e4a43399d9c60eb0e1209aae) 已有相应路径。见[当前逐项结论与剩余差异](BOT-TRIAL-MATRIX.md#当前逐项结论)。以下保留原提交的实测结论。
+> 1c161ce 中列为缺失的 09、51、58 在 [0cf1eb4](https://github.com/tangwz/tangrow/commit/0cf1eb4475224fb2556359397804062673ba021a) 已有相应路径。见[当前逐项结论与剩余差异](BOT-TRIAL-MATRIX.md#当前逐项结论)。以下保留原提交的实测结论。
 
 [受测提交](https://github.com/tangwz/tangrow/commit/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65) 是 B 的 [#189](https://github.com/tangwz/tangrow/pull/189) 已有快照。通过 git archive 导出，只叠加验收脚本，不组装产品分支。依据 [施工计划 §7–8](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/PERSONAL-AGENT-BUILD.md)、[产品 v0.24 §12](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/PERSONAL-AGENT.md) 和 [PRD v23](https://github.com/tangwz/tangrow/blob/1c161ce2b6287af178aaafd1ea2a4d6ff9b6ae65/docs/design/personal-agent-prd-v1.html)。原始 [#192 矩阵](BOT-INDEPENDENT-AUDIT.md) 留作历史对照。
 

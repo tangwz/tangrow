@@ -1,7 +1,7 @@
 # Tangrow Bot 第一版独立证据矩阵
 
 > 历史验收记录。结论只适用于文中标明的产品提交。复跑请在隔离检出中使用本页命令并记录候选版本的结果。可对照[原始验收脚本](https://github.com/tangwz/tangrow/tree/8e580c7a416ff0bd475627f5ca861f63874bfe7f/scripts)。 后续进展见[组合复验](BOT-MATRIX-CANDIDATE.md)和[记忆复核](BOT-MEMORY-D158.md)。
-> e0abee8 中列为缺失的 37、48、53、54、57–59 在 [310f24e](https://github.com/tangwz/tangrow/commit/310f24ea412b3931e4a43399d9c60eb0e1209aae) 已有相应路径。见[当前逐项结论与剩余差异](BOT-TRIAL-MATRIX.md#当前逐项结论)。以下保留原提交的实测结论。
+> e0abee8 中列为缺失的 37、48、53、54、57–59 在 [0cf1eb4](https://github.com/tangwz/tangrow/commit/0cf1eb4475224fb2556359397804062673ba021a) 已有相应路径。见[当前逐项结论与剩余差异](BOT-TRIAL-MATRIX.md#当前逐项结论)。以下保留原提交的实测结论。
 
 核对日 2026-12-26 UTC。依据 [施工计划](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/PERSONAL-AGENT-BUILD.md)、[产品方案 v0.24 §12](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/PERSONAL-AGENT.md)、[PRD v23](https://github.com/tangwz/tangrow/blob/e0abee8993e875bf779c8dadabbb9399c89181ca/docs/design/personal-agent-prd-v1.html)。12 个 PR 分别取证，没有构造统一候选，也没有操作实施分支。主表中的“宿主”表示该行列明的部分路径在真实 Linux Obsidian 1.16.2 上有隔离库记录，通常为模拟连接和受控时间。其余来源为 PR 说明/评论、代码和本轮独立合成测试。不是对最终 SHA 的放行。
 

@@ -325,3 +325,24 @@ test('a task whose line, before or after the change, appears elsewhere in the no
   await next();
   assert.equal(batches.length, 1);
 });
+
+test('the manual picker shows the selected line of an indexed duplicate and keeps its revision (#218)', async () => {
+  const raw = '- [ ] 回邮件';
+  const text = '# A\n' + raw + '\n# B\n' + raw;
+  const { revisionOfParts } = await import('../src/engine/revision');
+  const rowRevision = revisionOfParts(null, text, text);
+  const rows = [1, 3].map(line => ({ path: 'Work/Tasks.md', line, label: '回邮件', status: ' ', original: raw, rowRevision }));
+  const root = new ViewElement();
+  const batches: Array<readonly TaskEditRequest[]> = [];
+  taskActions(asElement(root), t, taskHost({ manualRows: () => rows, taskLines: () => rows,
+    manualBatch: async requests => { batches.push(requests); } }), rows[1]!, 'later');
+  open(root.children[0]!);
+  assert.match(root.text, /Work\/Tasks.md · 4/);
+  const submit = button(root, 'Review task changes · 1');
+  assert.equal(submit.disabled, false);
+  submit.click();
+  await next();
+  assert.equal(batches.length, 1);
+  assert.deepEqual(batches[0]!.map(({ line, original, rowRevision }) => ({ line, original, rowRevision })),
+    [{ line: 3, original: raw, rowRevision }]);
+});

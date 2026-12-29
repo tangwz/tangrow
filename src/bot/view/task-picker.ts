@@ -147,8 +147,8 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
         note(box, t('No change for this task. Choose another date, action or task.'));
         continue;
       }
-      // The engine refuses these, because an undo could not tell the lines apart.
-      if (repeated(row, row.original) || repeated(row, patch.replacement)) {
+      // Never create an identical result. An existing duplicate requires the indexed file digest.
+      if ((!row.rowRevision && repeated(row, row.original)) || repeated(row, patch.replacement)) {
         note(box, row.path + ' · ' + (row.line + 1) + ' · ' + row.original);
         note(box, t('The same line appears elsewhere in this note. Make the lines distinct first, or leave this task out.'));
         continue;

@@ -1,44 +1,13 @@
 import { isSetting } from '../intent';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
-import type { MemoryPage, MemoryReceipt } from '../memory';
+import { sourceDate, type MemoryPage, type MemoryReceipt } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
 import { button, check, note } from './controls';
+import { memoryReceipt, memoryRetries } from './memory-receipt';
 import type { Translate } from './labels';
 
-export function journalNotice(body: HTMLElement, logs: Bot['memory']['logs'], t: Translate) {
-  const notice = body.createDiv({ cls: 'tangrow-bot-log-retry' });
-  let stopped = false;
-  const render = () => {
-    if (stopped) return;
-    notice.empty();
-    const failure = logs.failure;
-    const queue = failure && logs.capture();
-    if (!queue) return;
-    const message = note(notice, failure === 'write'
-      ? t('Some daily log entries are pending on this device. Check the log for conflicts or unsaved edits.')
-      : t('Cannot access the log queue. Keep this vault open and check local storage.'));
-    message.setAttribute('role', 'alert');
-    const retry = button(notice, t('Retry log'), async () => {
-      if (stopped || retry.disabled || !body.isConnected || !logs.failure || logs.capture()?.token !== queue.token) return;
-      retry.disabled = true;
-      retry.textContent = t('Retrying…');
-      try { await queue.flush(); }
-      catch { render(); }
-      finally {
-        retry.disabled = false;
-        retry.textContent = t('Retry log');
-      }
-    });
-  };
-  const off = logs.subscribe(render);
-  render();
-  return () => { stopped = true; off(); };
-}
-
-export function recordedOn(title: string, raw: string, day: string) {
-  return !rules(title) && /(?:你说的|我看到的|You said|I noticed).*?(\d{4}-\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1] === day;
-}
+export { journalNotice } from './journal-notice';
 
 export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Translate, manage: () => void,
   seed = '', done?: () => void, dayFilter?: string, showAll?: () => void, settled?: () => void, closeReview?: () => void) {
@@ -50,11 +19,12 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   const warn = () => { if (checkAccess()) status.textContent = t('Check access and the current note. Nothing else was changed.'); };
   async function openLog(day?: string, page?: MemoryPage) {
     if (!body.isConnected || page && !current(page)) return;
+    const sameSource = () => !page || !dayFilter || day === dayFilter || scope?.inspect()?.revision === loadedRevision;
     try {
-      const path = await bot.memory.logPath(day);
+      const path = sameSource() && await bot.memory.logPath(day, page && dayFilter);
       if (!body.isConnected || page && !current(page)) return;
-      if (path) await host.revealSource(path);
-      else status.textContent = t('No accessible log for that day.');
+      if (path && sameSource()) await host.revealSource(path);
+      else if (checkAccess()) status.textContent = t('No accessible log for that day.');
     } catch { warn(); }
   }
   if (bot.grants?.log) button(tools, t('Open today’s log'), () => openLog());
@@ -67,7 +37,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   }
   const edits = new Map<string, string>();
   const recent = new Set<string>();
-  const scope = bot.memory.scope();
+  const scope = bot.memory.scope(dayFilter);
   // The source question remains a draft until its entries are saved.
   let pending = scope ? seed : '';
   let partial: { saved: number; total: number } | undefined;
@@ -76,11 +46,19 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   type ProjectReview = { opener: HTMLButtonElement; sameProject?(): boolean };
   let approval: { card: HTMLElement; project?: ProjectReview } | undefined;
   let loadedFile: object | null | undefined;
-  let loadedRevision: string | undefined;
+  const retries = memoryRetries();
+  let loadedRevision: string | null | undefined;
+  let retryDate = false;
   let reading = false;
   let generation = 0;
   const cleanOnly: HTMLButtonElement[] = [];
   const dirty = () => !!pending || !!edits.size;
+  function complete(id: string, key?: string) {
+    if (key) { edits.delete(key); recent.add(id); }
+    else { pending = ''; partial = undefined; done?.(); }
+    seed = '';
+    retries.drafts.delete(key);
+  }
   function hide() {
     const ticket = ++generation;
     mounted = 'hidden';
@@ -88,12 +66,14 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     approval = undefined;
     reading = false;
     content.empty();
+    retries.cards.clear();
     status.empty();
     cleanOnly.length = 0;
     recent.clear();
     seed = '';
     if (needsReview) note(content, t('Pending reconfirmation. Review access before editing memory.'));
     if (!dirty()) {
+      retries.drafts.clear();
       if (!needsReview) note(content, dayFilter ? t('Allow memory and log access to review that day.') : t('Allow memory in read access before using it.'));
       return;
     }
@@ -123,6 +103,11 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function checkAccess() {
     const state = access();
     if (!state) return false;
+    if (!busy && !reading) for (const draft of retries.settled(state.file)) {
+      if ((draft.key ? edits.get(draft.key) : pending) === draft.value) complete(draft.id, draft.key);
+      syncActions();
+      loadedRevision = null;
+    }
     const revised = state.revision !== loadedRevision;
     const moved = !busy && approval?.project?.sameProject?.() === false;
     if (!busy && approval?.project && (revised || moved)) {
@@ -133,7 +118,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     if (!reading && !busy) {
       if (mounted === 'hidden') void refresh();
-      else if ((revised || moved) && idle()) void refresh(undefined, true);
+      else if ((revised || moved || retryDate) && idle()) void refresh(undefined, true);
     }
     return true;
   }
@@ -156,7 +141,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     const ticket = ++generation;
     reading = true;
     try {
-      const page = await bot.memory.page();
+      const page = await bot.memory.page(dayFilter);
       if (ticket !== generation) return;
       const after = access();
       if (!after) return;
@@ -165,11 +150,13 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       if (before.revision !== after.revision) return refresh(focus, passive);
       if (!page || page.path !== scope?.path) { hide(); return; }
       if (mounted === 'hidden') status.empty();
+      retryDate = page.dateUnavailable && (loadedFile !== after.file || loadedRevision !== after.revision);
       mounted = page;
       loadedFile = after.file;
       loadedRevision = after.revision;
       approval = undefined;
       content.empty();
+      retries.cards.clear();
       cleanOnly.length = 0;
       render(page, focus);
       changed();
@@ -187,24 +174,27 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   function render(page: MemoryPage, focus?: string) {
     const history = page.history();
     const inline = history.filter(item => recent.has(item.id) && item.edit);
-    function receipt(parent: HTMLElement, { id, edit, time, laterRule }: MemoryReceipt, index?: number, failed = false) {
-      const date = time && new Date(time).toLocaleString(host.language?.());
-      const title = [edit?.section, date].filter(Boolean).join(' · ');
-      const card = parent.createDiv({ cls: 'tangrow-bot-memory-change', attr: { role: 'group', 'aria-label': title, tabindex: '-1' } });
-      card.createEl('strong', { text: title });
-      if (edit?.original) card.createEl('del', { text: '− ' + edit.original });
-      if (edit?.replacement) card.createEl('ins', { text: '+ ' + edit.replacement });
+    function receipt(parent: HTMLElement, item: MemoryReceipt, index?: number, failed = false) {
+      const action = memoryReceipt(parent, item, host.language?.(), t, index, failed);
+      if (!action) return;
+      const { id } = item;
+      const { card, label } = action;
       if (failed) {
-        note(card, t('This memory change was not saved. Check the original line before retrying.'));
-        button(card, t('Retry memory change'), async () => {
-          if (busy || !current(page)) return;
-          if (approval || dirty()) {
+        retries.cards.set(id, card);
+        button(card, label, async () => {
+          if (busy || !current(page) || retries.cards.get(id) !== card) return;
+          const draft = retries.matching(id, loadedFile);
+          const same = draft && (draft.key ? !pending && edits.size === 1 && edits.get(draft.key) === draft.value
+            : !edits.size && pending === draft.value);
+          if (approval || dirty() && !same) {
             status.textContent = t('Finish or discard your edits before retrying.');
             return;
           }
           lock(true);
           try {
             const saved = await page.retry(id).catch(() => false);
+            if (!body.isConnected || !scope?.active()) return;
+            if (saved && same) complete(id, draft.key);
             if (!current(page)) return;
             if (saved) status.textContent = t('Memory updated.');
             else warn();
@@ -213,12 +203,6 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         });
         return;
       }
-      if (laterRule) {
-        note(card, t('Undo newer rules first to keep the original line numbers.'));
-        return;
-      }
-      const label = index === undefined ? edit?.replacement ? t('Undo edit') : t('Put back')
-        : index === 0 ? t('Undo latest memory change') : t('Undo earlier memory change · {number}', { number: index + 1 });
       cleanOnly.push(button(card, label, async () => {
         if (busy || dirty() || !current(page)) return;
         lock(true);
@@ -327,21 +311,30 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       card.createEl('pre', { cls: 'tangrow-engine-diff', text: [plan.original && '− ' + plan.original,
         plan.replacement && '+ ' + plan.replacement].filter(Boolean).join('\n') });
       confirmAction(card, t(row ? text === null ? 'Confirm deletion' : 'Confirm edit' : 'Remember'), async () => {
+        if (!plan.valid()) { cancel(); warn(); return; }
         const id = await plan.confirm().catch(() => undefined);
         if (!id) {
-          if (current(page)) { seed = ''; warn(); await refresh(); }
+          if (!current(page)) return;
+          seed = '';
+          warn();
+          await refresh();
+          if (text && mounted && mounted !== 'hidden') {
+            const failed = mounted.failures().find(({ id, edit }) => edit?.section === plan.section
+              && edit.original === plan.original && edit.replacement === plan.replacement
+              && (!row || edit.line === row.line) && !page.failures().some(item => item.id === id));
+            if (failed && page.authorized()) retries.drafts.set(row?.key, { id: failed.id, key: row?.key, value: row ? text : pending,
+              file: loadedFile, saved: failed.saved });
+          }
           return;
         }
         if (!body.isConnected || !scope?.active()) return;
-        if (row) edits.delete(row.key);
-        else { pending = ''; partial = undefined; done?.(); }
-        seed = '';
+        complete(id, row?.key);
         if (!current(page)) { hide(); return; }
-        if (row) recent.add(id);
         status.textContent = t('Memory updated.');
         await refresh(id);
       });
     }
+    for (const item of page.failures()) receipt(content, item, undefined, true);
     if (!dayFilter) {
       const form = content.createDiv();
       const split = (text: string) => text.split(/\r\n?|[\n\u2028\u2029]/u).filter(line => line.trim());
@@ -424,6 +417,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         button(controls, t('Preview preference'), () => reviewDraft(entries));
         button(controls, t('Discard draft'), () => {
           if (busy || !current(page)) return;
+          retries.drafts.delete(undefined);
           pending = seed = '';
           partial = undefined;
           cancel();
@@ -433,7 +427,6 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       }
       draftFields();
       if (seed) reviewDraft(split(seed));
-      for (const item of page.failures()) receipt(content, item, undefined, true);
       let earlier: HTMLDetailsElement | undefined;
       for (const [index, item] of history.entries()) {
         if (recent.has(item.id) && item.edit) continue;
@@ -447,6 +440,9 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     if (dayFilter) {
       note(content, t('Review memory from {date}', { date: dayFilter }));
+      if (page.dateUnavailable) cleanOnly.push(button(content, t('Recheck dates without a year'), () => {
+        if (!reading && current(page) && idle()) void refresh(undefined, true);
+      }));
       note(content, t('Editing or deleting an entry changes only that line in Bot memory.'));
     }
     else note(content, t('Open a line to see its source, edit or delete it.'));
@@ -455,7 +451,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     let recorded = 0;
     const unmatched = new Set(edits.keys());
     for (const { title, start, end, rows } of page.groups) {
-      const inReview = (raw: string) => !dayFilter || recordedOn(title, raw, dayFilter);
+      const inReview = (raw: string) => !dayFilter || page.recordedOn(title, raw);
       const updates = inline.filter(item => item.edit?.section === title);
       if (dayFilter && !updates.length && !rows.slice(start, end).some(inReview)) continue;
       const project = /^(项目|Project) · /u.test(title);
@@ -498,8 +494,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         const detail = list.createEl('details', { cls: 'tangrow-bot-details' });
         detail.createEl('summary', { text: raw.replace(/^- /u, '').replace(/[（(](?:你说的|我看到的|You said|I noticed).*$/u, '') });
         note(detail, raw);
-        const day = /(?:你说的|我看到的|You said|I noticed).*?((?:\d{4}-)?\d\d-\d\d)[）)]\s*$/u.exec(raw)?.[1];
-        if (day && !rules(title) && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day, page));
+        const day = sourceDate(title, raw);
+        if (day && bot.grants?.log) button(detail, t('Open that day’s log'), () => openLog(day, page));
         const field = detail.createEl('input', { attr: { type: 'text', 'aria-label': t('Edit memory line') } });
         const key = JSON.stringify([title, raw, rows.slice(start, line).filter(r => r.trimEnd() === raw).length]);
         unmatched.delete(key);
@@ -507,7 +503,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
         detail.open = !!dayFilter || edits.has(key);
         if (edits.has(key) && 'open' in list) list.open = true;
         const discard = editField(field, raw, value => {
-          if (value === raw) edits.delete(key);
+          if (value === raw) { edits.delete(key); retries.drafts.delete(key); }
           else edits.set(key, value);
         });
         const actions = detail.createDiv({ cls: 'tangrow-bot-actions' });
@@ -526,6 +522,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       button(draft, t('Discard edit'), () => {
         if (busy || !current(page)) return;
         edits.delete(key);
+        retries.drafts.delete(key);
         draft.empty();
         changed();
       });
@@ -541,5 +538,5 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     if (!busy && !dirty()) return false;
     status.textContent = t('Finish or discard your edits before leaving.');
     return true;
-  }, { checkAccess });
+  }, { checkAccess, dayFilter });
 }

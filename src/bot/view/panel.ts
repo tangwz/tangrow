@@ -63,7 +63,7 @@ export class BotPanel {
         title: this.t('Bot main conversation including unsent drafts and earlier versions'),
         check: bot.questions.reviewClear(),
         partial: this.t('Ordinary conversations were deleted. The main conversation was not cleared. Check it before trying again.'),
-        failure: this.t('The main conversation was not cleared. Check your access and reopen it before trying again.')
+        failure: this.t(bot.questions.unsavedDamage ? 'The main conversation was not cleared. Its record is damaged and it has text that could not be saved. Copy what you need, restart Obsidian, then clear it again.' : 'The main conversation was not cleared. Check your access and reopen it before trying again.')
       } : undefined,
       lookup: (box, open) => {
         if (!bot.established) return;
@@ -99,7 +99,7 @@ export class BotPanel {
           this.delayedLanguage = true;
           return;
         }
-        this.show(this.page);
+        this.show(this.page, undefined, '', undefined, undefined, undefined, this.memoryEditing?.dayFilter);
       } else if (this.page === 'results') this.results?.render();
       else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);

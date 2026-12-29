@@ -1,5 +1,4 @@
 import { isSetting } from './intent';
-import { dateInputValue } from '../task-lists';
 import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
 import { specialSource } from './access';
@@ -11,6 +10,7 @@ import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit }
 export interface MemoryReceipt {
   id: string;
   time: string;
+  saved?(): boolean;
   laterRule?: boolean;
   edit?: Pick<MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
 }
@@ -39,28 +39,33 @@ export interface MemoryPort {
   folder(path: string): Promise<void>;
 }
 
+export function sourceDate(title: string, raw: string) {
+  if (!rules(title)) return /(?:\u4f60\u8bf4\u7684|\u6211\u770b\u5230\u7684|You said|I noticed)(?:.*[^\d-])?((?:\d{4}-)?\d\d-\d\d)[\uff09)]\s*$/u.exec(raw)?.[1];
+}
+
 export function memory(host: BotHost, access: (log: boolean) => string | undefined, canOpen: () => boolean,
   renames: ReturnType<typeof projectRenames>) {
   const logs = journal(host, () => access(true));
   const port = host.memory;
-  function scope() {
+  function scope(day?: string) {
     const grant = access(false);
     if (!port || !grant) return;
     const service = port;
     const path = port.path();
     const active = () => access(false) === grant && path === service.path();
     const inspect = () => {
-      if (!active()) return;
+      if (!active() || day && !canOpen()) return;
       const state = service.inspect ? service.inspect(path) : { file: undefined, note: host.note(path) };
       if (!state || state.file && !state.note) return;
       const { note } = state;
       if (note && (specialSource(path, note.exclusions)?.kind !== 'memory' ||
         exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined }))) return;
-      return { file: note ? state.file : null, revision: note?.revision };
+      const revision = day ? JSON.stringify([note?.revision, dayLogVersion(day)]) : note?.revision;
+      return { file: note ? state.file : null, revision };
     };
     return { path, grant, active, inspect };
   }
-  async function page() {
+  async function page(day?: string) {
     const selection = scope();
     const before = selection?.inspect();
     if (!port || !selection || !before) return;
@@ -75,17 +80,48 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
     if (!authorized() || service.inspect && (before.file === null) !== (current === null)) return;
     const content = current ?? template(path);
     const groups = sections(content);
+    const short = day?.slice(5);
+    const sourceRevision = day ? dayLogVersion(day)?.revision : undefined;
+    const shortLog = short && groups.some(({ title, rows, start, end }) =>
+      rows.slice(start, end).some(raw => sourceDate(title, raw) === short))
+      && await resolveLog(short, day).catch(() => null);
+    if (!authorized() || day && !canOpen()) return;
+    function recordedOn(title: string, raw: string) {
+      const date = sourceDate(title, raw);
+      return !!date && (date === day || !!shortLog && date === short);
+    }
     const history = (current === null ? [] : port.receipts(grant)).map(({ id, time, edit, laterRule }) => {
       const visible = edit && groups.some(group => group.title === edit.section);
       return { id, time, laterRule, edit: visible ? edit : undefined };
     });
     const receipts = history.map(item => item.id);
     const { unconfirmed, disconnects } = renames.review(grant, content, groups, authorized);
-    const failures = service.failures?.(path, grant, current) ?? [];
+    const failures = (service.failures?.(path, grant, current) ?? []).filter(({ edit }) =>
+      !day || edit?.original && recordedOn(edit.section, edit.original));
+    function editAccess(edit?: MemoryReceipt['edit']) {
+      const source = edit?.original && sourceDate(edit.section, edit.original);
+      function valid() {
+        if (!authorized()) return false;
+        if (!day) return true;
+        if (!canOpen()) return false;
+        if (source === day) return true;
+        const log = dayLogVersion(day);
+        // Metadata can still describe the previous log while an editor changes its access.
+        return source === short && !!shortLog && !!log?.unique && log.path === shortLog && log.revision === sourceRevision;
+      }
+      async function verify() {
+        if (!valid()) return false;
+        if (!day || source === day) return true;
+        return await resolveLog(day.slice(5), day).catch(() => null) === shortLog && valid();
+      }
+      return { valid, verify };
+    }
     async function retry(id: string) {
-      if (!service.retry || !failures.some(item => item.id === id) || !authorized()
-        || await service.read(path, grant) !== current || !authorized()) return false;
-      return service.retry(id, path, grant, current, authorized);
+      const failed = failures.find(item => item.id === id);
+      if (!service.retry || !failed) return false;
+      const check = editAccess(failed.edit);
+      if (!check.valid() || await service.read(path, grant) !== current || !await check.verify()) return false;
+      return service.retry(id, path, grant, current, check.valid);
     }
     function plan(content: string, text: string | null, row?: { title: string; line: number }) {
       if (!authorized() || text && isSetting(text)) return;
@@ -109,11 +145,14 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (!proposed) return;
       const { edit } = proposed;
       const { section, original, replacement } = edit;
+      const check = editAccess(edit);
+      if (!check.valid()) return;
       let consumed = false;
-      return { path, section, original, replacement, confirm: async () => {
-        if (consumed || !authorized()) throw new Error('Access changed');
+      return { path, section, original, replacement, valid: check.valid, confirm: async () => {
+        if (consumed) throw new Error('Access changed');
         consumed = true;
-        return service.submit(path, grant, edit, current, authorized);
+        if (day ? !await check.verify() : !check.valid()) throw new Error('Access changed');
+        return service.submit(path, grant, edit, current, check.valid);
       } };
     }
     // Validate the whole list against successive exact snapshots before the
@@ -164,44 +203,62 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
       if (!authorized() || !service.receipts(grant).some(item => item.id === id && !item.laterRule)) return false;
       return service.undo(id);
     }
-    return { path, exists: current !== null, groups, receipts, history: () => authorized() ? history : [], preview, undo,
+    return { path, exists: current !== null, groups, recordedOn, dateUnavailable: shortLog === null,
+      receipts, history: () => authorized() ? history : [], preview, undo,
       unconfirmed, disconnects, authorized, previewMany, batchLimit, failures: () => authorized() ? failures : [], retry };
   }
-  function previousLog() {
+  type LogIndex = { revision?: string; today: string; folder: string; paths: Map<string, string>; previous: string };
+  let cached: LogIndex | undefined;
+  function logIndex() {
     if (!port || !canOpen()) return;
+    const revision = host.indexRevision?.();
+    const today = host.today();
+    if (revision !== undefined && cached?.revision === revision && cached.today === today) return cached;
     const index = host.index();
     if (!index.ready || !index.exclusions.supportFolder) return;
-    const today = host.today();
-    const { supportFolder: _, ...rules } = index.exclusions;
-    let date = '';
-    let path = '';
+    const { supportFolder: folder, ...rules } = index.exclusions;
+    const paths = new Map<string, string>();
+    let previous = '';
     for (const note of index.notes) {
       const source = specialSource(note.path, index.exclusions);
-      if (source?.kind !== 'log' || source.date >= today || source.date < date
-        || !dateInputValue(source.date) || exclusionReason(note.path, note.fields, rules)) continue;
-      path = date === source.date ? '' : note.path;
-      date = source.date;
+      if (source?.kind !== 'log' || exclusionReason(note.path, note.fields, rules)) continue;
+      for (const key of [source.date, source.date.slice(5)]) paths.set(key, paths.has(key) ? '' : note.path);
+      if (source.date < today && source.date > previous) previous = source.date;
     }
+    cached = { revision, today, folder, paths, previous };
+    return cached;
+  }
+  function previousLog() {
+    const index = logIndex();
+    if (!index) return;
+    const { previous: date, today } = index;
+    const path = index.paths.get(date);
     if (!path) return;
     return { path, date, yesterday: date === previousDayKey(today) };
   }
-  async function logPath(date = host.today()) {
-    if (!port || !canOpen()) return;
-    const index = host.index();
-    if (!index.ready) return;
-    const { supportFolder, ...rules } = index.exclusions;
-    const candidates = index.notes.filter(note => {
-      const source = specialSource(note.path, index.exclusions);
-      return source?.kind === 'log' && (source.date === date || (date.length === 5 && source.date.endsWith('-' + date)))
-        && !exclusionReason(note.path, note.fields, rules);
-    });
-    if (candidates.length !== 1 || !supportFolder) return;
-    const path = candidates[0]!.path;
+  function dayLogVersion(day: string) {
+    const index = logIndex();
+    const path = index?.paths.get(day);
+    if (!index || !path) return;
+    const note = host.note(path);
+    if (note && !exclusionReason(path, note.fields, { ...note.exclusions, supportFolder: undefined })) {
+      return { path, revision: note.revision, unique: index.paths.get(day.slice(5)) === path };
+    }
+  }
+  async function resolveLog(date: string, expectedDay?: string) {
+    const index = logIndex();
+    const path = index?.paths.get(date);
+    if (!index || !path || expectedDay && index.paths.get(expectedDay) !== path) return;
+    const revision = expectedDay ? host.note(path)?.revision : undefined;
     const current = await host.read(path);
     const latest = host.note(path);
-    if (!current || !latest || !canOpen() || latest.exclusions.supportFolder !== supportFolder
-      || exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return;
-    return path;
+    if (!latest || logIndex()?.paths.get(date) !== path || latest.exclusions.supportFolder !== index.folder
+      || exclusionReason(path, latest.fields, { ...latest.exclusions, supportFolder: undefined })) return;
+    if (!current || expectedDay && latest.revision !== revision) return null;
+    if (!exclusionReason(path, current.fields, { ...latest.exclusions, supportFolder: undefined })) return path;
+  }
+  async function logPath(date = host.today(), expectedDay?: string) {
+    return await resolveLog(date, expectedDay) ?? undefined;
   }
   return { scope, page, logs, logPath, previousLog, path: () => port?.path(), folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');

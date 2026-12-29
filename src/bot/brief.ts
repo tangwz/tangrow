@@ -189,15 +189,16 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
   catch { return; }
   const priority = (task: Brief['tasks'][number]) => task.overdue ? 0 : task.due === brief.day ? 1
     : task.group === 'urgent' ? 2 : task.group === 'ready' ? 3 : 4;
-  // The shared undo engine requires unique originals. Keep duplicates
-  // navigable, but do not offer an approval it would have to reject.
+  // Repeated lines remain navigable, even if the index cannot yet verify their positions.
   const unambiguous = unique(live.tasks, 'raw');
-  const liveRows = new Map(live.index.tasks.map(row => [taskKey(row), row.line]));
+  const liveRows = new Map(live.index.tasks.map(row => [taskKey(row), row]));
   const tasks = current
     .map(task => {
       const duplicate = !unambiguous(task);
-      const line = liveRows.get(task.key)!;
-      return { ...task, line, duplicate, planToday: task.planToday && !duplicate && task.planned !== brief.day };
+      const row = liveRows.get(task.key)!;
+      const rowRevision = duplicate ? live.index.duplicateRevision?.(row) : undefined;
+      return { ...task, line: row.line, duplicate, rowRevision,
+        planToday: task.planToday && (!duplicate || !!rowRevision) && task.planned !== brief.day };
     })
     .sort((a, b) => priority(a) - priority(b));
   if (!tasks.length) return;
@@ -217,7 +218,7 @@ export function briefPage(brief: Brief, host: BotHost, expanded = false) {
     visible: tasks.slice(0, shown), hidden: hidden.length, hiddenOverdue: hidden.filter(t => t.overdue).length,
     overdue: tasks.filter(t => t.overdue).length, urgent: tasks.filter(t => t.group === 'urgent').length,
     // A proposal only. There is deliberately no commit capability here.
-    planToday: tasks.filter(t => t.planToday).map(({ key, raw }) => ({ key, raw }))
+    planToday: tasks.filter(t => t.planToday).map(({ key, raw, rowRevision }) => rowRevision ? { key, raw, rowRevision } : { key, raw })
   };
 }
 
