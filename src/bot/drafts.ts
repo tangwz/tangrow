@@ -17,6 +17,8 @@ export interface Draft {
   previous?: Pick<Draft, 'outcome' | 'recipient' | 'revisions'>;
   patch: AssignmentPatch;
   preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
+  // Only an explicit false proves that no request could have left this device.
+  sent?: boolean;
   opened?: boolean;
   dismissed?: boolean;
   // An edited step still depends on the parent file but not on its AI context.
@@ -43,14 +45,20 @@ export interface Draft {
   changes: string[];
 }
 
-export async function drafts(host: BotHost) {
+const unsent = (d: Draft) => d.state === 'working' && d.preparation && !d.preparation.missing && d.sent === false;
+
+export async function drafts(host: BotHost, discardUnsent = false) {
   // A local schedule is derived metadata, not an editable field. Update
   // in the same transaction without changing the draft content version.
   const result = await updateDrafts(host, items => {
-    if (!items.length) return false;
-    const receipts = host.ui?.tasks?.list() ?? [];
-    if (!receipts.length) return false;
+    // Only the producer lock proves another window is not about to charge it.
     let changed = false;
+    if (discardUnsent) for (let i = items.length - 1; i >= 0; i--) {
+      if (unsent(items[i]!)) { items.splice(i, 1); changed = true; }
+    }
+    if (!items.length) return changed;
+    const receipts = host.ui?.tasks?.list() ?? [];
+    if (!receipts.length) return changed;
     for (const draft of items) {
       const original = draft.filedLine ?? draft.patch.after;
       const line = scheduledDraft(host, draft, original, receipts).original;
@@ -60,7 +68,7 @@ export async function drafts(host: BotHost) {
     }
     return changed;
   });
-  // An interrupted round never restarts or reuses a temporary grant.
+  result.items = result.items.filter(d => !unsent(d));
   for (const item of result.items) if (item.state === 'working') item.state = 'decision';
   return result;
 }

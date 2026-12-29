@@ -1,6 +1,6 @@
 import type { Draft } from '../drafts';
 import type { BotHost } from '../host';
-import { withStore, type SharedTransaction } from './database';
+import { storeOf, withStore, type SharedTransaction } from './database';
 
 const key = ['assignment', 'drafts'];
 interface Snapshot { version: string; items: Draft[] }
@@ -42,4 +42,21 @@ export async function replaceDrafts(host: BotHost, version: string, items: Draft
   }, 'strict');
   if (!saved) throw new Error('Drafts changed');
   return next;
+}
+
+// Advance the content version too: a window that read before this charge must
+// not overwrite the marker with a snapshot that omitted the unpaid draft.
+export function stageDraft(shared: SharedTransaction, id: string, version: string, next: string) {
+  const store = storeOf(shared);
+  const read = store.get(key);
+  read.onsuccess = () => {
+    const current = snapshot(read.result);
+    const item = current.items.find(d => d.id === id);
+    if (current.version !== version || item?.state !== 'working' || item.sent !== false || !item.preparation || item.preparation.missing) {
+      store.transaction.abort();
+      return;
+    }
+    item.sent = true;
+    store.put({ ...current, version: next }, key);
+  };
 }

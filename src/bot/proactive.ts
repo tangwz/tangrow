@@ -8,18 +8,38 @@ import type { Briefs } from './briefs';
 import type { Piles } from './piles';
 import type { Delegate } from './delegate';
 import type { Draft } from './drafts';
-import { schedule, Scheduler } from './scheduler';
+import { dayKey } from '../model';
+import { schedule } from './scheduler';
+import { budget } from './budget';
+import { stageDraft } from './storage/drafts';
+import { plan } from './work-plan';
 import { load } from './store';
 
 type Source = NonNullable<Draft['preparation']>['source'];
 interface Candidate { row: Row; source: Source; missing: boolean }
 const minute = 60000;
+// A task that failed before any request left waits this long, and so does
+// every task once several have failed in a row.
+const again = 10 * minute;
+const rowKey = (path: string, raw: string) => JSON.stringify([path, raw]);
+
+export interface Automatic {
+  preparation: NonNullable<Draft['preparation']>;
+  signal: AbortSignal;
+  valid(): boolean;
+  step(item: Draft, version: string, committed: (next: string) => void): Promise<void>;
+  now: number;
+}
 
 export class Proactive {
-  private driver?: Scheduler;
+  private controller?: AbortController;
+  private interrupt?: () => void;
   private unwatch?: () => void;
   private running = false;
   private started = false;
+  // Only in memory: reopening Obsidian tries every task again.
+  private failed = new Map<string, number>();
+  private streak = { count: 0, at: 0 };
   private changes = new Map<string, number>();
   constructor(private host: BotHost, private briefs: Briefs, private delegate: Delegate, private piles: Piles) {}
 
@@ -32,7 +52,7 @@ export class Proactive {
   start() { this.started = true; this.invalidate(); }
   stop() { this.started = false; this.invalidate(); this.changes.clear(); }
   modified(path: string) {
-    if (this.driver) {
+    if (this.controller) {
       const now = this.host.automatic!.now().getTime();
       for (const [file, time] of this.changes) if (now - time >= minute) this.changes.delete(file);
       this.changes.set(path, now);
@@ -40,14 +60,17 @@ export class Proactive {
   }
   invalidate() {
     this.unwatch?.();
-    this.driver?.stop();
-    this.driver = undefined;
+    this.controller?.abort();
+    this.interrupt?.();
+    this.controller = undefined;
+    this.failed.clear();
+    this.streak = { count: 0, at: 0 };
     const clock = this.host.automatic;
     const choice = this.started && clock && this.choices;
     if (!clock || !choice || (!choice.proactive && !choice.autoTag)) return;
     // Keep the local wake listener while paused. A different window may
     // resume and close without sending this controller an active-change.
-    this.driver = new Scheduler(this.host, clock);
+    this.controller = new AbortController();
     this.unwatch = clock.watch(() => void this.tick());
     void this.tick();
   }
@@ -64,34 +87,42 @@ export class Proactive {
     // that approved edit nor an approved date change is a new assignment.
     const seen = new Set<string>();
     const byRow = new Map(index.tasks.map(task => [taskKey(task), task]));
-    const key = (path: string, raw: string) => JSON.stringify([path, raw]);
+    // A clock set back must not extend a wait.
+    const recent = (at: number) => now.getTime() >= at && now.getTime() - at < again;
+    const paused = this.streak.count >= 3 && recent(this.streak.at);
+    const tried = ({ row }: Candidate) => this.failed.get(rowKey(row.path, row.original)) ?? 0;
+    // Tasks not tried yet go first, then the one that failed longest ago.
+    const first = (list: Candidate[]) => list.reduce<Candidate | undefined>((a, b) => !a || tried(b) < tried(a) ? b : a, undefined);
+    const tags: Candidate[] = [];
     for (const draft of previous) {
       const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
         if (!original) continue;
-        seen.add(key(path, original));
+        seen.add(rowKey(path, original));
         const current = byRow.get(taskKey(draft.patch));
         if (!current || current.done || current.labelPending) continue;
         const raw = index.original(current);
         if (raw && raw !== after && raw !== draft.filedLine && raw === scheduledDraft(this.host, draft, original).original) {
-          seen.add(key(path, raw));
+          seen.add(rowKey(path, raw));
         }
       }
     }
     for (const row of this.delegate.candidates('')) {
-      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(key(row.path, row.original))) continue;
+      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(rowKey(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
         const missing = !allowed(row.path) || links.references(row.path, row.original).some(link => !link.target || !allowed(link.target));
+        if (!missing && paused || recent(this.failed.get(rowKey(row.path, row.original)) ?? -Infinity)) continue;
         if (tagged(row.original, this.delegate.tag) === row.original) {
-          if (choice.autoTag) return { row, source: 'tag', missing };
+          if (choice.autoTag) tags.push({ row, source: 'tag', missing });
         } else if (!missing) rows.set(taskKey(row), row);
       } catch { /* Unsupported task syntax. */ }
     }
-    if (!choice.proactive || !rows.size) return;
+    const tag = first(tags);
+    if (tag && !tried(tag) || !choice.proactive || !rows.size) return tag;
     const taken = previous.filter(d => d.preparation?.day === day && d.preparation.source !== 'tag');
-    if (taken.length >= 3) return;
+    if (taken.length >= 3) return tag;
     const today: Candidate[] = [];
     const tomorrow: Candidate[] = [];
     for (const task of this.briefs.page(true)?.visible ?? []) {
@@ -102,37 +133,54 @@ export class Proactive {
       (next ? tomorrow : today).push({ row, source, missing: false });
     }
     const reserved = taken.some(d => d.preparation?.source === 'tomorrow');
-    if (taken.length < 2 && today.length) return today[0];
-    if (now.getHours() < 15) return;
-    return (!reserved && tomorrow[0]) || today[0];
+    const next = taken.length < 2 && today.length ? first(today)
+      : now.getHours() < 15 ? undefined : (!reserved && first(tomorrow)) || first(today);
+    return first([tag, next].filter(item => !!item));
   }
 
   async tick() {
     const { automatic: clock, pile } = this.host;
-    const driver = this.driver;
-    if (!clock || !driver || !pile || !this.briefs.active || this.running || !this.briefs.approved || !clock.desktop() || clock.quiet()
-      || !this.host.index().ready || this.delegate.busy || this.briefs.busy || pile.busy?.()) return;
+    const signal = this.controller?.signal;
+    if (!clock || !signal || !pile || !this.briefs.active || !this.briefs.approved) { this.interrupt?.(); return; }
+    if (this.running || !clock.desktop() || clock.quiet() || !this.host.index().ready
+      || this.delegate.busy || ((this.briefs.busy && !this.briefs.held || pile.busy?.() && !this.piles.running)
+        && !this.briefs.beforePile?.())) return;
+    const epoch = schedule(this.host).epoch;
     this.running = true;
+    let finish!: () => void, interrupted = false, offered: number | undefined;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    this.piles.beforeOrganizing = () => pending;
+    const cancelled = new Promise<void>(resolve => { this.interrupt = () => { interrupted = true; resolve(); }; });
     try {
-      await pile.preparing(async () => {
+      const run = () => pile.preparing(async () => {
+        if (interrupted || signal.aborted || !this.briefs.approved) return;
         const auth = load(this.host);
         const initial = schedule(this.host);
         const day = this.host.today();
+        const vault = this.host.vaultId();
         const tag = this.delegate.tag;
-        if (!auth || auth === 'removing' || !initial.active || driver !== this.driver || !this.briefs.approved) return;
-        const previous = await this.delegate.snapshot();
+        if (!auth || auth === 'removing' || !initial.active || initial.epoch !== epoch) return;
+        const current = () => {
+          const settings = schedule(this.host);
+          return !signal.aborted && !interrupted && settings.active && settings.epoch === epoch && clock.desktop()
+            && this.host.vaultId() === vault && this.host.today() === day && dayKey(clock.now().getTime()) === day
+            && JSON.stringify(load(this.host)) === JSON.stringify(auth);
+        };
+        if (!clock.desktop() || clock.quiet() || !this.host.index().ready || this.delegate.busy) return;
+        let waiting = this.briefs.beforePile?.();
+        if (waiting) return { wait: waiting, due: offered };
+        const previous = await this.delegate.snapshot(true);
         if (await this.piles.blocked()) return;
         await this.briefs.restore();
+        waiting = this.briefs.beforePile?.();
+        if (waiting) return { wait: waiting, due: offered };
         const now = clock.now();
         const next = this.pick(previous, now, auth.folders);
         if (!next) return;
         const { row, source, missing } = next;
         const revision = this.host.note(row.path)?.revision;
         const valid = () => {
-          const current = schedule(this.host);
-          if (driver !== this.driver || !current.active || current.epoch !== initial.epoch || !clock.desktop()
-            || this.host.today() !== day || this.delegate.tag !== tag || !this.briefs.approved
-            || JSON.stringify(load(this.host)) !== JSON.stringify(auth)) return false;
+          if (!current() || this.delegate.tag !== tag || !this.briefs.approved) return false;
           const index = this.host.index();
           const task = index.tasks.find(t => taskKey(t) === taskKey(row));
           const live = this.host.note(row.path);
@@ -140,15 +188,74 @@ export class Proactive {
             && clock.now().getTime() - (this.changes.get(row.path) ?? 0) >= minute;
         };
         if (!valid() || clock.quiet() || this.delegate.busy || pile.busy?.()) return;
-        const preparation = { day, source, missing };
-        const start = (signal: AbortSignal, step: () => Promise<void>) =>
-          this.delegate.prepare(row, { now: now.getTime(), valid, signal, preparation, step });
-        if (missing) await start(new AbortController().signal, async () => { throw new Error('No scope'); });
-        else await driver.tick('other', permit => start(permit.signal, permit.step!));
+        const usage = missing ? undefined : await budget(this.host, day);
+        if (!valid()) return;
+        const settings = schedule(this.host), time = clock.now().getTime();
+        const retry = usage?.pending?.due;
+        const job = { id: taskKey(row), kind: 'proactive' as const };
+        const select = (brief: boolean) => plan({
+          now: time, settings, desktop: clock.desktop(), quiet: clock.quiet(), running: new Set(),
+          usage: usage ?? { used: 0, knowledge: 0 },
+          records: new Map([
+            [job.id, { kind: job.kind, day, state: 'todo' }],
+            ['brief', { kind: 'brief', day, state: usage?.brief && !retry ? 'done' : 'todo', due: retry }]
+          ]),
+          candidates: brief ? [job, { id: 'brief', kind: 'brief', day }] : [job]
+        }).model;
+        const model = select(!!usage && !!auth.automaticBrief && (!retry || retry <= time));
+        const due = model === 'brief' ? retry ?? new Date(day + 'T' + settings.time).getTime() : undefined;
+        const wait = this.briefs.beforePile?.(due === offered ? undefined : due);
+        if (wait) return { wait, due };
+        if ((model === 'brief' ? select(false) : model) !== job.id || this.delegate.busy || pile.busy?.()) return;
+        // Set once a request may have left, or when the quota or a pause held it.
+        let steps = 0, stopped = false;
+        const active = () => current() && !clock.quiet();
+        const step: Automatic['step'] = async (item, version, committed) => {
+          if (missing || steps >= 6 || !active()) { stopped = true; throw new Error('Preparation deferred'); }
+          steps++;
+          const next = item?.sent === false ? crypto.randomUUID() : undefined;
+          const charge = await budget(this.host, day, {
+            job: 'other', active, limit: () => schedule(this.host).limit,
+            stageDraft: next ? shared => stageDraft(shared, item.id, version, next) : undefined
+          });
+          if (charge.granted) { stopped = true; this.streak.count = 0; }
+          if (charge.granted && next) { item.sent = true; committed(next); }
+          if (!charge.granted || !active()) { stopped = true; throw new Error('Preparation deferred'); }
+        };
+        this.interrupt = undefined;
+        this.briefs.afterPreparation = async ({ signal, day }) => {
+          const stop = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+          await Promise.race([pending, stop]);
+          if (signal.aborted || !this.briefs.approved) return false;
+          return (await budget(this.host, day)).used < schedule(this.host).limit && clock.desktop() && !clock.quiet()
+            && dayKey(clock.now().getTime()) === day;
+        };
+        const auto: Automatic = { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step };
+        try { await this.delegate.prepare(row, auto); }
+        catch (error) {
+          // Pausing, a change of access or note, and the user's own request
+          // (which aborts `auto.signal`) interrupt a task. It has not failed.
+          if (!stopped && !auto.signal.aborted && valid() && active()) {
+            const at = clock.now().getTime();
+            this.failed.set(rowKey(row.path, row.original), at);
+            this.streak = { count: this.streak.count + 1, at };
+          }
+          throw error;
+        }
       });
+      // Release the producer lock before starting or waiting for a brief.
+      while (!interrupted && !signal.aborted && this.briefs.active && this.briefs.approved && schedule(this.host).epoch === epoch) {
+        const next = await Promise.race([run(), cancelled]);
+        if (!next || interrupted || signal.aborted || !this.briefs.approved || !this.briefs.active) break;
+        offered = next.due;
+        await Promise.race([next.wait(), cancelled]);
+      }
     } catch {
-      // A stale row, a competing approval or revoked access never replays a
-      // persisted attempt. Delegate.restore exposes it for manual review.
-    } finally { this.running = false; }
+      // A charged attempt stays available for manual review.
+    } finally {
+      this.interrupt = this.piles.beforeOrganizing = this.briefs.afterPreparation = undefined;
+      this.running = false;
+      finish();
+    }
   }
 }
