@@ -105,7 +105,16 @@ export class AccessGate {
       this.ui.button(page, 'Renew now', () => this.renew());
       this.ui.paragraph(page, accessErrorMessage('release_first'));
     } else {
-      const input = page.createEl('input', { type: 'text', value: code, attr: { placeholder: 'TGRW-XXXX-XXXX-XXXX-XXXX', 'aria-label': this.ui.t('Redemption code') } });
+      const formatId = `tangrow-redemption-format-${crypto.randomUUID()}`;
+      const input = page.createEl('input', {
+        type: 'text', value: code, placeholder: 'TGRW-XXXX-XXXX-XXXX-XXXX',
+        attr: { 'aria-label': this.ui.t('Redemption code'), 'aria-describedby': formatId }
+      });
+      // A directly referenced hint supplies the description without a second stop in reading order.
+      page.createDiv({
+        cls: 'tangrow-redemption-format', text: this.ui.t('Format: {code}', { code: input.placeholder }),
+        attr: { id: formatId, 'aria-hidden': 'true' }
+      });
       this.ui.button(page, 'Activate this device', () => this.activate(input.value));
       this.activation = { input, status: page.createEl('p', { cls: 'tangrow-access-message', attr: { role: 'status' } }) };
       this.showActivation();

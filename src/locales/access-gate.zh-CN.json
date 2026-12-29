@@ -6,6 +6,7 @@
   "Connect to renew access": "请联网续期以恢复使用",
   "Trial ends {date}": "试用截止时间：{date}",
   "Redemption code": "兑换码",
+  "Format: {code}": "格式：{code}",
   "Activate this device": "激活本机",
   "Activating this device. This usually takes a few seconds…": "正在激活本机，通常需要几秒…",
   "Start 24-hour trial": "开始 24 小时试用",

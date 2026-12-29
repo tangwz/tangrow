@@ -21,7 +21,7 @@ import { DEFAULT_SETTINGS } from '../src/types';
 import * as mock from './obsidian-mock';
 import vector from './fixtures/license-vectors.json';
 
-type ElementOptions = { text?: string; value?: string; type?: string; href?: string; cls?: string; attr?: Record<string, string> };
+type ElementOptions = { text?: string; value?: string; type?: string; placeholder?: string; href?: string; cls?: string; attr?: Record<string, string> };
 type ElementDocument = EventTarget & {
   activeElement: Element | null;
   hasFocus(): boolean;
@@ -43,6 +43,7 @@ class Element extends EventTarget {
   classList = this.classes;
   textContent = '';
   value = '';
+  placeholder = '';
   isConnected = true;
   readOnly = false;
   selectionStart = 0;
@@ -69,6 +70,7 @@ class Element extends EventTarget {
     if (options.href) element.attributes.href = options.href;
     element.textContent = options.text ?? '';
     element.value = options.value ?? '';
+    element.placeholder = options.placeholder ?? options.attr?.placeholder ?? '';
     for (const name of options.cls?.split(' ') ?? []) element.classes.add(name);
     this.children.push(element);
     return element;
@@ -3125,6 +3127,49 @@ test('a fourth device can open its rejected activation from the gate and review 
     devices.map(({ platform, lastRenewedAt }) => `${platform} · Last used ${dates.format(lastRenewedAt * 1000)}`));
   assert.equal(byText('Device limit reached. Release one of your old devices, wait until it has gone 45 days without renewal, or contact the seller.').hidden, false);
   assert.equal(byText('Release this device').hidden, true);
+});
+
+for (const surface of ['gate', 'settings']) {
+  test(`the empty redemption field in the ${surface} describes the complete format once (#158)`, (context) => {
+    const format = 'TGRW-XXXX-XXXX-XXXX-XXXX';
+    for (const language of ['zh-CN', 'en'] as const) {
+      const { access, plugin, navigate, row, dispose } = fixture(language);
+      context.after(dispose);
+      access.change('not_started');
+      const locked = new Element();
+      if (surface === 'gate') {
+        const gate = new harness.AccessGate(plugin, locked, () => {}, () => {});
+        gate.mount();
+        context.after(() => gate.dispose());
+      } else navigate(plugin.t('Activation and updates'));
+
+      const area = surface === 'gate' ? locked : row('redemption');
+      const input = area.querySelector('input')!;
+      assert.equal(input.value, '');
+      assert.equal(input.placeholder, format);
+      assert.equal(input.getAttribute('aria-label'), plugin.t('Redemption code'));
+      const id = input.getAttribute('aria-describedby');
+      assert.ok(id, 'the input points to a format hint');
+      const hint = area.descendants().find(item => item.getAttribute('id') === id);
+      assert.ok(hint && hint.classes.has('tangrow-redemption-format'));
+      assert.equal(hint.hidden, false);
+      assert.equal(hint.textContent, language === 'zh-CN' ? `格式：${format}` : `Format: ${format}`);
+      assert.equal(hint.getAttribute('aria-hidden'), 'true', 'read via the input, not again as a separate stop');
+      if (surface === 'settings') assert.ok(input.parentElement?.classes.has('tangrow-redemption-controls'));
+    }
+  });
+}
+
+test('the redemption format wraps and the settings input can fill a line above the button (#158)', () => {
+  const styles = readFileSync(new URL('../styles.css', import.meta.url), 'utf8');
+  const hint = styles.match(/\.tangrow-redemption-format\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(hint, /white-space:\s*normal/u);
+  assert.match(hint, /overflow-wrap:\s*anywhere/u);
+  const controls = styles.match(/\.tangrow-settings \.tangrow-redemption-controls\s*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(controls, /flex-wrap:\s*wrap/u);
+  const input = styles.match(/\.tangrow-redemption-controls > input[^{]*\{([^}]+)\}/u)?.[1] ?? '';
+  assert.match(input, /flex:\s*1 1 [1-9]\d*em/u);
+  assert.match(input, /min-inline-size:\s*0/u);
 });
 
 test('every place to activate says it is working until the service answers', async (context) => {
