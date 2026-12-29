@@ -488,3 +488,34 @@ test('assignment detail explains a capped round without sending or discarding pa
     release();
   }
 });
+
+test('Results stops claiming to be empty while an opened returned draft is visible outside the brief', async () => {
+  const { results } = await import('../src/bot/view/brief');
+  const ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } }, hidden: true
+  });
+  const root = Object.assign(new ViewElement(), { ownerDocument });
+  const delegate = Object.assign(new EventTarget(), { enabled: true, list: [] as { state: string; opened: boolean }[] });
+  const briefs = Object.assign(new EventTarget(), { approved: true, active: true, busy: false,
+    restore: async () => {}, page: () => undefined });
+  const bot = { briefs, delegate, authorized: () => true, preview: () => ({ loading: false }),
+    followUps: { highlights: [], projects: [] } } as unknown as Bot;
+  const view = results(root as unknown as HTMLElement, bot, s => s, assert.fail, false);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(root.text, /No results yet\./);
+    delegate.list = [{ state: 'returned', opened: true }];
+    delegate.dispatchEvent(new Event('change'));
+    assert.doesNotMatch(root.text, /No results yet\./);
+    assert.match(root.text, /Prepare today’s brief/);
+    delegate.enabled = false;
+    delegate.dispatchEvent(new Event('change'));
+    assert.match(root.text, /No results yet\./);
+    delegate.enabled = true;
+    delegate.dispatchEvent(new Event('change'));
+    assert.doesNotMatch(root.text, /No results yet\./);
+    delegate.list = [{ state: 'working', opened: false }];
+    delegate.dispatchEvent(new Event('change'));
+    assert.match(root.text, /No results yet\./);
+  } finally { view.destroy(); }
+});
