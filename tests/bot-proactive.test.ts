@@ -473,3 +473,73 @@ test('a materials mention does not turn a call or pickup into preparation', asyn
     assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.title), [labels[4]]);
   } finally { bot.stop(); }
 });
+
+const writingAndMaterials = [
+  '写周报', '写方案', '写发言稿', '写一份项目方案', '写一篇演讲稿', '写一份月报', '写本周工作总结', '写会议纪要',
+  '写调研报告', '拟一份活动方案', '整理资料', '整理会议资料', '整理调研资料', '整理访谈记录', '整理项目评审材料',
+  '收集参考资料', '整理资料并写方案', '汇总重试预算的材料', '汇总电话会议记录', '给第二章列一份提纲',
+  'Write a weekly report', 'Write the proposal', 'Write a speech', 'Write a project proposal',
+  'Organize project materials', 'Organise meeting notes', 'Compile research notes', 'Summarize call notes',
+  'Draft a report', 'Organize notes and write a summary'
+];
+
+const remindersOnly = [
+  '给老周打电话', '打电话确认方案', '发消息确认周报', '取东西', '去取会议材料', '付款', '提交方案', '提交周报',
+  '写完再发给某人', '写完周报再发给经理', '写周报发给主管', '写方案并提交', '写发言稿后打电话', '写一份方案然后去取件',
+  '整理资料后付款', '整理材料、提交申请', '汇总材料后取快递', '起草周报后发消息', '撰写方案后支付尾款',
+  '写点东西', '跟进方案', '周报', '准备一下', '处理资料', '整理书桌', '写周报还是打电话', '写方案交给主管',
+  'Call a client', 'Send a message', 'Pick up the materials', 'Pay the invoice', 'Submit the report',
+  'Write a report and send it to Sam', 'Write a proposal then submit it', 'Write a speech, call Sam',
+  'Draft a report to submit', 'Draft a report & pay the invoice', 'Organize materials then pick up a parcel',
+  'Write something', 'Handle the proposal', 'Write to Sam'
+];
+
+for (const { name, labels, allowed } of [
+  { name: 'explicit writing and research materials', labels: writingAndMaterials, allowed: true },
+  { name: 'errands and ambiguous tasks', labels: remindersOnly, allowed: false },
+  { name: 'records, punctuation and tags', allowed: true, labels: [
+    '整理会议资料 #付款', '汇总本周提交记录', '写周报。', '汇总本周付款记录', '整理材料、笔记'
+  ] },
+  { name: 'external actions without a conjunction', allowed: false, labels: [
+    '起草方案发到群里', '整理资料发至群里', 'Draft the report. Send it to Sam', '写周报 🔁 every Monday send to Sam',
+    '起草周报 / 发微信', 'Draft a report / call Sam', 'Draft the report before sending it to Sam',
+    'Draft a report before submitting it'
+  ] }
+]) {
+  test(`new and restored briefs use the same preparation rules for ${name}`, async () => {
+    const rows = labels.map(label => label + ' ⏳ 2026-12-25');
+    const { bot, host } = await fixture(rows);
+    try {
+      const prepare = labels.map((_, i) => i + 1);
+      host.request = async (_, _req, dispatch) => {
+        await dispatch();
+        return { usage: { input: 1, output: 1 }, json: { order: [], planToday: [], prepare } };
+      };
+      const brief = await prepareBrief(host, { day: host.today(), signal: new AbortController().signal, explicit: true });
+      assert.ok(brief);
+      const originals = rows.map(row => '- [ ] ' + row);
+      const expected = allowed ? originals : [];
+      assert.deepEqual(brief.tasks.map(t => t.raw), originals);
+      assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.raw), expected);
+      const old = structuredClone(brief);
+      for (const task of old.tasks) task.prepare = true;
+      const before = structuredClone(old);
+      const restored = briefPage(old, host, true)!.visible;
+      assert.deepEqual(restored.map(t => t.raw), originals);
+      assert.deepEqual(restored.filter(t => t.prepare).map(t => t.raw), expected);
+      assert.deepEqual(old, before);
+    } finally { bot.stop(); }
+  });
+}
+
+test('only nominated writing or materials tasks consume preparation slots', async () => {
+  const labels = ['写周报发给主管', '写方案', '整理资料后付款', '写发言稿', '整理访谈记录', 'Submit the report'];
+  const { bot, calls, tick } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    await bot.briefs.refresh();
+    await tick(4);
+    assert.deepEqual(bot.briefs.page(true)!.visible.map(t => t.title), labels);
+    assert.deepEqual(bot.delegate.list.map(d => d.patch.line), [4, 1]);
+    assert.equal(calls.length, 3);
+  } finally { bot.stop(); }
+});
