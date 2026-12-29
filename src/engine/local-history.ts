@@ -79,7 +79,7 @@ export class LocalHistory {
   private current?: Checkpoint;
   private readonly name: string;
   private readonly verifyOnly = new Set<string>();
-  private readDisk?: () => Promise<unknown>;
+  private fallback?: { read: () => Promise<unknown>; unreadable: boolean };
   constructor(private readonly factory: IDBFactory | undefined, vault: string, readonly active: () => boolean, private readonly device: () => string) {
     this.name = 'tangrow:history:v1:' + vault;
   }
@@ -127,9 +127,8 @@ export class LocalHistory {
     // Do not create a database on first run in an unconfigured vault.
     const exists = this.factory && (!this.factory.databases
       || (await this.factory.databases()).some(db => db.name === this.name));
-    if (!exists && !raw) return;
-    if (raw) { check(raw.version === ENGINE_RUNS_VERSION); checkHistory(raw); }
-    const { shared, history } = split(raw ?? emptyRuns());
+    if (!exists && raw == null) return;
+    const { shared, history } = this.separate(raw ?? emptyRuns());
     const migrating = nonempty(history);
     if (!exists && !migrating) return raw;
     if (migrating) {
@@ -182,15 +181,25 @@ export class LocalHistory {
     return result;
   }
 
-  get verified() { return !this.readDisk; }
+  get verified() { return !this.fallback; }
+  get readable() { return !this.fallback?.unreadable; }
+  requireReadable() { check(this.readable); }
 
-  /** Bot's records could not be verified. Hand over the ordinary records only, and from now on
-   * leave every Bot record in plugin data exactly where it is, for the device that owns it. */
+  /** Only expose ordinary records if we can safely separate them from Bot's. */
   setAside(saved: Snapshot | null, read: () => Promise<unknown>): StoredRuns | undefined {
-    const ordinary = saved?.engine && this.separate(saved.engine).shared;
-    // A missing file, such as one being replaced by sync, falls back to what this load saw.
-    this.readDisk = async () => await read() ?? saved;
-    return ordinary;
+    try {
+      const ordinary = saved?.engine == null ? undefined : this.separate(saved.engine).shared;
+      this.fallback = { read: async () => await read() ?? saved, unreadable: false };
+      return ordinary;
+    } catch {
+      // Sync may temporarily remove the file. Never put back an older copy over a newer one.
+      let last: unknown = saved;
+      this.fallback = { unreadable: true, read: async () => {
+        last = await read() ?? last;
+        return last;
+      } };
+      return undefined;
+    }
   }
 
   private separate(runs: StoredRuns) {
@@ -202,6 +211,13 @@ export class LocalHistory {
   private async saveAround<T extends Snapshot>(snapshot: T, engine: StoredRuns, write: (s: T) => Promise<void>, read: () => Promise<unknown>) {
     // Read again: the owning device may have moved its records out, or synced new ones in.
     const disk = await read() as Snapshot | null;
+    if (!this.readable) {
+      // Even a readable replacement belongs to the next load, not this empty runtime.
+      const clean = { ...snapshot };
+      if (disk && Object.hasOwn(disk, 'engine')) clean.engine = disk.engine;
+      else delete clean.engine;
+      return write(clean);
+    }
     let history = disk?.engine && this.separate(disk.engine).history;
     // This device already made its durable copy and was interrupted before cleaning up. Finish the
     // cleanup, or changed plugin data would no longer match that copy on the next load.
@@ -218,9 +234,9 @@ export class LocalHistory {
    * ordinary approval must never report failure because a second, unrelated
    * database rejected it after data.json already contained the intent. */
   async save<T extends Snapshot>(snapshot: T, target: 'bot' | 'both' | undefined, write: (s: T) => Promise<void>) {
-    if (this.readDisk) {
-      check(snapshot.engine && target !== 'bot');
-      return this.saveAround(snapshot, snapshot.engine, write, this.readDisk);
+    if (this.fallback) {
+      check(snapshot.engine && target !== 'bot' && (this.readable || target === undefined));
+      return this.saveAround(snapshot, snapshot.engine, write, this.fallback.read);
     }
     check(snapshot.engine && !this.current?.migrating);
     const { history, shared } = split(snapshot.engine);
@@ -268,20 +284,17 @@ export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
   }
 }
 
-/** Bot's history must never keep the rest of Tangrow from loading. If it cannot be verified, continue
- * without Bot. Only plugin data whose ordinary records cannot be read either still stops this load. */
+/** An unreadable history must not prevent unrelated plugin data from loading. */
 export async function openOwnerHistory<T extends Snapshot>(saved: T | null, queue: { owner?: symbol; tail: Promise<void> },
-  owner: Omit<HistoryOwner<T>, 'failed'> & { failed(loaded: boolean): void }) {
+  owner: Omit<HistoryOwner<T>, 'failed'> & { failed(readable: boolean): void }) {
   let failed: LocalHistory | undefined;
   try {
     return await restoreOwnerHistory(saved, queue, { ...owner, failed: history => { failed = history; } });
   } catch (error) {
     if (!failed) throw error;
     console.error('Tangrow could not verify local undo history', error);
-    let engine: StoredRuns | undefined;
-    try { engine = failed.setAside(saved, owner.read); }
-    catch { owner.failed(false); throw error; }
-    owner.failed(true);
+    const engine = failed.setAside(saved, owner.read);
+    owner.failed(failed.readable);
     return { engine, history: failed, active: failed.active };
   }
 }

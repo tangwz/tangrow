@@ -142,6 +142,8 @@ const EDITING_QUIET_MS = 5_000;
 /** Local agents ship in every build; like API keys, they run only through access-checked features (docs/AI-ENGINE.md 16.6). */
 const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
 addTranslations(LOCAL_AGENT_KIT.translations);
+// A paused Bot never registers its tab or its translations.
+ownerBot: if (OWNER_BUILD) addTranslations(require('./locales/bot.zh-CN.json'));
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
   'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong',
@@ -305,6 +307,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // Until the run records are loaded, nothing can be said about a proposal (it would read as dismissed).
     runRecord: (id) => {
       if (!this.dataLoaded) return null;
+      ownerBot: if (this.localHistory?.readable === false) return null;
       const stored = this.engine.proposal(id);
       const entries = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse();
       const sets = entries.map(changeSetSummary);
@@ -455,12 +458,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
         read: () => this.loadData(), write: clean => this.saveData(clean),
         removing: () => removalPending(key => this.app.loadLocalStorage(key)),
-        failed: loaded => new Notice(this.t(loaded
+        failed: readable => new Notice(this.t(readable
           ? 'Bot is paused because its undo history could not be verified on this device. Everything else works, and the records are kept. Back up your vault and reload Tangrow. If you used Bot on another device, open the latest Tangrow there first.'
-          : 'Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.'), 0)
+          : 'Tangrow could not read your organizing history. Organizing and Bot are paused. Your records are preserved. Reload Tangrow after syncing or updating the plugin.'), 0)
       });
       if (!restored.active()) return;
       this.localHistory = restored.history;
+      this.engine.history = restored.history;
       engineData = restored.engine;
       // Without these hooks the engine never presents, resumes or undoes a Bot record, as in the release build.
       if (!restored.history.verified) break ownerBot;
@@ -1587,6 +1591,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
   private async persistEngine(target?: 'bot' | 'both'): Promise<void> {
+    ownerBot: this.localHistory?.requireReadable();
     await this.persist(false, undefined, target);
     if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
   }
@@ -1617,6 +1622,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /** Development-only echo task: one note in, one append to today's Journal out, through the full review flow. */
   async runDevEcho(): Promise<void> {
+    ownerBot: this.localHistory?.requireReadable();
     if (!DEV_TASKS || !this.requireAccess()) return;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     const note = this.activeMarkdown();
@@ -1668,6 +1674,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   wikiStatus(): { running: boolean; tokens: number } { return this.wiki.status(); }
   stopWikiCompile(): void { this.wiki.stop(); }
   async runWikiCompile(): Promise<void> {
+    ownerBot: this.localHistory?.requireReadable();
     if (this.alive && this.requireAccess()) await this.wiki.run();
   }
   /** Current collaboration description, with no side effects or connection details. */
@@ -1682,6 +1689,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   private scanExternalProposals(path?: string): void {
+    ownerBot: if (this.localHistory?.readable === false) return;
     if (!this.externalInboxReady || !this.externalLinksReady || !this.alive) return;
     const folder = this.externalProposalFolder();
     if (!folder || (path && path !== folder && !isExternalProposalPath(folder, path))) return;
@@ -1761,6 +1769,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
    */
   async organize(taskId: OrganizeTaskId, path: string | null, options: OrganizeFocus & { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
+    ownerBot: this.localHistory?.requireReadable();
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
@@ -2367,6 +2376,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * drafts the review proposal. It only generates; the send preview still shows unless the user trusts the task.
    */
   private prepareTodaysReview(): void {
+    ownerBot: if (this.localHistory?.readable === false) return;
     if (!this.settings.prepareDailyReview || !this.onboardingCompleted || !this.aiReady() || !this.access.canUse()) return;
     const day = dayKey();
     if (this.app.loadLocalStorage(PREPARED_REVIEW_KEY) === day) return;
@@ -4620,6 +4630,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   /** Saves a capture from the AI panel's composer and returns its path, so the panel can file it right away. */
   async captureText(text: string): Promise<string> {
+    ownerBot: this.localHistory?.requireReadable();
     if (!text.trim()) throw new Error('Write something first.');
     const file = await this.exclusive(() => {
       if (!this.alive) throw new Error('Tangrow could not complete this action.');
