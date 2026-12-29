@@ -99,7 +99,7 @@ export class BotPanel {
           this.delayedLanguage = true;
           return;
         }
-        this.show(this.page);
+        this.show(this.page, undefined, '', undefined, undefined, undefined, this.memoryEditing?.dayFilter);
       } else if (this.page === 'results') this.results?.render();
       else if (this.page === 'ordinary') this.chat.refresh();
       else if ((this.page === 'main' || this.page === 'lookup' || this.page === 'settings') && this.connected !== this.bot.authorized()) this.show(this.page);
