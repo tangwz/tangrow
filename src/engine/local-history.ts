@@ -1,7 +1,7 @@
 // An old reader reconstructs engine records without their source. Even an
 // in-flight card can then run on startup. Never give it a second copy.
 import { revisionOfParts } from './revision';
-import { emptyRuns, ENGINE_RUNS_VERSION, type StoredRuns } from './runs';
+import { emptyRuns, ENGINE_RUNS_VERSION, readStoredChangeSet, readStoredProposal, type StoredRuns } from './runs';
 
 type PrivateRuns = Pick<StoredRuns, 'proposals' | 'changeSets' | 'assignmentReceipts' | 'pendingLog' | 'legacyBotRecoveryOnly'>;
 interface Snapshot { engine?: StoredRuns; isolatedHistory?: string }
@@ -37,6 +37,55 @@ function check(ok: unknown): asserts ok {
 
 const runLists = (r: Record<string, unknown>) => Array.isArray(r.proposals) && Array.isArray(r.changeSets);
 export const readableRuns = (r: unknown) => record(r) && r.version === ENGINE_RUNS_VERSION && runLists(r);
+
+// Only decoding failures need protection. Valid entries may disappear from the
+// runtime through expiry, deduplication or dismissal and must not come back.
+function inspectEntries(runs: StoredRuns) {
+  const rejected = { proposals: new Map<number, unknown>(), changeSets: new Map<number, unknown>() };
+  function inspect(key: keyof typeof rejected, readable: (entry: unknown) => boolean) {
+    return runs[key].filter((entry, index) => {
+      if (readable(entry)) return true;
+      rejected[key].set(index, entry);
+      return false;
+    });
+  }
+  const legacy = !Object.hasOwn(runs, 'usageLedger');
+  const proposals = inspect('proposals', entry => proposal(entry) || !!readStoredProposal(entry, legacy));
+  const changeSets = inspect('changeSets', entry => change(entry) || !!readStoredChangeSet(entry));
+  return { rejected, accepted: [proposals, changeSets] };
+}
+
+/** Public saves keep unrecognized rows on disk only, outside the executable snapshot. */
+export function protectUnreadableEntries(initial: StoredRuns, read: () => Promise<unknown>) {
+  const entries = inspectEntries(initial);
+  let last = entries.rejected;
+  if (!last.proposals.size && !last.changeSets.size) return;
+  let expected = JSON.stringify(entries.accepted);
+  let conflict: UnreadableHistory | undefined;
+  return async <T extends Snapshot>(snapshot: T, engineWrite: boolean, write: (result: T) => Promise<void>) => {
+    const runs = snapshot.engine;
+    check(runs);
+    const disk = !conflict && await read() as Snapshot | null;
+    if (disk) {
+      const current = disk.engine && readableRuns(disk.engine) && inspectEntries(disk.engine);
+      if (current && JSON.stringify(current.accepted) === expected) last = current.rejected;
+      else conflict = new UnreadableHistory(disk, read);
+    }
+    // A repair belongs to a fresh load. Drafts can still save around it,
+    // but an engine write must not proceed without its own durable record.
+    if (conflict) {
+      check(!engineWrite);
+      return conflict.save(snapshot, undefined, write);
+    }
+    const clean = { ...runs };
+    for (const key of ['proposals', 'changeSets'] as const) {
+      clean[key] = runs[key].slice();
+      for (const [index, entry] of last[key]) clean[key].splice(index, 0, entry);
+    }
+    await write({ ...snapshot, engine: clean });
+    expected = JSON.stringify([runs.proposals, runs.changeSets]);
+  };
+}
 
 function checkPrivateLists(r: PrivateRuns) {
   check((r.pendingLog === undefined || Array.isArray(r.pendingLog))

@@ -1,6 +1,7 @@
 // Engine run records (docs/AI-ENGINE.md sections 4, 6 and 7): pending proposals and change set credentials,
-// kept in plugin data under their own version. Anything malformed is dropped entry by entry.
+// kept in plugin data under their own version. Malformed entries never enter the active history.
 
+import { OWNER_BUILD } from '../build-flags';
 import { receipt, type AssignmentReceipt } from './assignment-history';
 import { UNDO_WINDOW_MS } from './apply';
 import { readChangeSetRecord } from './record';
@@ -227,7 +228,7 @@ function readEdited(value: unknown, ids: readonly string[]): string[] {
   return Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && ids.includes(id)))] : [];
 }
 
-function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | null {
+export function readStoredProposal(value: unknown, legacy: boolean): StoredProposal | null {
   if (!isRecord(value)) return null;
   const proposal = readProposal(value.proposal);
   const sources = readSources(value.sources);
@@ -259,9 +260,11 @@ export function proposalOpen(stored: Pick<StoredProposal, 'proposal' | 'followUp
   return proposalActionable(stored) || !!stored.report;
 }
 
-function readStoredChangeSet(value: unknown): StoredChangeSet | null {
+export function readStoredChangeSet(value: unknown): StoredChangeSet | null {
   if (!isRecord(value) || typeof value.device !== 'string' || typeof value.proposalId !== 'string') return null;
   const record = readChangeSetRecord(value.record);
+  // An invalid date would lose the credential as soon as recovery finishes.
+  if (!OWNER_BUILD && record && !Number.isFinite(Date.parse(record.appliedAt))) return null;
   ownerBot: if (record?.taskId === 'complete-project' && value.source !== 'bot') return null;
   if (value.source !== 'bot' && record?.changes.some(c => c.kind === 'edit-task' || c.kind === 'update-bot-memory')) return null;
   const edited = readEdited(value.edited, record?.changes.map((change) => change.id) ?? []);
