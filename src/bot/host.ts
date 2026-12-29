@@ -20,6 +20,7 @@ export interface BotIndex {
   laterTag: string;
   tasks: readonly TaskSummary[];
   original(task: TaskSummary): string | undefined;
+  duplicateRevision?(task: Pick<TaskSummary, 'path' | 'line'>): string | undefined;
   projects: readonly {
     name: string;
     path: string;
@@ -33,6 +34,7 @@ export interface BotIndex {
 }
 
 export type TaskEditRequest = import('../task-edit').TaskLineRef & {
+  rowRevision?: string;
   path: string;
   original: string;
   edit: import('../task-edit').TaskEdit;

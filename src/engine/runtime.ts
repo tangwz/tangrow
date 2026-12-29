@@ -9,7 +9,7 @@ import { leavesBlockOpen } from './markdown-edit';
 import { scopeReport, type RunReport } from './run-report';
 import { history } from './assignment-history';
 import { applyAssignment, type AssignmentAction, type Destination } from './assignment';
-import { revisionOf } from './revision';
+import { revisionOf, revisionOfParts } from './revision';
 import { pruneLegacyBotRuns, separateLegacyBotRuns, type LegacyBotRuns } from './legacy-bot-runs';
 import { newerRule } from './memory-writes';
 import {
@@ -677,7 +677,7 @@ export class EngineRuntime {
   declare beginTaskEdit?: (id: string, changeId: string) => { save(edit: TaskEdit): Promise<void>; close(): void } | undefined;
 
   /** Local task requests only. The engine reads and fixes the two lines before approval. */
-  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string })[], briefConsent?: string): Promise<StoredProposal> {
+  submitBot(requests: readonly (TaskLineRef & { path: string; edit: TaskEdit; relaySchedule?: true; original?: string; rowRevision?: string })[], briefConsent?: string): Promise<StoredProposal> {
     ownerBot: {
       const input = clone(requests);
       if (input.length > 50) return Promise.reject(new Error('Select up to 50 tasks.'));
@@ -687,11 +687,12 @@ export class EngineRuntime {
         const rows = new Set<string>();
         const raw = [];
         const changed = 'This task changed in its note. Open the note to review it.';
-        for (const { path, line, status, label, edit, relaySchedule, original: shown } of input) {
+        for (const { path, line, status, label, edit, relaySchedule, original: shown, rowRevision } of input) {
           if (!path.endsWith('.md') || /[\\\r\n]/u.test(path) || path.split('/').some(part => !part || part.startsWith('.'))) throw new Error(changed);
           const current = await host.read(path);
           const key = JSON.stringify([path, line]);
           if (current === null || !host.allowTaskEdit?.(path, current) || rows.has(key)) throw new Error(changed);
+          if (rowRevision !== undefined && (!shown || rowRevision !== revisionOfParts(null, current, current))) throw new Error(changed);
           rows.add(key);
           const original = current.split('\n')[line]?.replace(/\r$/u, '');
           const patch = taskPatch(line, original, { ...edit, precise: true });
@@ -705,7 +706,7 @@ export class EngineRuntime {
           }
           if (briefConsent !== undefined && !host.allowBriefPlan?.(briefConsent, patch.edit)) throw new Error(changed);
           if (relaySchedule && !host.allowRelaySchedule?.(original)) throw new Error(changed);
-          raw.push({ ...patch, briefConsent, relaySchedule, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
+          raw.push({ ...patch, rowRevision, briefConsent, relaySchedule, id: this.deps.id(), target: path, kind: 'edit-task', confidence: 'high', reason: '', sources: [] });
         }
         const plan: ContextPlan = { taskId: 'edit-task', taskVersion: 1, sources: [], createFolders: [], allowedChanges: ['edit-task'],
           targets: [...targets].map(([path, revision]) => ({ path, revision })) };

@@ -106,12 +106,14 @@ export function readChange(value: unknown): Change | null {
       const patch = taskPatch(value.line, value.original, value.edit);
       const consent = value.briefConsent;
       const relay = value.relaySchedule;
+      const revision = value.rowRevision;
+      if (revision !== undefined && (typeof revision !== 'string' || !/^r:[0-9a-f]{64}$/u.test(revision))) return null;
       if (relay !== undefined && (relay !== true || consent !== undefined || patch?.edit.kind !== 'date'
         || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
       if (consent !== undefined && (!isSafeId(consent) || patch?.edit.kind !== 'date'
         || patch.edit.marker !== '⏳' || !patch.edit.date)) return null;
       return patch && value.replacement === patch.replacement
-        ? { ...base, kind: 'edit-task', ...patch, ...(relay ? { relaySchedule: true as const } : {}), ...(consent ? { briefConsent: consent } : {}) } : null;
+        ? { ...base, kind: 'edit-task', ...patch, ...(revision ? { rowRevision: revision } : {}), ...(relay ? { relaySchedule: true as const } : {}), ...(consent ? { briefConsent: consent } : {}) } : null;
     }
     case 'create-note':
       return isSafeId(value.objectId) && isRecord(value.fields) && text(value.body)

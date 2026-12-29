@@ -1,7 +1,8 @@
 import { editTaskLine, normalizeTag, type TaskEdit } from '../task-edit';
+import { revisionOfParts } from './revision';
 import { TASK_LINE } from '../task-tools';
 import { taskLines } from './context-rules';
-import type { EditTaskChange, EngineHost } from './types';
+import type { ChangeSetRecord, EditTaskChange, EngineHost } from './types';
 
 /** Recompute on load too. Neither a stored replacement nor a model can supply arbitrary prose. */
 export function taskPatch(line: unknown, original: unknown, input: unknown) {
@@ -30,18 +31,52 @@ export function taskPatch(line: unknown, original: unknown, input: unknown) {
   } catch { return null; }
 }
 
-/** Compare only the approved line, preserving all other text, including mixed newlines. */
-export function patchedContent(host: Pick<EngineHost, 'split'>, current: string, change: EditTaskChange, undo = false) {
+// For repeated rows the line number only identifies the chosen occurrence
+// inside the exact file the user saw. Keep its digest, never surrounding prose.
+export function duplicateTaskRevisions(lines: ReadonlyMap<number, string>, content: string) {
+  const first = new Map<string, number>();
+  const revisions = new Map<number, string>();
+  let digest: string | undefined;
+  for (const [line, text] of lines) {
+    const other = first.get(text);
+    if (other === undefined) first.set(text, line);
+    else {
+      digest ??= revisionOfParts(null, content, content);
+      revisions.set(other, digest).set(line, digest);
+    }
+  }
+  return revisions.size ? revisions : undefined;
+}
+
+/** Preserve mixed newlines. An unambiguous task can still survive unrelated edits. */
+export function patchedContent(host: Pick<EngineHost, 'split'>, current: string, change: EditTaskChange,
+  undo = false, batch?: ChangeSetRecord) {
   const lines = current.split('\n');
   const line = lines[change.line];
   if (line === undefined || line.replace(/\r$/u, '') !== (undo ? change.replacement : change.original)) return null;
   ownerBot: if (lines.some((raw, index) => {
     const text = raw.replace(/\r$/u, '');
-    return index !== change.line && (text === change.original || text === change.replacement);
+    return index !== change.line && (text === change.replacement || (!change.rowRevision && text === change.original));
   })) return null;
   const { body } = host.split(current);
   const offset = lines.length - body.split('\n').length;
   if (!taskLines(body).some(task => task.line === change.line - offset + 1)) return null;
   lines[change.line] = (undo ? change.original : change.replacement) + (line.endsWith('\r') ? '\r' : '');
-  return lines.join('\n');
+  const next = lines.join('\n');
+  ownerBot: if (change.rowRevision) {
+    // For verification only, reverse this row and already applied siblings
+    // from this approval. Never carry an external edit into the reviewed file.
+    lines[change.line] = change.original + (line.endsWith('\r') ? '\r' : '');
+    for (const peer of batch?.changes ?? []) {
+      if (peer.kind !== 'edit-task' || peer.target !== change.target || peer.line === change.line) continue;
+      const item = batch?.items[peer.id];
+      const raw = lines[peer.line];
+      if (item?.status === 'done' && !item.undo && raw?.replace(/\r$/u, '') === peer.replacement) {
+        lines[peer.line] = peer.original + (raw.endsWith('\r') ? '\r' : '');
+      }
+    }
+    const reviewed = lines.join('\n');
+    if (revisionOfParts(null, reviewed, reviewed) !== change.rowRevision) return null;
+  }
+  return next;
 }

@@ -278,7 +278,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
           if (task.planToday) note(card, t('Suggested for today'));
         }
       }
-      if (page.visible.some(task => task.duplicate)) {
+      if (page.visible.some(task => task.duplicate && !task.rowRevision)) {
         note(parent, t('Identical tasks in this note. Make the lines distinct before scheduling them.'));
       }
       if (page.planToday.length && !busy) {

@@ -1429,3 +1429,154 @@ for (const failed of ['bot', 'ordinary']) test('editing another store cannot cle
   await runtime.edit(failed, 'x', { text: 'After' });
   assert.equal(runtime.editUnsaved(failed, 'x'), false);
 });
+
+test('a reviewed duplicate task changes only the selected line and undoes exactly after reload (#218)', async () => {
+  const { revisionOfParts } = await import('../src/engine/revision');
+  for (const edit of [plan, { kind: 'status', done: true }] as const) {
+    const { runtime, state } = fixture();
+    const raw = '- [ ] 回邮件';
+    const before = state.text = '# A\r\n' + raw + '\r\n# B\n' + raw + '\r\nKEEP  \n';
+    const row = { path, line: 3, status: ' ', label: '回邮件', original: raw, edit,
+      rowRevision: revisionOfParts(null, before, before) };
+    const { proposal } = await runtime.submitBot([row]);
+    assert.equal(state.text, before);
+    const change = proposal.changes[0]!;
+    assert.ok(change.kind === 'edit-task' && change.line === 3);
+    runtime.load(runtime.toJSON());
+    const result = await runtime.apply(proposal.id, new Set([change.id]));
+    assert.deepEqual(result.summary.done, [change.id]);
+    const expected = edit.kind === 'status' ? '- [x] 回邮件' : raw + ' ⏳ 2026-12-23';
+    assert.equal(state.text, before.replace('# B\n' + raw, '# B\n' + expected));
+    runtime.load(runtime.toJSON());
+    await runtime.undo(result.changeSetId);
+    assert.equal(state.text, before);
+  }
+});
+
+test('duplicate context is checked at submission, approval, atomic replacement and undo (#218)', async () => {
+  const { revisionOfParts } = await import('../src/engine/revision');
+  const { duplicateTaskRevisions } = await import('../src/engine/task-patch');
+  const repeated = '- [ ] 回邮件';
+  const before = ['# A', repeated, '# B', repeated, '# C', repeated].join('\n');
+  const rowRevision = revisionOfParts(null, before, before);
+  const lines = new Map([1, 3, 5].map(line => [line, repeated]));
+  assert.deepEqual([...duplicateTaskRevisions(lines, before)!.keys()], [1, 3, 5]);
+  assert.equal(duplicateTaskRevisions(new Map([[1, repeated]]), before), undefined);
+  const row = { path, line: 3, status: ' ', label: '回邮件', original: repeated, edit: plan, rowRevision };
+  for (const mode of ['insert', 'delete', 'move', 'changed', 'race', 'undo', 'legacy', 'collision']) {
+    const { runtime, state } = fixture();
+    const current = state.text = mode === 'collision' ? before + '\n' + repeated + ' ⏳ ' + plan.date : before;
+    await assert.rejects(runtime.submitBot([{ ...row, rowRevision: 'r:' + '0'.repeat(64) }]));
+    const { proposal } = await runtime.submitBot([{ ...row, rowRevision: mode === 'legacy' ? undefined : revisionOfParts(null, current, current) }]);
+    const id = proposal.changes[0]!.id;
+    runtime.load(runtime.toJSON());
+    if (mode === 'insert') state.text = '# new\n' + repeated + '\n' + before;
+    if (mode === 'delete') state.text = before.split('\n').slice(2).join('\n');
+    if (mode === 'move') state.text = before.replace('# A', '# X').replace('# B', '# A').replace('# X', '# B');
+    if (mode === 'changed') state.text += '\nKEEP';
+    if (mode === 'race') state.race = true;
+    const seen = state.text;
+    const result = await runtime.apply(proposal.id, new Set([id]));
+    if (mode === 'undo') {
+      assert.deepEqual(result.summary.done, [id]);
+      const user = state.text = state.text.replace('# A', '# USER');
+      runtime.load(runtime.toJSON());
+      assert.deepEqual((await runtime.undo(result.changeSetId)).skipped, [id]);
+      assert.equal(state.text, user);
+    } else {
+      assert.equal(result.summary.paused[0]?.reason, 'conflict', mode);
+      assert.equal(state.text, seen + (mode === 'race' ? 'Concurrent' : ''), mode);
+    }
+  }
+});
+
+test('approved siblings in a repeated task note work in either order without authorizing foreign edits (#218)', async () => {
+  const { revisionOfParts } = await import('../src/engine/revision');
+  for (const order of ['unique', 'repeated', 'interrupted']) {
+    const { host, runtime, state } = fixture();
+    const raw = '- [ ] 回邮件';
+    const before = state.text = [raw, '- [ ] Private', raw, 'END'].join('\r\n');
+    const one = { path, line: 1, status: ' ', label: 'Private', edit: done };
+    const two = { path, line: 2, status: ' ', label: '回邮件', original: raw, edit: plan,
+      rowRevision: revisionOfParts(null, before, before) };
+    const { proposal } = await runtime.submitBot(order === 'repeated' ? [two, one] : [one, two]);
+    const save = host.saveRecord;
+    let injected = false;
+    if (order === 'interrupted') host.saveRecord = async record => {
+      await save(record);
+      if (!injected && Object.values(record.items).some(item => item.status === 'done')) {
+        injected = true;
+        state.text += '\nUser';
+      }
+    };
+    const result = await runtime.apply(proposal.id, new Set(proposal.changes.map(c => c.id)));
+    const partial = before.replace('[ ] Private', '[x] Private');
+    if (order === 'interrupted') {
+      assert.equal(result.summary.done.length, 1);
+      assert.equal(state.text, partial + '\nUser');
+      continue;
+    }
+    assert.equal(result.summary.done.length, 2);
+    assert.equal(state.text, partial.replace('Private\r\n' + raw, 'Private\r\n' + raw + ' ⏳ ' + plan.date));
+    runtime.load(runtime.toJSON());
+    await runtime.undo(result.changeSetId);
+    assert.equal(state.text, before);
+  }
+});
+
+test('a repeated task must not replace a divergent buffer or save it over disk, on apply or undo (#218)', async () => {
+  const { revisionOfParts } = await import('../src/engine/revision');
+  for (const mode of ['apply', 'undo']) {
+    const { host, runtime, state } = fixture();
+    const raw = '- [ ] 回邮件';
+    const before = state.text = raw + '\n# Other\n' + raw;
+    const { proposal } = await runtime.submitBot([{ path, line: 2, original: raw, label: '回邮件', status: ' ',
+      edit: done, rowRevision: revisionOfParts(null, before, before) }]);
+    const replace = host.replace;
+    let protectedWrites = 0;
+    let diverged = mode === 'apply';
+    host.replace = async (target, expected, next, check) => {
+      if (check?.diskOnly) { protectedWrites++; if (diverged) return false; }
+      return replace(target, expected, next, check);
+    };
+    host.saveTask = async (_path, _expected, _check, options) => !!options?.verifyOnly && !diverged;
+    const result = await runtime.apply(proposal.id, new Set([proposal.changes[0]!.id]));
+    if (mode === 'undo') {
+      const applied = state.text;
+      diverged = true;
+      assert.deepEqual((await runtime.undo(result.changeSetId)).skipped, result.summary.done);
+      assert.equal(state.text, applied);
+      assert.equal(protectedWrites, 2);
+    } else {
+      assert.deepEqual(result.summary.done, []);
+      assert.equal(state.text, before);
+      assert.equal(protectedWrites, 1);
+    }
+  }
+});
+
+test('recovery cannot count a matching buffer and reordered YAML as a saved duplicate edit (#218)', async t => {
+  const { revisionOfParts } = await import('../src/engine/revision');
+  const { host, runtime, state } = fixture();
+  host.split = text => ({ fields: { x: 1, y: 2 }, body: text.split('---\n').at(-1)! });
+  const raw = '- [ ] A';
+  const before = state.text = '---\nx: 1\ny: 2\n---\n' + raw + '\n' + raw;
+  let disk = before;
+  host.saveTask = async (_path, expected, _check, options) => !!options?.verifyOnly && expected === disk;
+  const { proposal } = await runtime.submitBot([{ path, line: 5, label: 'A', original: raw, status: ' ', edit: done,
+    rowRevision: revisionOfParts(null, before, before) }]);
+  const id = proposal.changes[0]!.id;
+  await assert.rejects(runtime.apply(proposal.id, new Set([id])));
+  const written = state.text;
+  state.text = written.replace('x: 1\ny: 2', 'y: 2\nx: 1');
+  runtime.load(runtime.toJSON());
+  const errors = t.mock.method(console, 'error', () => {});
+  try { assert.deepEqual(await runtime.recover(), []); }
+  finally { errors.mock.restore(); }
+  const receipt = () => runtime.activeRuns().changeSets[0]!.record.items[id]!;
+  assert.equal(receipt().status, 'writing');
+  assert.equal(disk, before);
+  disk = state.text = written;
+  assert.equal((await runtime.recover()).length, 1);
+  assert.equal(receipt().status, 'done');
+});
