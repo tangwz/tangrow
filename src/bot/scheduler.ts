@@ -125,24 +125,6 @@ export class Scheduler {
     return s.brief && s.skipBriefDay !== day && (s.weekends || ![0, 6].includes(now.getDay())) && now.toTimeString().slice(0, 5) >= s.time;
   }
 
-  // A local check-in has no provider dispatch and consumes no model quota.
-  // Revalidate inside the IndexedDB transaction and before displaying a question.
-  localCheck() {
-    const day = this.host.today();
-    const initial = this.settings();
-    const grants = load(this.host);
-    const valid = () => {
-      const state = this.settings();
-      const current = load(this.host);
-      return !!grants && grants !== 'removing' && !!grants.briefConsent && grants.followUps === true
-        && !!current && current !== 'removing' && current.followUps === true && current.briefConsent === grants.briefConsent
-        && this.eligible('other', day) && initial.active && state.epoch === initial.epoch;
-    };
-    const canAsk = () => valid() && initial.questions !== false && this.settings().questionEpoch === initial.questionEpoch
-      && !this.clock.quiet();
-    return { day, valid, canAsk };
-  }
-
   // Caller supplies a tick on layout/index readiness, wake and clock changes.
   // Each dispatch uses a daily slot. Only a confirmed transient failure
   // before local launch can schedule a second attempt, never an unknown send.
