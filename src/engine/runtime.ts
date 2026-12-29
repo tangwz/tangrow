@@ -380,7 +380,7 @@ export class EngineRuntime {
 
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.queue.then(async () => {
-      ownerBot: this.history?.requireReadable();
+      this.history?.requireReadable();
       this.busy++;
       this.changed();
       try { return await operation(); }
@@ -437,7 +437,7 @@ export class EngineRuntime {
    * undo in progress, which would otherwise save its own copy of the record over this one.
    */
   renamed(oldPath: string, newPath: string): Promise<void> {
-    ownerBot: if (this.history?.readable === false) return Promise.resolve();
+    if (this.history?.readable === false) return Promise.resolve();
     return this.exclusive(async () => {
       const move = (path: string): string => path === oldPath ? newPath : path.startsWith(`${oldPath}/`) ? `${newPath}${path.slice(oldPath.length)}` : path;
       const moveKeys = <T>(map: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(map).map(([path, value]) => [move(path), value]));
@@ -478,7 +478,7 @@ export class EngineRuntime {
 
   /** Called by the executor before and after every write. */
   async saveRecord(record: ChangeSetRecord): Promise<void> {
-    ownerBot: this.history?.requireReadable();
+    this.history?.requireReadable();
     const entry = this.runs.changeSets.find((item) => item.record.id === record.id);
     if (!entry) throw new Error('Tangrow could not complete this action.');
     const previous = entry.record;
@@ -518,7 +518,7 @@ export class EngineRuntime {
    * outside the queue so a slow reply never holds up an apply, undo or recovery.
    */
   async run(input: RunInput): Promise<StoredProposal | null> {
-    ownerBot: this.history?.requireReadable();
+    this.history?.requireReadable();
     const usageRecord = this.usageRecord(input.task.id, input.provider, input.usageContext);
     const result = await this.generate(input.task.buildPrompt(input.plan, this.deps.locale()), input.provider, input.signal, usageRecord);
     return this.storeProposal(input, result.json, result.usage, usageRecord(result.at, result.usage));
@@ -537,7 +537,7 @@ export class EngineRuntime {
     const timeoutMs = kind === CHAT_USAGE_ID ? CHAT_TIMEOUT_MS : undefined;
     const result = await this.generate(prompt, provider, signal, usageRecord, false, background, timeoutMs);
     // The conversation stores its own usage even when the shared ledger cannot be updated.
-    ownerBot: if (this.history?.readable === false) return { json: result.json, usage: result.usage };
+    if (this.history?.readable === false) return { json: result.json, usage: result.usage };
     // Saved in the background: a slow save or a queued apply never delays showing the answer.
     void this.exclusive(async () => {
       this.runs.usageLedger.push(usageRecord(result.at, result.usage));
@@ -569,7 +569,7 @@ export class EngineRuntime {
   async generateWikiPrompt(
     prompt: EnginePrompt, provider: Provider, signal: AbortSignal, usageContext?: RunInput['usageContext']
   ): Promise<{ json: unknown; usage: ProviderUsage }> {
-    ownerBot: this.history?.requireReadable();
+    this.history?.requireReadable();
     const usageRecord = this.usageRecord('wiki-compile', provider, usageContext);
     const result = await this.generate(prompt, provider, signal, usageRecord, true);
     const usage = result.usage ?? { input: 0, output: 0, inputReported: false as const, outputReported: false as const };
@@ -619,7 +619,7 @@ export class EngineRuntime {
       await this.deps.persist();
     }).catch((error: unknown) => { console.error('Tangrow could not save AI usage', error); });
     const onUsage = (usage: ProviderUsage): void => {
-      ownerBot: if (this.history?.readable === false && rejected) return;
+      if (this.history?.readable === false && rejected) return;
       if (report) {
         if (background && !rejected) report.usage = completeUsage(report.usage, readProposalUsage(usage));
         return;
@@ -643,7 +643,7 @@ export class EngineRuntime {
       });
     } catch (error) {
       rejected = true;
-      ownerBot: if (this.history?.readable === false) throw error;
+      if (this.history?.readable === false) throw error;
       if (report) await saveRejectedUsage(report.at, report.usage);
       throw error;
     } finally {
@@ -1065,7 +1065,7 @@ export class EngineRuntime {
    * no model call, no access check. Returns the ids that were resumed.
    */
   recover(): Promise<string[]> {
-    ownerBot: if (this.history?.readable === false) return Promise.resolve([]);
+    if (this.history?.readable === false) return Promise.resolve([]);
     const operation = this.exclusive(async () => {
       const resumed: string[] = [];
       for (const entry of [...this.runs.changeSets]) {
@@ -1237,7 +1237,7 @@ export class EngineRuntime {
     const key = editKey(proposalId, changeId);
     const field = Object.keys(patch).join();
     try {
-      ownerBot: this.history?.requireReadable();
+      this.history?.requireReadable();
       const stored = this.runs.proposals.find((entry) => entry.proposal.id === proposalId);
       const change = stored?.proposal.changes.find((item) => item.id === changeId);
       if (!stored || !change) throw new Error('This proposal is no longer available.');

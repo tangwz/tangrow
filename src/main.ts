@@ -5,7 +5,7 @@ import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
-import { openOwnerHistory, type LocalHistory } from './engine/local-history';
+import { openOwnerHistory, readableRuns, UnreadableHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
 import { createBot, manualTaskRows, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
@@ -144,6 +144,7 @@ const LOCAL_AGENT_KIT = { ...localAgentKit, renderAgentDetail, workBuddyRoute };
 addTranslations(LOCAL_AGENT_KIT.translations);
 // A paused Bot never registers its tab or its translations.
 ownerBot: if (OWNER_BUILD) addTranslations(require('./locales/bot.zh-CN.json'));
+const UNREADABLE_HISTORY = 'Tangrow could not read your organizing history. Organizing is paused. Your records are preserved. Chat still works without usage tracking. Update Tangrow or restore a backup, then reload Tangrow.';
 
 const TASK_TIERS: Record<OrganizeTaskId, ModelTier> = {
   'para-file': 'fast', 'distill-cards': 'strong', 'daily-review': 'strong', 'connect-card': 'strong', 'wiki-compile': 'strong',
@@ -299,6 +300,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     },
     t: (source, values) => this.t(source, values),
     describeError: (error) => this.error(error),
+    canOrganize: () => {
+      if (OWNER_BUILD || this.localHistory?.readable !== false) return true;
+      new Notice(this.t(UNREADABLE_HISTORY));
+      return false;
+    },
     organize: (task, path, options) => this.organize(task as OrganizeTaskId, path, options),
     runResult: (id) => {
       const stored = this.engine.proposal(id);
@@ -306,8 +312,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     },
     // Until the run records are loaded, nothing can be said about a proposal (it would read as dismissed).
     runRecord: (id) => {
-      if (!this.dataLoaded) return null;
-      ownerBot: if (this.localHistory?.readable === false) return null;
+      if (!this.dataLoaded || this.localHistory?.readable === false) return null;
       const stored = this.engine.proposal(id);
       const entries = this.engine.changeSets().filter((entry) => entry.proposalId === id).reverse();
       const sets = entries.map(changeSetSummary);
@@ -418,7 +423,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private externalLinksReady = false;
   private lastContractPaths?: string;
   private engineDeviceId?: string;
-  declare private localHistory?: LocalHistory;
+  declare private localHistory?: LocalHistory | UnreadableHistory;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private readonly wiki = new WikiWorkbench({
@@ -452,6 +457,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     this.editingActivity = normalizeActivityState(stored?.activity);
     let engineData = stored?.engine;
+    if (!OWNER_BUILD && engineData != null && !readableRuns(engineData)) {
+      this.localHistory = new UnreadableHistory(stored, () => this.loadData());
+      this.engine.history = this.localHistory;
+      engineData = undefined;
+      new Notice(this.t(UNREADABLE_HISTORY), 0);
+    }
     ownerBot: if (OWNER_BUILD) {
       const restored = await openOwnerHistory(stored, coordinator, {
         storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
@@ -1586,12 +1597,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   private saveSnapshot(target?: 'bot' | 'both'): Promise<void> {
     const snapshot = this.persistenceSnapshot();
-    ownerBot: if (this.localHistory) return this.localHistory.save(snapshot, target, clean => this.saveData(clean));
+    if (this.localHistory) return this.localHistory.save(snapshot, target, clean => this.saveData(clean));
     return this.saveData(snapshot);
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
   private async persistEngine(target?: 'bot' | 'both'): Promise<void> {
-    ownerBot: this.localHistory?.requireReadable();
+    this.localHistory?.requireReadable();
     await this.persist(false, undefined, target);
     if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
   }
@@ -1622,7 +1633,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
   /** Development-only echo task: one note in, one append to today's Journal out, through the full review flow. */
   async runDevEcho(): Promise<void> {
-    ownerBot: this.localHistory?.requireReadable();
+    this.localHistory?.requireReadable();
     if (!DEV_TASKS || !this.requireAccess()) return;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
     const note = this.activeMarkdown();
@@ -1674,7 +1685,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   wikiStatus(): { running: boolean; tokens: number } { return this.wiki.status(); }
   stopWikiCompile(): void { this.wiki.stop(); }
   async runWikiCompile(): Promise<void> {
-    ownerBot: this.localHistory?.requireReadable();
+    this.localHistory?.requireReadable();
     if (this.alive && this.requireAccess()) await this.wiki.run();
   }
   /** Current collaboration description, with no side effects or connection details. */
@@ -1689,7 +1700,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   }
 
   private scanExternalProposals(path?: string): void {
-    ownerBot: if (this.localHistory?.readable === false) return;
+    if (this.localHistory?.readable === false) return;
     if (!this.externalInboxReady || !this.externalLinksReady || !this.alive) return;
     const folder = this.externalProposalFolder();
     if (!folder || (path && path !== folder && !isExternalProposalPath(folder, path))) return;
@@ -1769,7 +1780,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * or stopped before the request); a stop during the request rejects with the provider's `aborted` error.
    */
   async organize(taskId: OrganizeTaskId, path: string | null, options: OrganizeFocus & { signal?: AbortSignal; onStep?: (step: OrganizeStep) => void } = {}): Promise<OrganizeOutcome> {
-    ownerBot: this.localHistory?.requireReadable();
+    this.localHistory?.requireReadable();
     const cancelled: OrganizeOutcome = { state: 'cancelled', proposalId: null };
     if (!this.alive || !this.requireAccess()) return cancelled;
     if (!this.settings.aiEnabled) throw new Error('Turn on AI features in Tangrow settings first.');
@@ -2376,7 +2387,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * drafts the review proposal. It only generates; the send preview still shows unless the user trusts the task.
    */
   private prepareTodaysReview(): void {
-    ownerBot: if (this.localHistory?.readable === false) return;
+    if (this.localHistory?.readable === false) return;
     if (!this.settings.prepareDailyReview || !this.onboardingCompleted || !this.aiReady() || !this.access.canUse()) return;
     const day = dayKey();
     if (this.app.loadLocalStorage(PREPARED_REVIEW_KEY) === day) return;
@@ -4630,7 +4641,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
 
   /** Saves a capture from the AI panel's composer and returns its path, so the panel can file it right away. */
   async captureText(text: string): Promise<string> {
-    ownerBot: this.localHistory?.requireReadable();
+    this.localHistory?.requireReadable();
     if (!text.trim()) throw new Error('Write something first.');
     const file = await this.exclusive(() => {
       if (!this.alive) throw new Error('Tangrow could not complete this action.');

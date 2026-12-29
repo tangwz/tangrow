@@ -160,6 +160,7 @@ export interface ChatSessionsDeps {
   kind(path: string): string;
   t(source: string, values?: Record<string, string | number>): string;
   describeError(error: unknown): string;
+  canOrganize?(): boolean;
   /** Runs an organizing task for the panel (src/main.ts organize): preview, model, proposal; nothing is written. */
   organize?(task: string, path: string | null, options: RunOptions): Promise<{ state: 'proposal' | 'empty' | 'cancelled'; proposalId: string | null; deferred?: number }>;
   /** What a run's proposal shows and which notes it sent, read once the run ends. */
@@ -662,6 +663,7 @@ export class ChatSessions {
     const organize = this.deps.organize;
     // A conversation deleted meanwhile (while its capture was saved, say) does not come back.
     if (this.busy || this.disposed || !organize || this.sessions.get(session.id) !== session) return null;
+    if (this.deps.canOrganize?.() === false) return null;
     const now = this.now();
     const run: ChatRun = {
       id: (session.runs.at(-1)?.id ?? 0) + 1, task: spec.task, path: spec.path, name: spec.name, state: 'context', started: now, controller: new AbortController(),

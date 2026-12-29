@@ -1,6 +1,7 @@
 {
   "Could not verify local undo history. Back up your vault and reload Tangrow before switching versions.": "无法核实本机撤销记录。请先备份笔记库并重新加载 Tangrow，成功后再切换版本。",
   "Organizing history changed or could not be verified. Reload Tangrow.": "整理记录已变化或无法核实，请重新加载 Tangrow。",
+  "Tangrow could not read your organizing history. Organizing is paused. Your records are preserved. Chat still works without usage tracking. Update Tangrow or restore a backup, then reload Tangrow.": "无法读取整理记录，整理已暂停。记录会原样保留。AI 对话仍可使用，期间不会记录用量。请更新 Tangrow 或从备份恢复记录，然后重新加载 Tangrow。",
   "Update memory": "更新记忆",
   "Edit task": "修改任务",
   "Unchanged": "未改动",
