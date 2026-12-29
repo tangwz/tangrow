@@ -298,3 +298,125 @@ test('new, readable and legacy histories keep their serialized output', async ()
     assert.equal(JSON.stringify(disk.data), before);
   }
 });
+
+test('public saves keep unreadable entries in place without hiding readable neighbours or upgrading the raw entries', async () => {
+  const good = { proposal, sources: [], usage: null };
+  const damaged = { ...good, sources: [null], extra: ['原样', { nested: 1 }] };
+  const pending = { device: 'here', proposalId: proposal.id, record };
+  const broken = { ...pending, record: { ...record, items: {}, extra: ['unknown'] } };
+  const legacy = {
+    version: 1, proposals: [damaged, good, false], changeSets: [null, pending, broken],
+    usage: { month: '2026-10', input: 7, output: 3 }
+  };
+  const { open, disk, autosave } = device(legacy);
+  const plugin = await open();
+  assert.deepEqual(obsidian.notices, []);
+  assert.deepEqual(plugin.engine.proposals(), [good]);
+  assert.deepEqual(plugin.engine.changeSets(), [pending]);
+  await plugin.setLanguage('zh-CN');
+  assert.equal((disk.data.settings as { language: string }).language, 'zh-CN');
+  assert.deepEqual(disk.data.engine, { ...legacy, usageLedger: [] });
+  plugin.saveScratch('Updated draft');
+  autosave();
+  await plugin.writes;
+  await close(plugin);
+  const next = await open();
+  assert.equal(next.loadWritingDraft().text, 'Updated draft');
+  assert.deepEqual(next.engine.proposals(), [good]);
+  assert.deepEqual(next.engine.changeSets(), [pending]);
+  await close(next);
+  assert.deepEqual(disk.data.engine, { ...legacy, usageLedger: [] });
+});
+
+test('a damaged neighbour never executes and survives applying a good proposal, reloading and undoing', async () => {
+  const badProposal = { proposal: { ...proposal, changes: [null] }, sources: [] };
+  const badSet = { device: 'here', proposalId: 'bad', record: { ...record, version: 2, extension: { keep: true } } };
+  const { open, app, disk } = device({ ...emptyRuns(), proposals: [badProposal, { proposal, sources: [] }], changeSets: [badSet] });
+  const note = app.vault.seedFile('A.md', 'Untouched');
+  const plugin = await open();
+  assert.deepEqual(await plugin.engine.recover(), []);
+  assert.equal(note.content, 'Untouched');
+  assert.deepEqual(plugin.engine.changeSets(), []);
+  await plugin.engine.edit('p', 'a', { text: 'Edited preview' });
+  assert.ok(plugin.access.startTrial().ok); // The mock window uses in-memory storage only.
+  const { changeSetId } = await plugin.engine.apply('p', new Set(['a']));
+  assert.match(note.content, /Edited preview/);
+  await close(plugin);
+  const next = await open();
+  assert.deepEqual(next.engine.proposals(), []);
+  assert.deepEqual(next.engine.changeSets().map(e => e.record.id), [changeSetId]);
+  assert.deepEqual((await next.engine.undo(changeSetId)).undone, ['a']);
+  assert.equal(note.content, 'Untouched');
+  await close(next);
+  const saved = disk.data.engine as { proposals: unknown[]; changeSets: unknown[] };
+  assert.deepEqual(saved.proposals, [badProposal]);
+  assert.deepEqual(saved.changeSets, [badSet, next.engine.changeSets()[0]]);
+});
+
+test('a damaged timestamp cannot trigger recovery or make its credential vanish on completion', async () => {
+  const damaged = { device: 'here', proposalId: 'p', record: { ...record, appliedAt: 'cut' } };
+  const { open, app, disk } = device({ ...emptyRuns(), changeSets: [damaged] });
+  const note = app.vault.seedFile('A.md', 'Untouched');
+  const plugin = await open();
+  assert.deepEqual(await plugin.engine.recover(), []);
+  assert.equal(note.content, 'Untouched');
+  await close(plugin);
+  assert.deepEqual(disk.data.engine, { ...emptyRuns(), changeSets: [damaged] });
+});
+
+test('preserving unreadable entries does not resurrect dismissed, duplicate or expired records', async () => {
+  const good = { proposal, sources: [] };
+  const old = '2000-01-01T00:00:00.000Z';
+  const expired = { ...good, proposal: { ...proposal, id: 'old', createdAt: old } };
+  const expiredSet = { device: 'here', proposalId: 'old', record: { ...record, appliedAt: old, state: 'applied' } };
+  const damaged = { ...expiredSet, record: { ...expiredSet.record, id: 'unknown-date', appliedAt: 'cut' } };
+  const { open, disk } = device({ ...emptyRuns(), proposals: [good, good, expired, 'cut'], changeSets: [damaged, expiredSet, 0, 0] });
+  const plugin = await open();
+  await plugin.engine.dismiss('p');
+  await close(plugin);
+  const next = await open();
+  assert.deepEqual(next.engine.proposals(), []);
+  assert.deepEqual(next.engine.changeSets(), []);
+  await close(next);
+  assert.deepEqual(disk.data.engine, { ...emptyRuns(), proposals: ['cut'], changeSets: [damaged, 0, 0] });
+});
+
+test('a save around unreadable entries uses the latest synced entries and respects their removal', async () => {
+  const good = { proposal, sources: [], usage: null };
+  const { open, disk } = device({ ...emptyRuns(), proposals: [good, 'old'] });
+  const plugin = await open();
+  const synced = { ...emptyRuns(), proposals: [good, { newer: ['raw'] }], changeSets: ['new'] };
+  disk.data.engine = structuredClone(synced);
+  await plugin.setLanguage('zh-CN');
+  assert.deepEqual(disk.data.engine, synced);
+  const cleaned = { ...emptyRuns(), proposals: [good] };
+  disk.data.engine = structuredClone(cleaned);
+  await close(plugin);
+  assert.deepEqual(disk.data.engine, cleaned);
+});
+
+test('a repaired entry blocks stale review writes but not drafts, even if the file then disappears during sync', async t => {
+  const good = { proposal, sources: [], usage: null };
+  const { open, disk, autosave } = device({ ...emptyRuns(), proposals: [good, 'cut'] });
+  const plugin = await open();
+  const repaired = { ...emptyRuns(), proposals: [good, { ...good, proposal: { ...proposal, id: 'repaired' } }] };
+  disk.data.engine = structuredClone(repaired);
+  await assert.rejects(plugin.engine.dismiss('p'), /organizing history/i);
+  assert.deepEqual(plugin.engine.proposals(), [good]);
+  assert.equal(plugin.saveCalls, 0);
+  assert.deepEqual(disk.data.engine, repaired);
+  const read = t.mock.method(plugin, 'loadData', async () => null);
+  await assert.rejects(plugin.engine.dismiss('p'), /organizing history/i);
+  plugin.saveScratch('After sync');
+  autosave();
+  await plugin.writes;
+  assert.equal(disk.data.scratch, 'After sync');
+  assert.deepEqual(disk.data.engine, repaired);
+  read.mock.restore();
+  plugin.saveScratch('At unload');
+  await close(plugin);
+  const next = await open();
+  assert.equal(next.loadWritingDraft().text, 'At unload');
+  assert.deepEqual(next.engine.proposals().map(p => p.proposal.id), ['p', 'repaired']);
+  await close(next);
+});

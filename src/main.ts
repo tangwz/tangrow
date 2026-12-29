@@ -5,7 +5,7 @@ import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
 import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
-import { openOwnerHistory, readableRuns, UnreadableHistory, type LocalHistory } from './engine/local-history';
+import { openOwnerHistory, protectUnreadableEntries, readableRuns, UnreadableHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
 import { createBot, manualTaskRows, removalPending } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
@@ -425,6 +425,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private lastContractPaths?: string;
   private engineDeviceId?: string;
   declare private localHistory?: LocalHistory | UnreadableHistory;
+  declare private protectEntries?: ReturnType<typeof protectUnreadableEntries>;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
   private readonly wiki = new WikiWorkbench({
@@ -464,6 +465,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       engineData = undefined;
       new Notice(this.t(UNREADABLE_HISTORY), 0);
     }
+    if (!OWNER_BUILD && engineData) this.protectEntries = protectUnreadableEntries(engineData, () => this.loadData());
     ownerBot: if (OWNER_BUILD) {
       const restored = await openOwnerHistory(stored, coordinator, {
         storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
@@ -1602,15 +1604,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private persistenceSnapshot(): SavedData {
     return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
   }
-  private saveSnapshot(target?: 'bot' | 'both'): Promise<void> {
+  private saveSnapshot(target?: 'bot' | 'both', engineWrite = false): Promise<void> {
     const snapshot = this.persistenceSnapshot();
     if (this.localHistory) return this.localHistory.save(snapshot, target, clean => this.saveData(clean));
+    if (this.protectEntries) return this.protectEntries(snapshot, engineWrite, clean => this.saveData(clean));
     return this.saveData(snapshot);
   }
   /** Persists engine records; rejects unless this instance actually wrote them, so no file is touched unrecorded. */
   private async persistEngine(target?: 'bot' | 'both'): Promise<void> {
     this.localHistory?.requireReadable();
-    await this.persist(false, undefined, target);
+    await this.persist(false, undefined, { target });
     if (!this.alive || this.persistenceCoordinator().owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
   }
   /** Identifies this device for change set ownership; shared by every vault on the device. */
@@ -2429,7 +2432,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // The suggestion stays until the run actually went to the model, so a cancelled preview keeps it.
     if (await this.runOrganizeTask(followUp.task, followUp.path)) await this.engine.takeFollowUp(proposalId, path);
   }
-  private persist(finalFlush = false, settle?: Promise<unknown>, target?: 'bot' | 'both'): Promise<void> {
+  private persist(finalFlush = false, settle?: Promise<unknown>, engineWrite?: { target?: 'bot' | 'both' }): Promise<void> {
     if (!this.alive && !finalFlush) return Promise.resolve();
     const coordinator = this.persistenceCoordinator();
     if (!this.persistenceClaimed) {
@@ -2440,7 +2443,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (settle) await settle;
       if (coordinator.owner !== this.persistenceOwner || (!this.alive && !finalFlush)) return;
       // Earlier failed transactions must roll back before the final reload flush reads state.
-      await this.saveSnapshot(target);
+      await this.saveSnapshot(engineWrite?.target, !!engineWrite);
     });
     coordinator.tail = next.then(() => undefined, () => undefined);
     this.writes = next;
