@@ -237,10 +237,10 @@ export async function briefFields(host: BotHost, path: string) {
 }
 
 export function briefLinks(host: BotHost, index: BotIndex, notes: ReadonlyMap<string, number>, checked: ReadonlySet<string> | 'preview',
-  visible?: Set<string>) {
+  visible?: Set<string>, current?: () => boolean) {
   const targets = new Map<string, Promise<boolean>>();
   const allowed = async (path: string) => {
-    if (!notes.has(path)) return false;
+    if (!notes.has(path) || current && !current()) return false;
     if (checked === 'preview' ? !host.currentFields : checked.has(path)) return true;
     let pending = targets.get(path);
     if (!pending) {

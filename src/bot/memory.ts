@@ -260,7 +260,7 @@ export function memory(host: BotHost, access: (log: boolean) => string | undefin
   async function logPath(date = host.today(), expectedDay?: string) {
     return await resolveLog(date, expectedDay) ?? undefined;
   }
-  return { scope, page, logs, logPath, previousLog, path: () => port?.path(), folder: async () => {
+  return { scope, page, logs, canOpen, logPath, previousLog, path: () => port?.path(), folder: async () => {
     if (!port || !canOpen()) throw new Error('Access changed');
     const path = port.path(host.today());
     await port.folder(path.slice(0, path.lastIndexOf('/')));

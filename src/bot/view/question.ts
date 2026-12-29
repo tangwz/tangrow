@@ -504,6 +504,20 @@ export class QuestionView {
     card.focus({ preventScroll: true });
   }
 
+  private offerMemory(draft: string, revision: number, repeated?: string) {
+    this.preview?.remove();
+    const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
+    const valid = () => !this.disposed && !this.composition && this.preview === card && revision === this.revision
+      && this.thread?.draft === draft && !this.thread.selected.length;
+    note(card, this.t(repeated ? 'You mentioned this twice. Preview it for Your rules?' : 'Allow memory in read access before using it.'));
+    if (!repeated || this.bot && !this.bot.access(false)) button(card, this.t('Review access again'), () => { if (valid()) this.manage(); });
+    else button(card, this.t('Preview preference'), () => { if (valid()) this.remember?.(repeated, draft); });
+    if (repeated) button(card, this.t('Continue asking'), () => { if (valid()) void this.submit(true); });
+    this.cancel(card);
+    this.scroll(card);
+    card.focus({ preventScroll: true });
+  }
+
   private async submit(continueAsQuestion = false) {
     if (this.q.busy === this.key) { this.q.stop(); return; }
     if (!this.thread || this.waiting || this.composition || this.send.disabled || this.disposed) return;
@@ -555,15 +569,14 @@ export class QuestionView {
     const local = /^\/(?:记住|remember)(?:\s+|$)/iu.exec(draft.trim());
     if (/^(?:记住|remember)$/iu.test(draft.trim()) && !this.conversation && !this.thread.selected.length && this.remember)
       return this.remember(confirmedDetail(questionForMemory(this.thread.turns.at(-1))) || '', draft);
-    if (!continueAsQuestion && !local && this.remember && !this.conversation && !this.thread.selected.length && preference(draft.trim())) {
-      this.offerRule(draft.trim(), draft);
-      return;
-    }
     if (local) {
-      if (!this.conversation && !this.thread.selected.length && this.remember) this.remember(draft.trim().slice(local[0].length), draft);
-      else note(this.feed, this.t('Use /remember in the main thread without selected sources.'));
+      if (this.conversation || this.thread.selected.length || !this.remember) note(this.feed, this.t('Use /remember in the main thread without selected sources.'));
+      else if (this.bot && !this.bot.access(false)) this.offerMemory(draft, revision);
+      else this.remember(draft.trim().slice(local[0].length), draft);
       return;
     }
+    if (!continueAsQuestion && this.remember && !this.conversation && !this.thread.selected.length && preference(draft.trim()))
+      return this.offerRule(draft.trim(), draft);
     const selected = [...this.thread.selected];
     if (!this.conversation && this.brief && /^\/(?:简报|brief)$/iu.test(draft.trim())) {
       if (selected.length) {
@@ -593,21 +606,7 @@ export class QuestionView {
         finally { this.waiting = false; this.sync(); }
         if (this.disposed || this.composition || revision !== this.revision || this.thread.draft !== draft || this.thread.selected.length) return;
       }
-      if (repeated) {
-        this.preview?.remove();
-        const card = this.preview = this.feed.createDiv({ cls: 'tangrow-bot-card', attr: { tabindex: '-1' } });
-        const valid = () => !this.disposed && !this.composition && this.preview === card && revision === this.revision
-          && this.thread?.draft === draft && !this.thread.selected.length;
-        note(card, this.t('You mentioned this twice. Preview it for Your rules?'));
-        if (this.bot && !this.bot.access(false)) {
-          button(card, this.t('Review access again'), () => { if (valid()) this.manage(); });
-        } else button(card, this.t('Preview preference'), () => { if (valid()) this.remember?.(quote, draft); });
-        button(card, this.t('Continue asking'), () => { if (valid()) void this.submit(true); });
-        this.cancel(card);
-        this.scroll(card);
-        card.focus({ preventScroll: true });
-        return;
-      }
+      if (repeated) return this.offerMemory(draft, revision, quote);
     }
     this.preview?.remove();
     this.waiting = true;
@@ -683,11 +682,12 @@ export class QuestionView {
     const t = this.t;
     let folders: string[] = [];
     const history = plan.history;
-    const limited = history && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
+    const limited = history && !history.empty && button(card, t(history.memory && history.log ? 'Only check authorized Bot memory and logs'
       : history.memory ? 'Only check authorized Bot memory' : 'Only check authorized Bot logs'), () => {
       if (this.preview === card && !folders.length) return this.run(plan, 'history');
     });
-    if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
+    if (history?.empty) note(card, t('No memory or logs to search in this scope.'));
+    else if (history) note(card, t('Send this question and permitted results to {name} once. No ordinary notes or access changes.', { name: plan.connection }));
     else note(card, t('I can’t read ordinary notes yet. Choose folders to search.'));
     card.createEl('h4', { text: t('Where should I look?') });
     const choices = card.createDiv({ cls: 'tangrow-bot-folders' });
@@ -700,8 +700,7 @@ export class QuestionView {
       }));
     }
     if (!plan.folders.length) note(choices, t('No available folders. Use @ to choose an allowed note.'));
-    const summary = note(card, '');
-    summary.setAttribute('aria-live', 'polite');
+    const summary = card.createEl('p', { cls: 'tangrow-bot-note', attr: { 'aria-live': 'polite' } });
     const actions = card.createDiv({ cls: 'tangrow-bot-actions' });
     const once = button(actions, t('Just this once'), () => this.run(plan, { folders, remember: false }), true);
     const background = this.bot && accessEffects(card, this.bot, t);

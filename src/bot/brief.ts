@@ -10,7 +10,7 @@ import { suspiciousTask } from './task-safety';
 import { VaultLinks } from './links';
 import { schedule, type Permit } from './scheduler';
 import { requestWithUsage } from './budget';
-import { briefAccess, readGrant, sameGrant } from './gate';
+import { briefAccess, readGrant, route, sameGrant, type BriefScope } from './gate';
 import { briefFields, briefLinks, logFactLines, memoryPreview, reviewSignals, specialPaths, taskKey } from './setup';
 import { loadFocus } from './focus';
 import { exclusionReason } from '../engine/context';
@@ -18,12 +18,6 @@ import { exclusionReason } from '../engine/context';
 type Signals = ReturnType<typeof reviewSignals>;
 type Task = Signals['tasks'][number];
 type Group = 'urgent' | 'ready' | 'later';
-
-function authorized(host: BotHost) {
-  const access = briefAccess(host);
-  if (!access) throw new AccessChanged();
-  return access;
-}
 
 export function sendableTask(links: VaultLinks, notes: Map<string, number>, path: string, raw: string) {
   const label = openTaskLabel(raw);
@@ -59,10 +53,10 @@ function briefSignals(host: BotHost, source = host.index()) {
   return signals;
 }
 
-function snapshot(host: BotHost, signals: Signals) {
+function snapshot(host: BotHost, signals: Signals, access: ReturnType<typeof briefAccess>) {
   const { today, loading, tasks, projects, relevant, index } = signals;
-  if (loading) throw new AccessChanged();
-  return JSON.stringify([authorized(host), host.yesterdayJournal?.(today), today, tasks, projects, [...relevant], specialPaths(index, today)]);
+  if (!access || loading) throw new AccessChanged();
+  return JSON.stringify([access, host.yesterdayJournal?.(today), today, tasks, projects, [...relevant], specialPaths(index, today)]);
 }
 
 // Daily review appends a bold label inside Review/回顾. Accept only its
@@ -283,7 +277,7 @@ export function localBrief(host: BotHost, counts = true) {
 
 export type LocalProject = NonNullable<ReturnType<typeof localBrief>>['projects'][number];
 
-async function liveBrief(host: BotHost, source: Signals) {
+async function liveBrief(host: BotHost, source: Signals, { grants, current }: BriefScope) {
   const { index, dependencies } = source;
   const projects = new Set(source.projects.flatMap(p => p.notePath ? [p.notePath] : []));
   const checked = new Set(dependencies);
@@ -293,6 +287,7 @@ async function liveBrief(host: BotHost, source: Signals) {
   }
   const hidden = new Set<string>();
   for (const path of checked) {
+    if (!current()) throw new AccessChanged();
     const note = host.currentFields ? await briefFields(host, path) : host.note(path);
     if (!note || exclusionReason(path, note.fields, index.exclusions)
       || projects.has(path) && !openProjectFields(note.fields)) hidden.add(path);
@@ -300,30 +295,38 @@ async function liveBrief(host: BotHost, source: Signals) {
   const signals = hidden.size ? briefSignals(host, { ...index, notes: index.notes.map(n => hidden.has(n.path)
     ? { ...n, fields: { ...n.fields, tangrow_ai: false } } : n) }) : source;
   const sources = new Set([...checked, ...projects, ...signals.tasks.map(task => JSON.parse(task.key)[0] as string)].filter(path => !hidden.has(path)));
-  const filter = briefLinks(host, signals.index, signals.notes, checked, sources);
-  const priorities = await loadFocus(host, authorized(host).grants, signals.tasks);
+  const filter = briefLinks(host, signals.index, signals.notes, checked, sources, current);
+  if (!current()) throw new AccessChanged();
+  const priorities = await loadFocus(host, grants, signals.tasks);
+  if (!current()) throw new AccessChanged();
   const focus = priorities && await filter('', priorities);
   const projectsForBrief = await Promise.all(signals.projects.filter(p => !suspiciousTask(p.name))
     .map(async p => ({ name: await filter(p.notePath ?? p.path, p.name), open: p.open, modified: p.modified })));
   return { signals, sources, focus: focus && !suspiciousTask(focus) ? focus : undefined, projectsForBrief };
 }
 
-export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'hold'>> & { explicit?: boolean; sent?: () => void }): Promise<Brief | undefined> {
+export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | 'signal'> & Partial<Pick<Permit, 'dispatch' | 'hold'>> & { explicit?: boolean; sent?: () => void; scope?: BriefScope }): Promise<Brief | undefined> {
   const { day, signal, dispatch } = permit;
   signal.throwIfAborted();
-  const { grants, connection } = authorized(host);
+  const accessNow = () => briefAccess(host, permit.scope);
+  const auth = accessNow();
+  if (!auth) throw new AccessChanged();
+  const { grants, connection } = auth;
+  const current = () => (permit.scope ? permit.scope.current() : sameGrant(host, grants)) && !!route(host, grants);
+  const live = (source: Signals) => liveBrief(host, source, { grants, current });
+  const version = (source: Signals) => snapshot(host, source, accessNow());
   const initialSchedule = schedule(host);
   if (!initialSchedule.active && (dispatch || !permit.explicit)) throw new AccessChanged();
   const yesterdayJournal = host.yesterdayJournal?.(day);
   const source = briefSignals(host);
   if (source.today !== day || source.loading || !source.tasks.length) return;
-  const initial = snapshot(host, source);
-  const { signals, sources, focus, projectsForBrief } = await liveBrief(host, source);
+  const initial = version(source);
+  const { signals, sources, focus, projectsForBrief } = await live(source);
   const { tasks, relevant, index } = signals;
   if (signals.loading || !tasks.length) return;
   const verifySources = async () => {
-    const next = await liveBrief(host, briefSignals(host));
-    if (snapshot(host, next.signals) !== snapshot(host, signals) || next.focus !== focus
+    const next = await live(briefSignals(host));
+    if (version(next.signals) !== version(signals) || next.focus !== focus
       || JSON.stringify(next.projectsForBrief) !== JSON.stringify(projectsForBrief)) throw new AccessChanged();
   };
   const { memoryPath, logPath, logDate } = specialPaths(index, day);
@@ -337,14 +340,11 @@ export async function prepareBrief(host: BotHost, permit: Pick<Permit, 'day' | '
   const check = () => {
     signal.throwIfAborted();
     const current = schedule(host);
-    if (current.active !== initialSchedule.active || current.epoch !== initialSchedule.epoch || snapshot(host, briefSignals(host)) !== initial) throw new AccessChanged();
+    if (current.active !== initialSchedule.active || current.epoch !== initialSchedule.epoch || version(briefSignals(host)) !== initial) throw new AccessChanged();
   };
-  const access = selected.length ? new LookupAccess(host, () => {
-    if (!sameGrant(host, grants)) return null;
-    return { ...scope, selected };
-  }, signal) : undefined;
+  const access = selected.length ? new LookupAccess(host, () => current() ? { ...scope, selected } : null, signal) : undefined;
   const proactive = initialSchedule.active && grants.proactive === true && !!host.automatic && !!host.assignment && !!grants.folders.length;
-  const evidence = proactive ? await collectEvidence(host, grants, signal) : undefined;
+  const evidence = proactive ? await collectEvidence(host, grants, signal, current) : undefined;
   // An excluded task can also occur in yesterday's journal or a local fact.
   // Keep the safe entries without changing the source notes or their grants.
   const safe = (line: string) => !suspiciousTask(line);

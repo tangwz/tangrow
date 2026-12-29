@@ -45,7 +45,7 @@ function controller(host: BotHost) {
   });
   const { active, connected: authorized, writeGrant: access } = gate;
   const briefs = new Briefs(host, () => active()?.briefConsent, () => notes.logs.capture(),
-    async brief => { await learned.settle(brief); }, () => { initialFocus = undefined; });
+    async brief => { await learned.settle(brief); }, () => { initialFocus = undefined; }, gate.beginBrief);
   const plans = new WeakMap<object, { day: string; consent: string; proposals: Set<string> }>();
   async function submitPlan(day: string, rows: readonly BriefTaskRow[], consent: string) {
     const source = briefs.unreadItem;
@@ -59,11 +59,15 @@ function controller(host: BotHost) {
   }
   const piles = new Piles(host, gate.connectedGrant, briefs);
   briefs.addEventListener('active-change', () => { piles.invalidate(); proactive.invalidate(); });
-  function changeFolders(connection: Connection, added: string[], change?: string, background = false) {
+  function changeFolders(connection: Connection, added: string[], change?: string, background = false, main = false) {
     if (!saved || !authorized() || !matchesSelection(connection, saved)) throw new Error('Access changed');
+    const track = gate.trackLookup(saved, added, change, background, main);
+    if (!gate.currentQuestion(saved)) throw new Error('Access changed');
     const before = saved.briefConsent;
+    const draft = initialFocus;
     initialFocus = undefined;
     saved = saveLookup(host, saved, added, change, background);
+    if (track(saved) && draft && notes.scope()?.inspect() && draft.sourcesCurrent()) initialFocus = draft;
     if (saved.briefConsent !== before) { briefs.invalidate(); piles.invalidate(); proactive.invalidate(); }
     cancel();
     return saved;
@@ -77,7 +81,7 @@ function controller(host: BotHost) {
   }
 
   const delegate = new Delegate(host, gate.delegate, (connection, added, background) => {
-    const updated = changeFolders(connection, added, crypto.randomUUID(), background);
+    const updated = changeFolders(connection, added, crypto.randomUUID(), background, true);
     questions.reset();
     return updated;
   }, () => notes.logs.capture(), (row): boolean => !!splits.group(row));
@@ -99,10 +103,13 @@ function controller(host: BotHost) {
     },
     async finish(initial: ReturnType<typeof calibration>, about?: string, priorities?: string) {
       const auth = active();
-      const current = () => !!auth && !briefs.busy && active() === auth && authorized() && initialFocus === initial;
+      const retained = auth && initial.retained(auth) && !!(about?.trim() || priorities?.trim());
+      const current = () => !!auth && !briefs.busy && active() === auth && authorized() && initialFocus === initial
+        && (!retained || !!notes.scope()?.inspect() && initial.sourcesCurrent());
       if (confirming || !auth || !current()) throw Error('Access changed');
       confirming = true;
       try {
+        if (retained && !about?.trim() && (!await initial.projectsCurrent() || !current())) throw Error('Access changed');
         if (about?.trim()) {
           const page = await notes.page();
           if (!page || !await initial.projectsCurrent() || !current()) throw Error('Access changed');
@@ -145,6 +152,8 @@ function controller(host: BotHost) {
       return true;
     },
     access,
+    get manualOnly() { return gate.manualOnly(); },
+    get pileChoice() { return gate.pileChoice(); },
     get established() { return !!active(); },
     get removal() { return removal; },
     get grants(): Grants | null {

@@ -70,15 +70,16 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   note(memory, pending ? t('Pending reconfirmation. Review access before editing memory.') :
     grants?.memory ? t('Approved memory') : t('Reading is off.'));
   if (pending) button(memory, t('Review access again'), actions.consent);
-  note(memory, grants?.autoMemory ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is off. Edits need your confirmation.'));
+  note(memory, !grants?.autoMemory ? t('Automatic memory is off. Edits need your confirmation.')
+    : settings.active ? t('Automatic memory is on. Up to five entries a day.') : t('Automatic memory is paused.'));
   button(memory, t('Change automatic memory'), actions.consent);
   button(memory, t('Open memory'), actions.memory);
   button(memory, t('Preview memory'), actions.consent);
 
   const logs = row();
   logs.createEl('h4', { text: t('Daily log') });
-  note(logs, grants?.log ? t('Approved log facts') : t('Reading is off.'));
-  note(logs, grants?.journal ? t('Logging is on.') : t('Logging is off.'));
+  note(logs, !grants?.log ? t('Reading is off.') : bot.memory.canOpen() ? t('Approved log facts') : t('Log reading is temporarily unavailable.'));
+  note(logs, !grants?.journal ? t('Logging is off.') : bot.access(true) ? t('Logging is on.') : t('Logging is temporarily unavailable.'));
   button(logs, t('Preview log facts'), actions.consent);
   button(logs, t('Change logging'), actions.consent);
 

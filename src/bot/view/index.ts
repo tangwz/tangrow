@@ -100,8 +100,8 @@ export function registerTab(host: ViewHost, bot: Bot) {
           ...(count ? [{ label: t('Waiting for my decision · {count}', { count }), run: () => { void openDecisions(); } }] : []),
           { label: t('Open Bot'), run: () => { if (!disposed && bot.established) void reveal(); } },
           { label: t('Results'), run: () => { void openResults(); } },
-          { label: bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'),
-            run: () => { if (!disposed && bot.established) bot.briefs.setActive(!bot.briefs.active); } }
+          ...(bot.manualOnly ? [] : [{ label: bot.briefs.active ? t('Pause proactive help') : t('Resume proactive help'),
+            run: () => { if (!disposed && bot.established && !bot.manualOnly) bot.briefs.setActive(!bot.briefs.active); } }])
         ]);
       });
     }
