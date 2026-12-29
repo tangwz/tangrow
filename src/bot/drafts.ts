@@ -111,3 +111,17 @@ export function persist(host: BotHost, version: string, items: Draft[], valid: (
     }
   }, stage);
 }
+
+// Undo what a save that failed had already changed on the visible draft. An
+// unsaved result must not look finished, because it is gone after a restart.
+export function unsaved(item: Draft) {
+  const before = { ...item };
+  return (error: unknown): never => {
+    for (const key of Object.keys(item)) if (!(key in before)) delete item[key as keyof Draft];
+    Object.assign(item, before);
+    throw error;
+  };
+}
+
+export const needsReview = (item: Draft) => item.state === 'returned' && !item.kept && !item.collecting && !item.undoing
+  && Date.now() - (item.returnedAt ?? item.at) >= 30 * 86400000;

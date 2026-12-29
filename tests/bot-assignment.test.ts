@@ -3,7 +3,8 @@ import { editTaskLabel } from '../src/task-edit';
 import { EngineRuntime } from "../src/engine/runtime";
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { drafts } from '../src/bot/drafts';
 import { createBot } from '../src/bot/entry';
 import { projectMarker } from '../src/bot/project-history';
 import type { BotHost } from '../src/bot/host';
@@ -290,6 +291,50 @@ test('a failed write of the replacement draft leaves the previous result readabl
   const { draft: interrupted } = await plan.decide('once', ['Work']);
   assert.equal(interrupted?.state, 'decision');
   assert.equal(interrupted?.outcome?.blocks[0]?.text, 'Draft');
+});
+
+test('a result that could not be saved is not shown as finished, and a retry still works', async t => {
+  const { delegate, row, host, files } = await fixture();
+  const put = IDBObjectStore.prototype.put;
+  let full = true, blocked = 0;
+  t.mock.method(IDBObjectStore.prototype, 'put', function(this: IDBObjectStore, value: { items?: { outcome?: { blocks: { text: string }[] } }[] }, key?: IDBValidKey) {
+    if (full && value?.items?.[0]?.outcome?.blocks.some(block => block.text === next)) {
+      blocked++;
+      throw new DOMException('Disk is full', 'QuotaExceededError');
+    }
+    return put.call(this, value, key);
+  });
+  let next = 'Draft';
+  const answer = host.request!;
+  host.request = async (...args) => {
+    const reply = await answer(...args);
+    return { ...reply, json: { action: 'finish', complete: true, blocks: [{ text: next, evidence: [] }], missing: '' } };
+  };
+  const view = () => delegate.list.map(d => [d.state, d.outcome?.blocks[0]?.text, d.returnedAt !== undefined]);
+  const stored = async () => (await drafts(host)).items.map(d => [d.state, d.outcome?.blocks[0]?.text, d.returnedAt !== undefined]);
+
+  await assert.rejects((await delegate.preview('outline', row)).decide('once', ['Work']));
+  assert.deepEqual([blocked, view(), delegate.unread, delegate.count], [1, [['decision', undefined, false]], 0, 1]);
+  assert.deepEqual(await stored(), view());
+  const note = files.get(task);
+
+  full = false;
+  await delegate.restore();
+  const first = await (await delegate.preview('Again', undefined, delegate.list[0])).decide('once', ['Work']);
+  assert.equal(first.draft?.state, 'returned');
+  assert.deepEqual([view(), delegate.unread], [[['returned', 'Draft', true]], 1]);
+  assert.equal(files.get(task), note, 'a retry does not tag the task twice');
+
+  // A failed revision keeps the earlier draft readable.
+  full = true;
+  next = 'Revised';
+  await assert.rejects((await delegate.preview('Revise', undefined, first.draft)).decide('once', ['Work']));
+  assert.deepEqual([blocked, delegate.list[0]!.state, delegate.unread], [2, 'decision', 0]);
+  assert.equal((delegate.list[0]!.previous?.outcome ?? delegate.list[0]!.outcome)?.blocks[0]?.text, 'Draft');
+  const again = createBot(host)!;
+  await again.delegate.restore();
+  assert.deepEqual(again.delegate.list.map(d => [d.state, (d.previous?.outcome ?? d.outcome)?.blocks[0]?.text]), [['decision', 'Draft']]);
+  again.stop();
 });
 
 test('a continued assignment reports this round’s timeout while retaining the previous draft across reload', async () => {

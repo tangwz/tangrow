@@ -10,7 +10,7 @@ import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
-import { drafts, copySchedules, markOpened, persist, type Draft } from './drafts';
+import { drafts, copySchedules, markOpened, needsReview, persist, unsaved, type Draft } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop, type LoopRequest } from './loop';
 import { requestWithUsage } from './budget';
@@ -496,6 +496,7 @@ export class Delegate extends EventTarget {
       if (auto) { await tools?.verify(); if (!item.sent && outcome.state !== 'suspicious' || !valid() || signal.aborted) fail(); }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
+      const undo = unsaved(item);
       if (outcome.error === 'timeout') item.lastAttemptTimedOut = true;
       if (outcome.question || outcome.blocks.length || !item.outcome) {
         for (const { outcome: previous } of sources) if (previous) {
@@ -514,15 +515,12 @@ export class Delegate extends EventTarget {
       if (auto && (signal.aborted || !valid())) fail();
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       if (item.state === 'returned') item.returnedAt = Date.now();
-      await update(item.state === 'returned' ? 'returned' : undefined);
+      await update(item.state === 'returned' ? 'returned' : undefined).catch(undo);
       return { draft: item };
     }, !!auto);
     return { ...structuredClone({ step, requiredPaths, patch, connection, folders, allowed, priorText, priorPaths, suggestions }), decide };
   }
-  needsReview(item: Draft) {
-    return item.state === 'returned' && !item.kept && !item.collecting && !item.undoing
-      && Date.now() - (item.returnedAt ?? item.at) >= 30 * 86400000;
-  }
+  needsReview(item: Draft) { return needsReview(item); }
   async reviewDraft(item: Draft, decision: 'keep' | 'clear') {
     await this.exclusive(async () => {
       this.context();
