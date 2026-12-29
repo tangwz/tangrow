@@ -18,6 +18,10 @@ import { load } from './store';
 type Source = NonNullable<Draft['preparation']>['source'];
 interface Candidate { row: Row; source: Source; missing: boolean }
 const minute = 60000;
+// A task that failed before any request left waits this long, and so does
+// every task once several have failed in a row.
+const again = 10 * minute;
+const rowKey = (path: string, raw: string) => JSON.stringify([path, raw]);
 
 export interface Automatic {
   preparation: NonNullable<Draft['preparation']>;
@@ -33,6 +37,9 @@ export class Proactive {
   private unwatch?: () => void;
   private running = false;
   private started = false;
+  // Only in memory: reopening Obsidian tries every task again.
+  private failed = new Map<string, number>();
+  private streak = { count: 0, at: 0 };
   private changes = new Map<string, number>();
   constructor(private host: BotHost, private briefs: Briefs, private delegate: Delegate, private piles: Piles) {}
 
@@ -56,6 +63,8 @@ export class Proactive {
     this.controller?.abort();
     this.interrupt?.();
     this.controller = undefined;
+    this.failed.clear();
+    this.streak = { count: 0, at: 0 };
     const clock = this.host.automatic;
     const choice = this.started && clock && this.choices;
     if (!clock || !choice || (!choice.proactive && !choice.autoTag)) return;
@@ -78,34 +87,42 @@ export class Proactive {
     // that approved edit nor an approved date change is a new assignment.
     const seen = new Set<string>();
     const byRow = new Map(index.tasks.map(task => [taskKey(task), task]));
-    const key = (path: string, raw: string) => JSON.stringify([path, raw]);
+    // A clock set back must not extend a wait.
+    const recent = (at: number) => now.getTime() >= at && now.getTime() - at < again;
+    const paused = this.streak.count >= 3 && recent(this.streak.at);
+    const tried = ({ row }: Candidate) => this.failed.get(rowKey(row.path, row.original)) ?? 0;
+    // Tasks not tried yet go first, then the one that failed longest ago.
+    const first = (list: Candidate[]) => list.reduce<Candidate | undefined>((a, b) => !a || tried(b) < tried(a) ? b : a, undefined);
+    const tags: Candidate[] = [];
     for (const draft of previous) {
       const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
         if (!original) continue;
-        seen.add(key(path, original));
+        seen.add(rowKey(path, original));
         const current = byRow.get(taskKey(draft.patch));
         if (!current || current.done || current.labelPending) continue;
         const raw = index.original(current);
         if (raw && raw !== after && raw !== draft.filedLine && raw === scheduledDraft(this.host, draft, original).original) {
-          seen.add(key(path, raw));
+          seen.add(rowKey(path, raw));
         }
       }
     }
     for (const row of this.delegate.candidates('')) {
-      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(key(row.path, row.original))) continue;
+      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(rowKey(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
         const missing = !allowed(row.path) || links.references(row.path, row.original).some(link => !link.target || !allowed(link.target));
+        if (!missing && paused || recent(this.failed.get(rowKey(row.path, row.original)) ?? -Infinity)) continue;
         if (tagged(row.original, this.delegate.tag) === row.original) {
-          if (choice.autoTag) return { row, source: 'tag', missing };
+          if (choice.autoTag) tags.push({ row, source: 'tag', missing });
         } else if (!missing) rows.set(taskKey(row), row);
       } catch { /* Unsupported task syntax. */ }
     }
-    if (!choice.proactive || !rows.size) return;
+    const tag = first(tags);
+    if (tag && !tried(tag) || !choice.proactive || !rows.size) return tag;
     const taken = previous.filter(d => d.preparation?.day === day && d.preparation.source !== 'tag');
-    if (taken.length >= 3) return;
+    if (taken.length >= 3) return tag;
     const today: Candidate[] = [];
     const tomorrow: Candidate[] = [];
     for (const task of this.briefs.page(true)?.visible ?? []) {
@@ -116,9 +133,9 @@ export class Proactive {
       (next ? tomorrow : today).push({ row, source, missing: false });
     }
     const reserved = taken.some(d => d.preparation?.source === 'tomorrow');
-    if (taken.length < 2 && today.length) return today[0];
-    if (now.getHours() < 15) return;
-    return (!reserved && tomorrow[0]) || today[0];
+    const next = taken.length < 2 && today.length ? first(today)
+      : now.getHours() < 15 ? undefined : (!reserved && first(tomorrow)) || first(today);
+    return first([tag, next].filter(item => !!item));
   }
 
   async tick() {
@@ -190,18 +207,20 @@ export class Proactive {
         const wait = this.briefs.beforePile?.(due === offered ? undefined : due);
         if (wait) return { wait, due };
         if ((model === 'brief' ? select(false) : model) !== job.id || this.delegate.busy || pile.busy?.()) return;
-        let steps = 0;
+        // Set once a request may have left, or when the quota or a pause held it.
+        let steps = 0, stopped = false;
         const active = () => current() && !clock.quiet();
         const step: Automatic['step'] = async (item, version, committed) => {
-          if (missing || steps >= 6 || !active()) throw new Error('Preparation deferred');
+          if (missing || steps >= 6 || !active()) { stopped = true; throw new Error('Preparation deferred'); }
           steps++;
           const next = item?.sent === false ? crypto.randomUUID() : undefined;
           const charge = await budget(this.host, day, {
             job: 'other', active, limit: () => schedule(this.host).limit,
             stageDraft: next ? shared => stageDraft(shared, item.id, version, next) : undefined
           });
+          if (charge.granted) { stopped = true; this.streak.count = 0; }
           if (charge.granted && next) { item.sent = true; committed(next); }
-          if (!charge.granted || !active()) throw new Error('Preparation deferred');
+          if (!charge.granted || !active()) { stopped = true; throw new Error('Preparation deferred'); }
         };
         this.interrupt = undefined;
         this.briefs.afterPreparation = async ({ signal, day }) => {
@@ -211,7 +230,18 @@ export class Proactive {
           return (await budget(this.host, day)).used < schedule(this.host).limit && clock.desktop() && !clock.quiet()
             && dayKey(clock.now().getTime()) === day;
         };
-        await this.delegate.prepare(row, { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step });
+        const auto: Automatic = { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step };
+        try { await this.delegate.prepare(row, auto); }
+        catch (error) {
+          // Pausing, a change of access or note, and the user's own request
+          // (which aborts `auto.signal`) interrupt a task. It has not failed.
+          if (!stopped && !auto.signal.aborted && valid() && active()) {
+            const at = clock.now().getTime();
+            this.failed.set(rowKey(row.path, row.original), at);
+            this.streak = { count: this.streak.count + 1, at };
+          }
+          throw error;
+        }
       });
       // Release the producer lock before starting or waiting for a brief.
       while (!interrupted && !signal.aborted && this.briefs.active && this.briefs.approved && schedule(this.host).epoch === epoch) {

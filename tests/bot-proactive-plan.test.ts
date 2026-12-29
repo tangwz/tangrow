@@ -604,19 +604,176 @@ test('legacy, missing-folder and manual interruptions still await review', async
 });
 
 test('repeated interruptions before dispatch cost nothing and do not refresh the draft list', async () => {
-  const { bot, host, tick, sent } = fixture();
+  const { bot, host, tick, sent, now } = fixture();
   await bot.delegate.restore();
   let attempts = 0, changes = 0;
   const send = host.request!;
   host.request = async () => { attempts++; throw Error('Interrupted'); };
   bot.delegate.addEventListener('change', () => { changes++; });
-  for (let i = 0; i < 3; i++) await tick();
+  for (let i = 0; i < 3; i++) { await tick(); now.setMinutes(now.getMinutes() + 10); }
   assert.deepEqual([attempts, changes, bot.delegate.list.length, (await budget(host, day)).used], [3, 0, 0, 0]);
   host.request = send;
   await tick();
   await tick();
   assert.deepEqual([sent.length, bot.delegate.unread, (await budget(host, day)).used], [1, 1, 1]);
   bot.stop();
+});
+
+function failing(count: number, ...bad: string[]) {
+  const f = fixture();
+  f.tasks.splice(0, 1, ...Array.from({ length: count }, (_, line) => ({ path, line, done: false, text: 'Task ' + line + ' #bot' })));
+  const tries: string[] = [], blocked = new Set(bad), send = f.host.request!;
+  f.host.request = async (connection, input, dispatch, background) => {
+    if (!background) return send(connection, input, dispatch, background);
+    const name = /Task \d+|report/.exec(JSON.stringify(input.messages))![0];
+    tries.push(name);
+    if (blocked.has(name)) throw new AgentSetupBlocked();
+    return send(connection, input, dispatch, background);
+  };
+  const run = async (ticks: number) => {
+    for (let i = 0; i < ticks; i++) { await f.tick(); f.now.setSeconds(f.now.getSeconds() + 15); }
+  };
+  const ready = () => f.bot.delegate.list.filter(d => d.state === 'returned').map(d => d.goal.match(/Task \d+/)![0]);
+  return { ...f, tries, blocked, run, ready };
+}
+
+test('a task that fails before every request lets the next task go first and is tried again later', async () => {
+  const { bot, tries, blocked, run, ready, used } = failing(2, 'Task 0');
+  await run(10);
+  assert.deepEqual([tries, ready(), await used()], [['Task 0', 'Task 1'], ['Task 1'], 1]);
+  await run(40);
+  assert.deepEqual([tries, bot.delegate.count], [['Task 0', 'Task 1', 'Task 0'], 0]);
+  blocked.clear();
+  await run(41);
+  assert.deepEqual([tries.length, ready(), await used()], [4, ['Task 0', 'Task 1'], 2]);
+  bot.stop();
+});
+
+test('a connection that fails for every task is not started on every check', async () => {
+  const two = failing(2, 'Task 0', 'Task 1');
+  await two.run(10);
+  assert.deepEqual([two.tries, await two.used()], [['Task 0', 'Task 1'], 0]);
+  two.bot.stop();
+  const many = failing(6, 'Task 0', 'Task 1', 'Task 2', 'Task 3', 'Task 4');
+  await many.run(39);
+  assert.deepEqual(many.tries, ['Task 0', 'Task 1', 'Task 2']);
+  await many.run(40);
+  assert.deepEqual(many.tries, ['Task 0', 'Task 1', 'Task 2', 'Task 3'], 'one probe after the pause, starting with a task not tried yet');
+  await many.run(80);
+  assert.deepEqual([many.tries.slice(4, 6), many.ready(), await many.used()], [['Task 4', 'Task 5'], ['Task 5'], 1], 'a working task is always reached');
+  many.bot.stop();
+});
+
+test('a clock set back does not extend the wait', async () => {
+  const { bot, now, tries, run } = failing(1, 'Task 0');
+  await run(2);
+  now.setHours(now.getHours() - 2);
+  await run(1);
+  assert.equal(tries.length, 2);
+  bot.stop();
+});
+
+test('one sent draft ends a run of failures', async () => {
+  const { bot, tries, run } = failing(6, 'Task 0', 'Task 1', 'Task 3', 'Task 4');
+  await run(6);
+  assert.deepEqual(tries, ['Task 0', 'Task 1', 'Task 2', 'Task 3', 'Task 4', 'Task 5']);
+  bot.stop();
+});
+
+test('tasks that fail after a request left do not hold back the others', async () => {
+  const f = failing(4);
+  const send = f.host.request!;
+  f.host.request = async (...args) => { await send(...args); throw new ProviderError('network', 'Offline'); };
+  await f.run(4);
+  assert.deepEqual([f.tries, f.bot.delegate.count, await f.used()], [['Task 0', 'Task 1', 'Task 2', 'Task 3'], 4, 4]);
+  f.bot.stop();
+});
+
+test('a paused connection does not hold back a missing-folder question', async () => {
+  const { bot, tasks, tries, run } = failing(3, 'Task 0', 'Task 1', 'Task 2');
+  await run(4);
+  tasks.push({ path: 'Private/Tasks.md', line: 0, done: false, text: 'Task 9 #bot' });
+  const index = bot.delegate['host' as never] as BotHost, read = index.index;
+  index.index = () => { const all = read(); return { ...all, notes: [...all.notes, { path: 'Private/Tasks.md', modified: 1 }] }; };
+  await run(1);
+  assert.deepEqual([tries.length, bot.delegate.list.map(d => [d.preparation?.missing, d.state])], [3, [[true, 'decision']]]);
+  bot.stop();
+});
+
+test('pausing and resuming tries a failed task again at once', async () => {
+  const f = failing(3, 'Task 0', 'Task 1', 'Task 2');
+  await f.run(5);
+  assert.equal(f.tries.length, 3);
+  f.bot.briefs.setActive(false);
+  f.bot.briefs.setActive(true);
+  await until(() => f.tries.length === 4);
+  f.bot.stop();
+});
+
+test('failing tags leave room for today, and a full day still retries a tag', async () => {
+  const f = failing(2, 'Task 1');
+  const [tag] = f.tasks.splice(1);
+  f.tasks[0]!.text = 'Write a report ⏳ ' + day;
+  assert.equal(await f.bot.briefs.refresh(), 'prepared');
+  f.tasks.push(tag!);
+  f.tries.length = 0;
+  await f.run(1);
+  f.now.setMinutes(f.now.getMinutes() + 10);
+  await f.run(1);
+  assert.deepEqual(f.tries, ['Task 1', 'report'], 'a task not tried yet goes before the retry');
+  f.tasks.push({ path, line: 2, done: false, text: 'Another' });
+  const [item] = f.bot.delegate.list;
+  const saved = await drafts(f.host);
+  await persist(f.host, saved.version, [1, 2, 3].map(i => ({ ...structuredClone(item!), id: String(i),
+    patch: { ...item!.patch, after: i === 1 ? item!.patch.after : 'Other ' + i } })), () => true);
+  f.now.setMinutes(f.now.getMinutes() + 10);
+  await f.run(1);
+  assert.deepEqual(f.tries, ['Task 1', 'report', 'Task 1']);
+  f.bot.stop();
+});
+
+test('interruptions are not failures of the task', async () => {
+  for (const reason of ['takeover', 'pause', 'access', 'quiet', 'limit', 'restart']) {
+    const f = failing(2, 'Task 0');
+    const { bot, host, state, auth, settings, local, tries, blocked, tick } = f;
+    const service = host.request!, reached = gate(), release = gate();
+    let first = true, stopped = false;
+    host.request = async (connection, input, dispatch, background) => {
+      if (!background || !first) return service(connection, input, dispatch, background);
+      first = false;
+      tries.push('Task 0');
+      reached.open();
+      await release.wait;
+      if (reason === 'limit') await dispatch();
+      throw new AgentSetupBlocked();
+    };
+    blocked.clear();
+    const card = await bot.delegate.preview('Look up', bot.delegate.candidates('')[1]);
+    const working = tick();
+    await reached.wait;
+    if (reason === 'takeover') {
+      assert.equal((await card.decide('lookup', [])).answer?.state, 'done');
+      assert.deepEqual(f.sent, ['manual']);
+    }
+    if (reason === 'pause') bot.briefs.setActive(false);
+    if (reason === 'access') local.set(key, { ...auth, folders: ['Work', 'Other'] });
+    if (reason === 'quiet') state.quiet = true;
+    if (reason === 'limit') for (let i = 0; i < 20; i++) await budget(host, day, { job: 'other', active: () => true, limit: () => 20 });
+    if (reason === 'restart') { bot.stop(); stopped = true; }
+    release.open();
+    await working;
+    if (reason === 'pause') bot.briefs.setActive(true);
+    if (reason === 'access') local.set(key, auth);
+    state.quiet = false;
+    settings.limit = 40;
+    const next = stopped ? createBot(host)! : bot;
+    if (stopped) { next.piles.start(); next.proactive.start(); }
+    await until(() => tries.length > 1 || !next.proactive['running' as never]);
+    if (tries.length < 2) await next.proactive.tick();
+    assert.equal(tries[1], 'Task 0', reason);
+    await until(() => !next.proactive['running' as never]);
+    next.stop();
+  }
 });
 
 test('an unpaid working record cannot reserve a slot or skip a new pick', async () => {
@@ -714,7 +871,10 @@ test('two windows alternating pre-dispatch interruptions never refresh an unchan
   for (const bot of [f.bot, other]) bot.delegate.addEventListener('change', () => { changes++; });
   f.state.quiet = false;
   f.host.request = async () => { attempts++; throw Error('Provider not ready'); };
-  for (let i = 0; i < 3; i++) await Promise.all([f.tick(), other.proactive.tick()]);
+  for (let i = 0; i < 3; i++) {
+    await Promise.all([f.tick(), other.proactive.tick()]);
+    f.now.setMinutes(f.now.getMinutes() + 10);
+  }
   assert.deepEqual([changes, attempts, await f.used()], [0, 6, 0]);
   f.bot.stop();
   other.stop();
