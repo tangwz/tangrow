@@ -203,15 +203,6 @@ class PromptModal extends Modal {
 }
 
 function uid(): string { return crypto.randomUUID(); }
-/** A short pause while another foreground AI request runs; stopping the waiting one ends it at once. */
-function waitForTurn(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const stop = (): void => { globalThis.clearTimeout(timer); reject(signal.reason as Error); };
-    const timer = globalThis.setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, 200);
-    signal.addEventListener('abort', stop, { once: true });
-  });
-}
 /** Whether a frontmatter block marks a processed capture; a block that cannot be read counts as processed. */
 function processedOrUnreadable(head: string): boolean {
   if (!head) return false;
@@ -633,31 +624,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         t: key => this.t(key), openEngineReview: id => this.openEngineReview(id)
       });
       this.engine.taskScope = tasks.review;
+      const { createChats, createRequests }: typeof import('./bot-host/requests') = require('./bot-host/requests');
       botHost = {
         ownerTrial: true,
         pile: background.pile(),
         ...tasks.host(),
         automatic: background.automatic(botIndexReady),
         memory: memory.port(inspectNote, tasks.settle),
-        chats: {
-          has: id => !!this.chatSessions.get(id),
-          dispatched: (id, question) => {
-            const session = this.chatSessions.get(id);
-            if (!session) return;
-            if (!session.persisted) session.pendingParent = true;
-            if (!session.stored) this.chatSessions.nameFirstQuestion(session, question);
-            session.stored = true;
-            this.chatSessions.touch(session);
-            this.chatSessions.changed(session);
-            return { needsRetry: !session.persisted };
-          },
-          answered: id => {
-            const session = this.chatSessions.get(id);
-            if (!session?.stored) return;
-            this.chatSessions.touch(session);
-            this.chatSessions.changed(session);
-          }
-        },
+        chats: createChats(() => this.chatSessions),
         ui: {
           ItemView, setIcon, observeStatusBar,
           legacyHistory: () => {
@@ -693,45 +667,30 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
         vaultId: () => this.vaultFingerprint(),
         databases: () => globalThis.indexedDB,
-        today: () => dayKey(),
-        briefCounts: allowed => ({
-          captures: this.snapshot().captures.filter(c => allowed.has(c.path) && !c.processing && !c.processed).length,
-          proposals: this.engine.pendingCount(),
-          cards: this.knowledge.ready().unconnected({ kind: 'card' }).filter(path => allowed.has(path)).length,
-          materials: this.wiki.knownPendingCount()
-        }),
-        yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
-          (value, pattern) => dateTime(value).format(pattern)),
-        connections: () => !this.access.canUse() || !this.settings.aiEnabled ? [] : this.connectionList().flatMap(({ id, state, isDefault }) => {
-          if (state !== 'ready' || !(isAgentId(id) || isProviderPresetId(id))) return [];
-          try {
+        ...createRequests({
+          dayKey, captures: () => this.snapshot().captures, engine: () => this.engine,
+          cards: () => this.knowledge.ready().unconnected({ kind: 'card' }), materials: () => this.wiki.knownPendingCount(),
+          yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
+            (value, pattern) => dateTime(value).format(pattern)),
+          alive: () => this.alive, chatInFlight: () => this.chatInFlight,
+          canUse: () => this.access.canUse(), aiEnabled: () => this.settings.aiEnabled,
+          connectionList: () => this.connectionList(), isAgentId, isProviderPresetId,
+          describe: id => {
             const config = this.aiProviderConfig('strong', undefined, id);
             const route = isAgentConfig(config) ? config.workBuddyRoute ?? id : config.baseUrl;
             const destination = !isAgentConfig(config) && id === 'custom' ? new URL(config.baseUrl).origin : '';
-            return [{ id, label: [this.serviceLabel(config), destination].filter(Boolean).join(' · '),
-              model: config.model, recipient: flomoFingerprint(route), isDefault: !!isDefault }];
-          } catch { return []; }
+            return { label: [this.serviceLabel(config), destination].filter(Boolean).join(' · '),
+              model: config.model, recipient: flomoFingerprint(route) };
+          },
+          provider: id => {
+            const config = this.aiProviderConfig('strong', undefined, id);
+            const provider = this.providerFactory(config);
+            return {
+              get id() { return provider.id; },
+              generate: (input, onUsage) => provider.generate({ ...input, onUsage })
+            };
+          }
         }),
-        request: async (connection, request, dispatch, background = false) => {
-          const { id } = connection;
-          // A lookup takes several requests. An answer or organizing run that starts between them delays the next
-          // one instead of failing the lookup; background work still gives way.
-          while (!background && this.alive && (this.chatInFlight || this.engine.generating)) await waitForTurn(request.signal);
-          if (!this.alive || !this.access.canUse() || !this.settings.aiEnabled || id === 'doubao-cli'
-            || !(isAgentId(id) || isProviderPresetId(id))) throw new Error('Connection unavailable');
-          if (this.chatInFlight || this.engine.generating) throw new Error('AI busy');
-          const config = this.aiProviderConfig('strong', undefined, id);
-          const provider = this.providerFactory(config);
-          const reply = await this.engine.chat({ ...request, messages: [...request.messages] }, {
-            id: provider.id,
-            generate: async input => {
-              await dispatch();
-              request.signal.throwIfAborted();
-              return provider.generate({ ...input, onUsage: usage => { input.onUsage?.(usage); request.onUsage?.(usage); } });
-            }
-          }, request.signal, { provider: id, tier: 'strong' }, 'bot', background);
-          return { json: reply.json, usage: reply.usage ?? { input: 0, output: 0, inputReported: false, outputReported: false } };
-        },
         ...notes
       };
     }
