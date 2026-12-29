@@ -2,7 +2,7 @@ import { looksLikeInstructions } from '../engine/injection';
 import { translate } from '../i18n';
 import { AccessChanged, accessibleProject, allowedSource, LookupAccess, type LookupScope } from './access';
 import type { BotHost, Connection } from './host';
-import { runLoop } from './loop';
+import { runLoop, type LoopOutcome, type LoopRequest } from './loop';
 import { connections, distinctFolders, folderOptions, ordinaryNotes } from './setup';
 import { load, lookupFolders, type Authorization } from './store';
 import { restoreDraft, Threads, type PersistedAccess, type Thread, type Turn } from './threads';
@@ -141,8 +141,11 @@ export class Questions {
       if (composing) this.composing.delete(composing);
       // The next visit takes a fresh page, including changes made in another
       // window. Mounted composers, in-flight answers and dirty drafts stay put.
-      if (key === 'main' && this.busy !== key && ![...this.listeners.values()].includes(key)) this.threads.releaseMain();
+      if (key === 'main') this.releaseMainIfIdle();
     };
+  }
+  private releaseMainIfIdle() {
+    if (this.busy !== 'main' && ![...this.listeners.values()].includes('main')) this.threads.releaseMain();
   }
   private notify() { for (const fn of this.listeners.keys()) fn(); }
   stop() { this.active?.controller.abort(); }
@@ -231,6 +234,39 @@ export class Questions {
     this.reset();
     this.notify();
     return true;
+  }
+
+  // Keep the assignment's verified, read-only request. Reserve the main thread
+  // while it runs so no other answer can be appended ahead of an unfinished turn.
+  async research(goal: string, draft: string | undefined,
+    run: (main: Pick<LoopRequest, 'signal' | 'verifyThread'>) => Promise<{ answer?: LoopOutcome }>) {
+    const grants = this.grants();
+    const connection = this.connection(grants);
+    if (!grants || !connection || this.active || this.clearing || [...this.composing].some(active => active())) throw new AccessChanged();
+    const active = this.active = { key: 'main', controller: new AbortController() };
+    const { signal } = active.controller;
+    try {
+      this.notify();
+      const thread = await this.load('main');
+      const verifyThread = async () => await this.threads.sameMain(thread) && this.active === active && !signal.aborted && this.current(grants);
+      if (!await verifyThread()) throw new AccessChanged();
+      const { answer } = await run({ signal, verifyThread });
+      if (!answer || !await verifyThread()) throw new AccessChanged();
+      thread.turns.push({ question: goal, at: Date.now(), connection: connection.label, selected: [], outcome: answer });
+      if (answer.blocks.length && draft === thread.draft && !thread.selected.length) {
+        thread.draft = '';
+        thread.edited = false;
+      }
+      this.mainGeneration++;
+      this.threads.save('main');
+      await this.threads.flush();
+    } finally {
+      if (this.active === active) {
+        this.active = undefined;
+        this.releaseMainIfIdle();
+        this.notify();
+      }
+    }
   }
 
   async send(plan: Plan, decision?: Decision, onDecision?: (clause: string) => void, onLongRules?: () => void) {
