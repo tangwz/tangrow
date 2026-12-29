@@ -489,7 +489,7 @@ export class BotPanel {
         refresh: () => this.show('consent'),
         automatic: this.bot.briefs.consentChoice,
         limit,
-        pile: this.bot.piles?.choice,
+        pile: this.bot.pileChoice,
         work: this.bot.proactive?.choices,
         follow: this.bot.followUps.choice,
         recheck: async (selected, show) => {

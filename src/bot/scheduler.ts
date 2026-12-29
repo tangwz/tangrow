@@ -2,7 +2,7 @@ import { AgentSetupBlocked } from '../engine/providers/types';
 import { digest } from '../engine/chat';
 import { dayKey } from '../model';
 import { budget, releaseUnsent, updateBriefRetry, type Job, type Limit } from './budget';
-import { briefAccess, readGrant, storedVersion } from './gate';
+import { briefAccess, readGrant, storedVersion, type BriefScope } from './gate';
 import { localBriefTool } from './brief-access';
 import type { BotHost } from './host';
 import { load, SCHEDULE_KEY } from './store';
@@ -128,16 +128,18 @@ export class Scheduler {
   // Each dispatch uses a daily slot. Only a confirmed transient failure
   // before local launch can schedule a second attempt, never an unknown send.
   // Manual refresh bypasses the scheduler.
-  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>, spent?: (pending: boolean) => Promise<void>): Promise<T | undefined> {
+  async tick<T>(job: Job, prepare: (permit: Permit) => Promise<T>, spent?: (pending: boolean) => Promise<void>,
+    beginBrief?: () => BriefScope | undefined): Promise<T | undefined> {
     const day = dayKey(this.clock.now().getTime());
     if (this.running || !this.eligible(job, day) || this.clock.quiet()) return;
     const index = this.host.index();
     if (!index.ready) return;
+    const scope = job === 'brief' ? beginBrief?.() : undefined;
     const controller = new AbortController();
     this.running = { job, controller };
     const { signal } = controller;
     const initial = this.settings();
-    const auth = storedVersion(this.host);
+    const auth = scope ? undefined : storedVersion(this.host);
     const vault = this.host.vaultId();
     const exclusions = job === 'brief' ? JSON.stringify(index.exclusions) : '';
     const localScope = () => {
@@ -152,7 +154,8 @@ export class Scheduler {
     let reservation: string | undefined;
     let used = 0;
     const valid = () => {
-      if (signal.aborted || vault !== this.host.vaultId() || !this.eligible(job, day) || storedVersion(this.host) !== auth) return false;
+      if (signal.aborted || vault !== this.host.vaultId() || !this.eligible(job, day)) return false;
+      if (scope ? !scope.current() : storedVersion(this.host) !== auth) return false;
       const current = this.settings();
       return current.epoch === initial.epoch && (job !== 'brief' || current.briefEpoch === initial.briefEpoch);
     };

@@ -11,7 +11,7 @@ import { deliverWaiting, holds, untilIdle, type Receipt, type Waiting } from './
 import { AccessChanged } from './access';
 import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } from './brief';
 import { schedule, changeSchedule, Scheduler, type Permit, type Schedule } from './scheduler';
-import { approved, automaticChoice, readGrant, running } from './gate';
+import { approved, automaticChoice, readGrant, running, type BriefScope } from './gate';
 import { localBriefTool } from './brief-access';
 import { firstFocusKey } from './focus';
 import { changeCompletion, markBriefRead, readBriefs, replaceBrief, stageBrief } from './storage/briefs';
@@ -43,7 +43,8 @@ export class Briefs extends EventTarget {
   private timeoutDay?: string;
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
-    private settle?: (brief: Brief) => Promise<void>, private onSend?: () => void) { super(); this.first = new FirstSteps(host, () => this.changed()); }
+    private settle?: (brief: Brief) => Promise<void>, private onSend?: () => void,
+    private beginBrief?: (schedule: () => Schedule) => BriefScope) { super(); this.first = new FirstSteps(host, () => this.changed()); }
 
   private deliver(shared: SharedTransaction, brief: Brief) {
     stageBrief(shared, brief, () => {
@@ -92,11 +93,14 @@ export class Briefs extends EventTarget {
   configure(patch: Partial<Schedule>) {
     const auth = readGrant(this.host);
     if (this.stopped || !auth) return;
-    const active = this.active;
+    const before = this.settings;
     const next = changeSchedule(this.host, patch);
-    if (active !== next.active) this.dispatchEvent(new Event('active-change'));
+    if (before.active !== next.active) this.dispatchEvent(new Event('active-change'));
     if (!next.active) this.request?.abort();
-    this.restart();
+    // The next reservation reads the live limit. A paid reply still belongs to this driver.
+    const keep = this.driver && (this.preparing || this.waiting) && running(() => next, before).brief
+      && (before.limit !== next.limit || before.questions !== next.questions);
+    if (!keep) this.restart();
     this.changed();
   }
 
@@ -105,10 +109,7 @@ export class Briefs extends EventTarget {
   start() {
     if (this.started || this.stopped) return;
     this.ready = true;
-    if (this.consent()) {
-      this.restart();
-      this.changed();
-    }
+    if (this.consent()) { this.restart(); this.changed(); }
   }
 
   private restart() {
@@ -139,10 +140,11 @@ export class Briefs extends EventTarget {
   }
 
   // The reply is paid for: save it before anything else. If that fails, it still waits in memory.
-  private async hold(waiting: Waiting) {
+  private async hold(waiting: Waiting, current: () => boolean) {
     this.waiting = waiting;
     this.autoDispatched = false;
-    this.saved = await saveWaitingBrief(this.host, waiting, () => this.approved).then(() => true, () => false);
+    this.saved = await saveWaitingBrief(this.host, waiting, current).then(() => true, () => false);
+    if (!this.saved && !current()) { this.waiting = undefined; return; }
     if (this.host.automatic?.quiet()) this.dispatchEvent(new Event('held'));
   }
 
@@ -193,8 +195,9 @@ export class Briefs extends EventTarget {
       if (!this.waiting) {
         let receipt: Receipt | undefined;
         this.checked = this.host.automatic!.now().getTime();
+        let scope: BriefScope | undefined;
         const prepare = (permit: Permit) => prepareBrief(this.host, {
-          ...permit,
+          ...permit, scope,
           dispatch: async check => {
             if (!valid()) throw new Error('Brief superseded');
             this.autoDispatched = true;
@@ -220,8 +223,9 @@ export class Briefs extends EventTarget {
             this.retryDay = retryDay;
             if (!this.busy) this.changed();
           }
-        });
-        if (brief && receipt && valid()) await this.hold({ ...receipt, id: crypto.randomUUID(), brief });
+        }, () => scope = this.beginBrief?.(() => this.settings));
+        const current = () => valid() && (!scope || scope.current());
+        if (brief && receipt && current()) await this.hold({ ...receipt, id: crypto.randomUUID(), brief }, current);
       }
       finish?.();
       if (this.waiting) replaced = !await this.show(this.waiting, valid);
@@ -348,13 +352,14 @@ export class Briefs extends EventTarget {
 
   async refresh(explicit = false): Promise<'prepared' | 'empty' | undefined> {
     if (!this.approved || (!explicit && !this.active) || this.busy || preview(this.host).loading) return;
+    const scope = this.beginBrief?.(() => this.settings);
     const revision = ++this.revision;
     const controller = this.request = new AbortController();
     let finish!: () => void;
     this.manual = new Promise(resolve => { finish = resolve; });
     const day = this.host.today();
     const { epoch, active } = this.settings;
-    const valid = () => revision === this.revision && !controller.signal.aborted && this.approved
+    const valid = () => revision === this.revision && !controller.signal.aborted && this.approved && (!scope || scope.current())
       && day === this.host.today() && this.active === active && this.settings.epoch === epoch;
     try {
       this.changed();
@@ -365,7 +370,7 @@ export class Briefs extends EventTarget {
         this.retryDay = undefined;
       }
       const log = this.capture?.();
-      const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, sent: this.onSend });
+      const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, scope, sent: this.onSend });
       if (!valid() || preview(this.host).loading) return;
       if (result) result.preparedAt = this.host.automatic?.now().getTime() ?? Date.now();
       await replaceBrief(this.host, valid, result ? shared => {

@@ -28,10 +28,20 @@ export function calibration(host: BotHost, access: Authorization) {
     && originals.has(item.key) && index.original(originals.get(item.key)!) === item.raw).slice(0, 3)
     .map(item => ({ key: item.key, title: titleOf(item) }));
   const suggested = projects.filter(p => plainMemoryText(p.name)).slice(0, 2);
+  const memoryPath = host.memory?.path();
+  const memoryFile = memoryPath && host.memory?.inspect?.(memoryPath)?.file;
   const draft: { about?: string; focus?: string; beforeAppend?: string } = {};
   return {
     vault: host.vaultId(), access: firstFocusKey(access),
     projects: suggested.map(p => p.name),
+    retained: (current: Authorization) => current !== access,
+    sourcesCurrent() {
+      const live = reviewSignals(host);
+      return !live.loading && memoryPath === host.memory?.path()
+        && (!memoryFile || host.memory?.inspect?.(memoryPath!)?.file === memoryFile)
+        && sources.every(source => live.tasks.some(task => task.key === source.key && titleOf(task) === source.title))
+        && suggested.every(project => live.projects.some(p => p.path === project.path && p.notePath === project.notePath && p.name === project.name));
+    },
     async projectsCurrent() {
       const live = reviewSignals(host);
       if (live.loading) return false;

@@ -21,7 +21,7 @@ export interface Plan extends Question {
   folders: ReturnType<typeof folderOptions>;
   connection: string;
   suspicious: string[];
-  history?: { memory: boolean; log: boolean; supportFolder: string };
+  history?: { memory: boolean; log: boolean; supportFolder: string; empty: boolean };
 }
 
 export type Decision = { folders: string[]; remember: boolean; background?: boolean } | 'history';
@@ -37,7 +37,7 @@ export class Questions {
   private prepared?: { plan: Plan; generation: number; snapshot: string; authorization: Authorization; content: string[] };
 
   constructor(private host: BotHost, private gate: ReturnType<typeof accessNow>,
-    private update: (connection: Connection, folders: string[], change?: string, background?: boolean) => Authorization) {
+    private update: (connection: Connection, folders: string[], change?: string, background?: boolean, main?: boolean) => Authorization) {
     this.threads = new Threads(host, gate.persisted, () => this.notify());
   }
 
@@ -197,7 +197,10 @@ export class Questions {
       folders: kind === 'folders' ? folderOptions(ordinaryNotes(index)) : [], suspicious: [] };
     if (kind === 'folders' && question.thread === 'main' && (grants.memory || grants.log)
       && index.exclusions.supportFolder) {
-      plan.history = { memory: grants.memory, log: grants.log, supportFolder: index.exclusions.supportFolder };
+      const supportFolder = index.exclusions.supportFolder;
+      const scope = { ...this.scope(plan, grants), historyFolder: supportFolder };
+      const empty = !index.notes.some(n => allowedSource(n.path, n.fields, index.exclusions, scope));
+      plan.history = { memory: grants.memory, log: grants.log, supportFolder, empty };
     }
     const content = selected.length ? await this.selection(plan, grants) : [];
     if (plan.thread === 'main' && (this.clearing || generation !== this.mainGeneration)) throw new AccessChanged();
@@ -207,7 +210,7 @@ export class Questions {
   }
 
   get folderChange() { return this.gate.undoChange(); }
-  canUndo(turn: Pick<Turn, 'change'>) { return this.gate.latestChange(turn.change); }
+  canUndo(turn: Pick<Turn, 'change'>) { return this.gate.canUndoChange(turn.change); }
 
   undo(turn: Pick<Turn, 'change'>) {
     const grants = this.gate.active();
@@ -282,7 +285,7 @@ export class Questions {
       turn.folders = distinctFolders(decision.folders);
       if (decision.remember) {
         turn.change = crypto.randomUUID();
-        grants = this.update(connection, turn.folders, turn.change, decision.background === true);
+        grants = this.update(connection, turn.folders, turn.change, decision.background === true, plan.thread === 'main');
       }
     } else if (decision) throw new AccessChanged();
     const scope = this.scope(plan, grants, turn.folders ?? lookupFolders(grants));

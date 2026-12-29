@@ -27,8 +27,8 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
       else if (checkAccess()) status.textContent = t('No accessible log for that day.');
     } catch { warn(); }
   }
-  if (bot.grants?.log) button(tools, t('Open today’s log'), () => openLog());
-  if (bot.grants?.log) button(tools, t('Open log folder'), async () => { try { await bot.memory.folder(); } catch { warn(); } });
+  const today = bot.grants?.log && button(tools, t('Open today’s log'), () => openLog());
+  const folder = bot.grants?.log && button(tools, t('Open log folder'), async () => { try { await bot.memory.folder(); } catch { warn(); } });
   const content = body.createDiv();
   const status = body.createDiv({ attr: { role: 'status' } });
   function lock(disabled: boolean) {
@@ -89,6 +89,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
   }
   function access() {
     if (!body.isConnected) return;
+    if (today && folder) today.disabled = folder.disabled = !bot.memory.canOpen();
     const state = scope?.inspect();
     if (state && (!dayFilter || bot.grants?.log)) {
       if (mounted && mounted !== 'hidden' && state.file !== loadedFile && (!busy || mounted.exists)) hide();
@@ -122,9 +123,7 @@ export function memoryPage(body: HTMLElement, bot: Bot, host: ViewHost, t: Trans
     }
     return true;
   }
-  function current(page: MemoryPage) {
-    return !!access() && mounted === page;
-  }
+  function current(page: MemoryPage) { return !!access() && mounted === page; }
   function syncActions() {
     for (const control of cleanOnly) control.disabled = busy || dirty() || !!approval;
   }

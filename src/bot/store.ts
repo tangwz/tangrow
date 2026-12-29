@@ -32,7 +32,7 @@ interface LegacySettings {
   briefing?: unknown;
 }
 
-function validLegacyWriting(value: unknown) {
+export function validLegacyWriting(value: unknown) {
   if (!value || typeof value !== 'object') return false;
   const { id, memory, log, first } = value as Record<string, unknown>;
   return typeof id === 'string' && /^[\w-]{1,64}$/u.test(id) && typeof memory === 'boolean'
@@ -88,16 +88,18 @@ function subset(paths: unknown, roots: string[]): paths is string[] {
   return Array.isArray(paths) && paths.every(path => validFolder(path) && covers(roots, path));
 }
 
-function validScope<T extends Partial<FolderScope>>(value: T): value is T & FolderScope {
+export function validScope<T extends Partial<FolderScope>>(value: T): value is T & FolderScope {
   return Array.isArray(value.folders) && value.folders.every(validFolder)
     && (value.lookupFolders === undefined || (Array.isArray(value.lookupFolders)
       && value.lookupFolders.every(validFolder) && subset(value.folders, value.lookupFolders)))
     && (value.pileFolders === undefined || subset(value.pileFolders, value.folders));
 }
 
+export const rawGrant = (host: BotHost) => host.loadLocal(KEY);
+
 export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
-    const value = host.loadLocal(KEY) as (Partial<Authorization> & LegacySettings & { removing?: boolean }) | null;
+    const value = rawGrant(host) as (Partial<Authorization> & LegacySettings & { removing?: boolean }) | null;
     if (value?.version === 1 && value.removing === true) return 'removing';
     if (value?.version !== 1 || typeof value.connection !== 'string' || !value.connection
       || typeof value.recipient !== 'string' || !value.recipient || typeof value.model !== 'string'
