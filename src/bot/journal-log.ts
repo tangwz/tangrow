@@ -1,9 +1,7 @@
 import type { BotHost } from './host';
-import { withStore } from './storage/database';
+import type { SharedTransaction } from './storage/database';
+import { journalKey, queuedKeys, queuedRow, queueRows, removeRow, stageRow } from './storage/journal';
 import type { JournalEvent } from '../engine/journal';
-
-const prefix = 'journal/';
-const keyOf = (row: JournalEvent) => prefix + row.day + '/' + row.time + '/' + row.id;
 
 export function journal(host: BotHost, authorization: () => string | undefined) {
   const vault = host.vaultId();
@@ -52,26 +50,19 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
       try {
         const pending = [...unsaved.values()].filter(row => row.grant === token);
         if (pending.length) {
-          await withStore(host, 'readwrite', store => {
-            for (const row of pending) store.put(relocate(row), keyOf(row));
-          }, 'strict', current);
-          for (const row of pending) unsaved.delete(keyOf(row));
+          await queueRows(host, pending, relocate, current);
+          for (const row of pending) unsaved.delete(journalKey(row));
         }
-        let keys!: IDBRequest<IDBValidKey[]>;
-        await withStore(host, 'readonly', store => {
-          keys = store.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff'));
-        }, undefined, current);
+        const keys = await queuedKeys(host, current);
         let failed = false;
-        for (const key of keys.result) {
+        for (const key of keys) {
           if (!current()) return;
-          let get!: IDBRequest<JournalEvent | undefined>;
-          await withStore(host, 'readonly', store => { get = store.get(key); }, undefined, current);
-          const row = get.result;
+          const row = await queuedRow(host, key, current);
           if (!row || row.grant !== token || !current()) continue;
           try { await host.memory.log(relocate(row)); }
           catch { failed = true; continue; }
           if (!current()) return;
-          await withStore(host, 'readwrite', store => { store.delete(key); }, 'strict', current);
+          await removeRow(host, key, current);
         }
         report(token, [...unsaved.values()].some(row => row.grant === token) ? 'storage' : failed ? 'write' : undefined);
       } catch (error) {
@@ -97,13 +88,11 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
   async function send(row: JournalEvent) {
     const current = () => !!row.grant && grant() === row.grant;
     try {
-      await withStore(host, 'readwrite', store => {
-        store.put(relocate(row), keyOf(row));
-      }, 'strict', current);
-      unsaved.delete(keyOf(row));
+      await queueRows(host, [row], relocate, current);
+      unsaved.delete(journalKey(row));
     } catch (error) {
       if (current()) {
-        unsaved.set(keyOf(row), row);
+        unsaved.set(journalKey(row), row);
         report(row.grant, 'storage');
       }
       throw error;
@@ -129,13 +118,13 @@ export function journal(host: BotHost, authorization: () => string | undefined) 
         if (row.grant !== token || grant() !== token) throw new Error('Log access changed');
         await send(structuredClone(row));
       },
-      retry(store: IDBObjectStore, row: JournalEvent) {
-        if (token === grant() && row.grant === token) store.put(row, keyOf(row));
+      retry(store: SharedTransaction, row: JournalEvent) {
+        if (token === grant() && row.grant === token) stageRow(store, row);
       },
-      stage(store: IDBObjectStore, event: JournalEvent['event']) {
+      stage(store: SharedTransaction, event: JournalEvent['event']) {
         if (grant() !== token) return;
         const row = make(event);
-        if (row?.grant === token) store.put(relocate(row), keyOf(row));
+        if (row?.grant === token) stageRow(store, relocate(row));
       }
     });
   }

@@ -14,7 +14,7 @@ import type { JournalCapture } from './journal-log';
 import { schedule } from './scheduler';
 import { suspiciousTask } from './task-safety';
 import { logFactLines, memoryProjects, ordinaryNotes } from './setup';
-import { withStore } from './storage/database';
+import { changeLedger, readLedger, saveLedger } from './storage/facts';
 
 type Answer = { path: string; line: number; original: string };
 type Candidate = NonNullable<ReturnType<typeof statement>>;
@@ -29,7 +29,7 @@ interface Position {
   digest?: string;
   inserted?: boolean;
 }
-interface Ledger {
+export interface Ledger {
   pending: Pending[];
   days: Record<string, string[]>;
   proof?: {
@@ -171,7 +171,6 @@ function plan(content: string, owned: Owned[], candidate: Candidate, source: Sou
   return edit;
 }
 
-const key = ['memory', 'facts-v1'];
 const queues = new WeakMap<IDBFactory, Promise<unknown>>();
 export function serializeFacts<T>(host: BotHost, run: () => Promise<T>) {
   const name = 'tangrow:facts:' + host.vaultId();
@@ -244,24 +243,20 @@ export function headingGuard(host: BotHost, grant: string, valid: () => boolean)
       if (!current(after) || await port.read(path, grant) !== next || !current(after)) return;
       const receipts = port.owned(grant);
       const groups = sections(next);
-      await withStore(host, 'readwrite', store => {
-        const request = store.get(key);
-        request.onsuccess = () => {
-          const data: Ledger | undefined = request.result;
-          const proof = continuousProof(data?.proof, path, body, version, device);
-          if (!proof || !current(after)) return;
-          const owned = verifiedRows(body, proof, device, receipts);
-          proof.positions = owned.flatMap(({ position, line, raw, day }) => {
-            const group = groups.find(g => g.start <= line && line < g.end);
-            if (!group || group.rows[line]?.trimEnd() !== raw) return [];
-            return [{ ...position, digest: identity(group.title, raw, day) }];
-          });
-          proof.device = device;
-          proof.version = after;
-          proof.revision = revisionOfParts(null, next, next);
-          store.put(data, key);
-        };
-      }, 'strict', () => current(after));
+      await changeLedger(host, data => {
+        const proof = continuousProof(data?.proof, path, body, version, device);
+        if (!proof || !current(after)) return false;
+        const owned = verifiedRows(body, proof, device, receipts);
+        proof.positions = owned.flatMap(({ position, line, raw, day }) => {
+          const group = groups.find(g => g.start <= line && line < g.end);
+          if (!group || group.rows[line]?.trimEnd() !== raw) return [];
+          return [{ ...position, digest: identity(group.title, raw, day) }];
+        });
+        proof.device = device;
+        proof.version = after;
+        proof.revision = revisionOfParts(null, next, next);
+        return true;
+      }, () => current(after));
     }
   };
 }
@@ -270,14 +265,8 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
   journal: () => JournalCapture) {
   let permit: { edit: MemoryEdit; valid: () => boolean; written?: string } | undefined;
   const port = host.memory;
-  async function ledger() {
-    let req!: IDBRequest<Ledger | undefined>;
-    await withStore(host, 'readonly', store => { req = store.get(key); });
-    return req.result ?? { pending: [], days: {} };
-  }
-  async function save(data: Ledger) {
-    await withStore(host, 'readwrite', store => { store.put(data, key); }, 'strict');
-  }
+  const ledger = () => readLedger(host);
+  const save = (data: Ledger) => saveLedger(host, data);
   async function commit(data: Ledger, candidate: Candidate, source: Source, valid: () => boolean, project?: string,
     marker?: ReturnType<typeof projectMarker>) {
     const token = read();
@@ -455,25 +444,21 @@ export function facts(host: BotHost, consent: () => string | undefined, read: ()
         if (!after || !current(after)) return;
         // Only a successful exact inverse may restore the predecessor's
         // identity. Never infer it from text or create an undo receipt.
-        await withStore(host, 'readwrite', store => {
-          const request = store.get(key);
-          request.onsuccess = () => {
-            const data: Ledger | undefined = request.result;
-            if (!data?.proof || !matches(data.proof) || !current(after)) return;
-            if (changed && verifiedUndoSection(data.proof, changed.content, changed.edit) !== section) return;
-            const removed = data.proof.positions.find(p => p.id === id);
-            const positions = removed?.inserted === undefined ? [] : data.proof.positions.filter(p => p.id !== id);
-            if (removed?.inserted) for (const p of positions) if (p.line > removed.line) p.line--;
-            const prior = data.proof.predecessors?.[id];
-            if (prior && removed?.inserted === false && prior.line === removed.line) {
-              if (section && changed?.edit.original && prior.day) prior.digest = identity(section, changed.edit.original, prior.day);
-              positions.push(prior);
-            }
-            if (data.proof.predecessors) delete data.proof.predecessors[id];
-            data.proof = { ...data.proof, revision: next, version: after, positions, undo: data.proof.undo?.slice(1) };
-            store.put(data, key);
-          };
-        }, 'strict');
+        await changeLedger(host, data => {
+          if (!data?.proof || !matches(data.proof) || !current(after)) return false;
+          if (changed && verifiedUndoSection(data.proof, changed.content, changed.edit) !== section) return false;
+          const removed = data.proof.positions.find(p => p.id === id);
+          const positions = removed?.inserted === undefined ? [] : data.proof.positions.filter(p => p.id !== id);
+          if (removed?.inserted) for (const p of positions) if (p.line > removed.line) p.line--;
+          const prior = data.proof.predecessors?.[id];
+          if (prior && removed?.inserted === false && prior.line === removed.line) {
+            if (section && changed?.edit.original && prior.day) prior.digest = identity(section, changed.edit.original, prior.day);
+            positions.push(prior);
+          }
+          if (data.proof.predecessors) delete data.proof.predecessors[id];
+          data.proof = { ...data.proof, revision: next, version: after, positions, undo: data.proof.undo?.slice(1) };
+          return true;
+        });
       }
     };
   }
