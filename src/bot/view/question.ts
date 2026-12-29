@@ -1,6 +1,7 @@
 import { questionForMemory, renderTurn } from './turn';
 import type { Row } from '../../engine/assignment';
 import { factNotice } from './fact';
+import { mountMainReceipts } from './main-receipts';
 import { confirmedDetail, preference as ruleIntent } from '../intent';
 import { suggestRule } from '../facts';
 import type { Bot } from '../entry';
@@ -64,7 +65,7 @@ export class QuestionView {
   private key: string;
   private waiting = false;
   private preview?: HTMLElement;
-  private releaseReceipt?: () => void;
+  private releaseReceipt?: ReturnType<typeof mountMainReceipts>;
   private disposed = false;
   private composition?: DraftComposition;
   private cancelled?: DraftComposition;
@@ -178,6 +179,7 @@ export class QuestionView {
   private relayCards = new Map<string, HTMLElement>();
   refreshRelay() {
     if (this.disposed) return;
+    this.releaseReceipt?.refresh();
     const page = this.summary?.();
     const suggested = page?.suggested;
     this.hasBrief = !!page;
@@ -373,16 +375,7 @@ export class QuestionView {
       this.taskRevision = undefined;
       this.refreshFollow();
     }
-    const piles = this.bot?.piles;
-    if (!conversation && piles?.choice) {
-      const slot = this.feed.createDiv();
-      let released = false;
-      let off: (() => void) | undefined;
-      void import('./pile').then(({ mountMainReceipt }) => {
-        if (!released) off = mountMainReceipt(slot, piles, this.host.language);
-      });
-      this.releaseReceipt = () => { released = true; off?.(); };
-    }
+    if (!conversation && this.bot) this.releaseReceipt = mountMainReceipts(this.feed, this.bot, this.host, t);
     if (this.q.busy && !running) note(this.feed, t('Bot is answering in another conversation.'));
     if (!this.composition) this.input.value = this.thread.draft;
     this.input.disabled = running || !this.q.ready();
