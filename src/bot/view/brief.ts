@@ -1,4 +1,5 @@
 import { MODEL_TIMEOUT_MESSAGE, ProviderError } from '../../engine/providers/types';
+import { dayKey } from '../../model';
 import { BLOCK_ID } from '../../task-edit';
 import { parseTaskDisplay } from '../../task-display';
 import { openTaskLabel } from '../../task-tools';
@@ -113,13 +114,13 @@ export function startBriefTask(parent: HTMLElement, bot: Bot, t: Translate, sele
 
 function preparedDrafts(bot: Bot, page: BriefPage) {
   const visible = new Map(page.visible.map(task => [task.key, task]));
-  const inline = new Set<string>();
-  const separate: string[] = [];
+  const inline = new Map<string, number | undefined>();
+  const separate: { goal: string; returnedAt?: number }[] = [];
   for (const draft of bot.delegate?.list ?? []) {
     if (!draft.preparation || draft.state !== 'returned') continue;
     const task = visible.get(taskKey(draft.patch));
-    if (task && !inline.has(task.key) && task.raw === (draft.scheduled ?? draft.patch.after)) inline.add(task.key);
-    else separate.push(draft.goal);
+    if (task && !inline.has(task.key) && task.raw === (draft.scheduled ?? draft.patch.after)) inline.set(task.key, draft.returnedAt);
+    else separate.push({ goal: draft.goal, returnedAt: draft.returnedAt });
   }
   return { inline, separate };
 }
@@ -232,11 +233,20 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       note(parent, readyAt(page, t));
       const priority = priorities.shift();
       if (priority) projectLink(parent, priority, t('Project · {detail}', { detail: reminder(priority) }));
+      function draftLabel(returnedAt?: number) {
+        const label = t('Draft ready · Please review');
+        // Older drafts only recorded when work started, not when it was ready.
+        if (typeof returnedAt !== 'number' || returnedAt <= 0) return label;
+        const at = new Date(returnedAt);
+        if (!Number.isFinite(at.getTime())) return label;
+        const time = dayKey(returnedAt) + ' ' + at.toTimeString().slice(0, 5);
+        return [t('Assignment drafts'), time, label].join(' · ');
+      }
       if (drafts.separate.length) {
         parent.createEl('strong', { text: t('Prepared for you') });
-        for (const goal of drafts.separate) {
+        for (const { goal, returnedAt } of drafts.separate) {
           const name = parseTaskDisplay(openTaskLabel(goal) || goal).title;
-          note(parent, (name.replace(BLOCK_ID, '') || name || goal) + ' · ' + t('Draft ready · Please review'));
+          note(parent, (name.replace(BLOCK_ID, '') || name || goal) + ' · ' + draftLabel(returnedAt));
         }
       }
       for (const [group, label] of [['urgent', 'Important'], ['ready', 'Ready for you'], ['later', 'Can wait']] as const) {
@@ -246,7 +256,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
         card.createEl('strong', { text: t(label) });
         for (const task of rows) {
           sourceLink(card.createDiv(), bot, task, t);
-          if (drafts.inline.has(task.key)) note(card, t('Draft ready · Please review'));
+          if (drafts.inline.has(task.key)) note(card, draftLabel(drafts.inline.get(task.key)));
           evidence(card, briefs, task, t);
           const match = activeKeys.get(task.key);
           if (match?.raw === task.raw) {
