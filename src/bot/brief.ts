@@ -126,8 +126,8 @@ function preparationTask(raw: string) {
   return steps.length > 0 && steps.every(action => {
     if (/(?:打|回)(?:一?[个通])?电话|拨打|致电|发(?:给|送|到|至|邮件|消息|短信|微信)|(?:\bto|\.) (?:call|phone|email|text|message)\b/iu.test(action)) return false;
     if (/提交(?!记录)|付钱|转账|上交|交给|取件|取快递|取东西|\b(?:send|submit|pick up)\b/iu.test(action)) return false;
-    if (/付款|支付/u.test(action) && !/^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理)(?:[本上这][周月季年]的?)?(?:付款(?:凭证|明细|记录)|支付(?:流程|记录))$/u.test(action)) return false;
-    if (/\bpay\b/iu.test(action) && !/^(?:research|summari[sz]e|synthesi[sz]e|outline) (?:(?:[a-z]\.){2,} )?(?:pay equity|pay records|equal pay policies)\.?$/iu.test(action)) return false;
+    if (/付款|支付|还款|汇款|打款|缴费|缴纳|结清|买单/u.test(action)) return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|整理)(?:[本上这][周月季年]的?)?(?:(?:付款|还款|汇款|打款|缴费|缴纳|结清|买单)(?:凭证|明细|记录)|支付(?:流程|记录))$/u.test(action);
+    if (/\b(?:pay|transfer(?:s|red|ring)?|buy(?:s|ing)?)(?=\b|\d)/iu.test(action)) return /^(?:research|summari[sz]e|synthesi[sz]e|outline) (?:(?:[a-z]\.){2,} )?(?:pay equity|pay records|equal pay policies|(?:bank )?transfer (?:records|fees))\.?$/iu.test(action);
     if (/\b(?:before|after) (?:calling|messaging|emailing|texting|sending|submitting|paying|picking up)\b/iu.test(action)) return false;
     return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|起草|撰写|拆解|拆分)/u.test(action)
       || /^(?:[给为][\p{Script=Han}a-zA-Z0-9]{1,40}?)?(?:列出?|拟|写)(?:一?[个份])?(?:提纲|大纲|要点)/u.test(action)
