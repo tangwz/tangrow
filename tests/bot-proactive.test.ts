@@ -462,3 +462,14 @@ test('compound reminders must not smuggle a second action into an automatic draf
     assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.title), [labels[2], labels[4]]);
   } finally { bot.stop(); }
 });
+
+test('a materials mention does not turn a call or pickup into preparation', async () => {
+  const labels = ['准备给老周打一个电话确认材料', 'Prepare to pick up materials', '汇总材料再给客户回电话',
+    '取件', '汇总重试预算的材料，并给第二章列提纲', '准备去取材料'];
+  const { bot, host } = await fixture(labels.map(label => label + ' ⏳ 2026-12-25'));
+  try {
+    const brief = await prepareBrief(host, { day: host.today(), signal: new AbortController().signal, explicit: true });
+    assert.ok(brief);
+    assert.deepEqual(brief.tasks.filter(t => t.prepare).map(t => t.title), [labels[4]]);
+  } finally { bot.stop(); }
+});

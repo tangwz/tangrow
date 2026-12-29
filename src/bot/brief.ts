@@ -113,15 +113,15 @@ function preparationTask(raw: string) {
   if (!label) return false;
   // Each step must be preparation. A mixed request such as “draft and send”
   // remains a reminder. A topic such as “summarize call notes” is fine.
-  const steps = label.split(/[,;。]|然后|并且?|之后|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系)|\b(?:and|then)\b/iu);
-  return steps.every(step => {
-    const action = step.trim();
-    if (/打(?:个|一通)?电话|拨打|致电|发给|发送|发(?:邮件|消息|短信)|\bto (?:call|phone|send|email|text|message)\b/iu.test(action)) return false;
+  const steps = label.split(/[,;。]|然后|并且?|之后|接着|再|后(?=给|去|到|发|打|找|通知|送|提交|发布|下单|买|取|联系)|\b(?:and|then)\b/iu)
+    .map(part => part.trim()).filter(Boolean);
+  return steps.length > 0 && steps.every(action => {
+    if (/(?:打|回)(?:一?[个通])?电话|拨打|致电|发给|发送|发(?:邮件|消息|短信)|\bto (?:call|phone|send|email|text|message)\b/iu.test(action)) return false;
     return /^(?:汇总|总结|归纳|提炼|摘录|查阅|调研|梳理|起草|撰写|拆解|拆分)/u.test(action)
       || /^(?:[给为][\p{Script=Han}a-zA-Z0-9]{1,40}?)?(?:列出?|拟|写)(?:一?[个份])?(?:提纲|大纲|要点)/u.test(action)
-      || /^(?:准备|整理|查找|找|搜集).*?(?:材料|资料|笔记|记录|纪要|提纲|大纲)/u.test(action)
+      || /^(?:准备|整理|查找|找|搜集)(?:(?:今天|明天|本周|下周|会议|项目|评审|汇报)的?)?(?:材料|资料|笔记|记录|纪要|提纲|大纲)/u.test(action)
       || /^(?:research|summari[sz]e|outline|draft|break down|synthesi[sz]e)\b/iu.test(action)
-      || /^(?:find|gather|review|prepare) (?:.* )?(?:notes|materials|outline|summary)\b/iu.test(action);
+      || /^(?:find|gather|review|prepare) (?:(?:the|an?|my|some) )?(?:notes|materials|outline|summary)\b/iu.test(action);
   });
 }
 
