@@ -126,6 +126,27 @@ test('67 · before setup, the assistant opens ordinary chat with setup in the co
   assert.equal(f.requests, 0);
 });
 
+test('30 · opening a restored Bot tab focuses its header and keeps existing focus on repeated open', async t => {
+  const f = fixture(t);
+  await f.establish();
+  f.bot.start();
+  const restored = f.restoreLeaf();
+  const doc = Object.assign(f.root.ownerDocument, { activeElement: new ViewElement('button') });
+  Object.assign(f.root, { contains: (el: ViewElement) => f.root.all().includes(el) });
+  t.mock.method(ViewElement.prototype, 'focus', function (this: ViewElement) { doc.activeElement = this; });
+  await f.tab.open();
+  assert.equal(restored.isDeferred, false);
+  assert.equal(doc.activeElement.attributes['aria-label'], '对话');
+  assert.ok(f.root.all().includes(doc.activeElement));
+  const field = f.root.querySelector('textarea')!;
+  field.focus();
+  await f.tab.open();
+  assert.equal(doc.activeElement, field);
+  assert.equal(f.leaves.length, 1);
+  assert.ok(f.reveals.every(leaf => leaf === restored));
+  assert.equal(f.requests, 0);
+});
+
 test('66 · Today loads a deferred tab and the desktop menu and standard open action reuse it', async t => {
   const f = fixture(t);
   await f.establish();
