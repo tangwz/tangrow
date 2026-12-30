@@ -207,8 +207,10 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
           }
         });
         child.stderr?.on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk; });
+        let spawned = false;
+        if (run.timing) child.once('spawn', () => { spawned = true; });
         child.on('error', (error) => finish(() => {
-          if (run.timing) run.timing.completion = 'launch-error';
+          if (run.timing) run.timing.completion = spawned ? 'process-error' : 'launch-error';
           reject(error);
         }));
         child.on('close', (code, exitSignal) => complete(code, exitSignal, 'close'));

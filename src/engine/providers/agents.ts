@@ -81,7 +81,7 @@ export interface AgentRun extends AgentLaunch {
 export interface AgentProcessTiming {
   /** Set only if the timeout initiated process shutdown, not if it fired during cleanup. */
   timeoutLateMs?: number;
-  completion?: 'close' | 'force-stop' | 'launch-error';
+  completion?: 'close' | 'force-stop' | 'launch-error' | 'process-error';
   exitCode?: number | null;
   exitSignal?: NodeJS.Signals | null;
 }

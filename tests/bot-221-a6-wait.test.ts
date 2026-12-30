@@ -206,6 +206,19 @@ test('Q17: a launch error does not count as model wait or expose error text', as
   assert.deepEqual(result.timing.steps[0]?.process, { completion: 'launch-error' });
 });
 
+test('Q17: a failed stop signal after spawn retains the observed CLI wait', async t => {
+  const f = fixture(t);
+  const child = await f.step(1);
+  child.emit('spawn');
+  child.kill = () => { child.emit('error', new Error('synthetic stop failure')); };
+  f.advance(300_000);
+  const result = await f.result;
+  assert.equal(result.error, 'agent-missing');
+  assert.equal(result.timing.modelWaitMs, 300_000);
+  assert.equal(result.timing.localMs, 0);
+  assert.deepEqual(result.timing.steps[0]?.process, { waitMs: 300_000, completion: 'process-error', timeoutLateMs: 0 });
+});
+
 test('Q17 control: twelve sequential replies below the per-process timeout can exceed 55 minutes', async t => {
   const f = fixture(t);
   for (let i = 1; i <= 11; i++) {
