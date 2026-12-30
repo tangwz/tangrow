@@ -392,11 +392,11 @@ export class Delegate extends EventTarget {
       }
       const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
         relayParent: parent?.id ?? resume?.relayParent ?? resume?.relaySource,
-        relaySource: generated?.id,
+        relaySource: generated?.id, outcome: resume?.outcome?.blocks.length || resume?.outcome?.question ? resume.outcome : undefined,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
         preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
         state: 'working', ...(auto && { sent: false }), reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
-        starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
+        starting: !resume && !auto, goal: instructionText, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
       const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))],
         { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {

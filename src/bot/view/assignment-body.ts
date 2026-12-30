@@ -8,6 +8,8 @@ import { whenSeen } from './trial-visible';
 
 export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, draft: Draft, trial: Trial) {
   const result = draft.outcome;
+  if (draft.state === 'decision' && (result?.state === 'stopped' || (!result && !draft.starting && !draft.preparation?.missing)))
+    note(parent, t('Interrupted. No further requests will be sent.')).setAttribute('role', 'status');
   if (!result) return;
   const timedOut = draft.state === 'decision' && draft.lastAttemptTimedOut === true;
   const requestFailed = draft.state === 'decision' && result.state === 'error';
