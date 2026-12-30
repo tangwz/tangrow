@@ -177,6 +177,11 @@ export class TangrowSidebar extends ItemView {
     }
   }
 
+  showPendingCaptures(): void {
+    this.showSection('captures');
+    this.capturePanel?.showPending();
+  }
+
   private showWorkbench(section: WorkbenchTab, changed = false): void {
     if (section === 'knowledge' && !this.host.settings.knowledgeEnabled) section = 'today';
     if (this.isMounted && (changed || this.section !== section)) this.selectSection(section);
@@ -559,11 +564,19 @@ export class TangrowSidebar extends ItemView {
           case 'scratchpad': this.mountStudio(); break;
           case 'manuscripts': {
             let signature = '';
+            let previousPath: string | undefined;
             this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.drafts, snapshot.active?.path, this.selectedManuscript]);
+              // The file change and the later metadata update can have the same draft summary.
+              const target = this.manuscript(snapshot);
+              const relations = target && this.manuscriptRelations(target);
+              const next = JSON.stringify([snapshot.drafts, snapshot.active?.path, target?.path, relations]);
               if (next === signature) return;
               signature = next;
-              this.preserveFocus(() => this.renderManuscripts(snapshot));
+              const expanded = target && target.path === previousPath
+                ? Array.from(this.pane.querySelectorAll<HTMLDetailsElement>('.tangrow-manuscript-links'), group => group.open)
+                : [];
+              previousPath = target?.path;
+              this.preserveFocus(() => this.renderManuscripts(snapshot, target, relations, expanded));
             };
             break;
           }
@@ -793,8 +806,7 @@ export class TangrowSidebar extends ItemView {
       : this.ui.t(state.captures.length ? 'All captures processed' : 'Inbox is empty'),
     oldest ? this.ui.t('Oldest capture · {date}', { date: new Date(oldest.created).toLocaleDateString(language, { month: 'short', day: 'numeric' }) })
       : this.ui.t('Write your next capture above.'), () => {
-      this.showWorkbench('captures');
-      this.capturePanel?.showPending();
+      this.showPendingCaptures();
     });
     if (this.host.settings.knowledgeEnabled) {
       const activity = this.workbenchCards.todayActivity;
@@ -965,9 +977,9 @@ export class TangrowSidebar extends ItemView {
     return state.drafts.find((draft) => draft.path === this.selectedManuscript);
   }
 
-  private renderManuscripts(state: Snapshot): void {
+  private renderManuscripts(state: Snapshot, target: NoteSummary | undefined,
+    relations: ReturnType<TangrowSidebar['manuscriptRelations']>, expanded: boolean[]): void {
     this.pane.empty();
-    const target = this.manuscript(state);
     if (state.drafts.length) {
       const label = this.pane.createEl('label', { text: this.ui.t('Writing target'), cls: 'tangrow-workbench-field' });
       const selector = label.createEl('select');
@@ -977,14 +989,14 @@ export class TangrowSidebar extends ItemView {
       selector.value = target?.path ?? '';
       selector.addEventListener('change', () => {
         this.selectedManuscript = selector.value || undefined;
-        this.refreshSection(state);
+        this.refreshSection(this.host.snapshot(this.leaf));
       });
     }
     if (target) {
       const details = this.pane.createDiv({ cls: 'tangrow-workbench-card' });
       this.ui.sectionHeading(details, 'Continue writing');
       this.ui.userButton(details, target.name, () => this.host.openNote(target.path), { icon: 'file-pen-line', title: target.path, cls: 'tangrow-full-width' });
-      this.renderManuscriptRelations(details, target);
+      this.renderManuscriptRelations(details, relations, expanded);
       if (this.host.settings.knowledgeEnabled && state.active?.path && state.active.path !== target.path && this.isMarkdown(state)) {
         const source = state.active;
         this.ui.button(details, 'Add current note as a manuscript candidate', async () => {
@@ -999,22 +1011,31 @@ export class TangrowSidebar extends ItemView {
     if (state.drafts.length) this.listHeading(this.pane, 'Drafts to return to', state.counts.drafts, 'drafts');
   }
 
-  private renderManuscriptRelations(parent: HTMLElement, target: NoteSummary): void {
+  private manuscriptRelations(target: NoteSummary) {
     const file = this.host.app.vault.getAbstractFileByPath(target.path);
     if (!(file instanceof TFile)) return;
     const cache = this.host.app.metadataCache.getFileCache(file);
-    if (!cache) {
+    if (!cache) return null;
+    const stage = writingStage({ path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime, frontmatter: cache.frontmatter });
+    const record = readKnowledgeRecord(this.host.app.metadataCache, file, cache);
+    return { stage, materials: record?.materials, body: record?.body };
+  }
+
+  private renderManuscriptRelations(parent: HTMLElement, relations: ReturnType<TangrowSidebar['manuscriptRelations']>, expanded: boolean[]): void {
+    if (relations === undefined) return;
+    if (!relations) {
       this.ui.paragraph(parent, 'Building knowledge links…');
       return;
     }
-    const stage = writingStage({ path: file.path, name: file.basename, created: file.stat.ctime, modified: file.stat.mtime, frontmatter: cache.frontmatter });
+    const { stage, materials, body } = relations;
     const stageLabel = { outline: 'Outline', drafting: 'Drafting', revising: 'Revising', finished: 'Finished', published: 'Published',
       unset: 'Writing stage not set', unknown: 'Unrecognized writing stage' }[stage];
     this.ui.paragraph(parent, stageLabel);
-    const record = readKnowledgeRecord(this.host.app.metadataCache, file, cache);
-    if (!record) return;
-    for (const [title, entries] of [['Candidate material', record.materials], ['Body citations', record.body]] as const) {
+    if (!materials || !body) return;
+    const groups = [['Candidate material', materials], ['Body citations', body]] as const;
+    for (const [index, [title, entries]] of groups.entries()) {
       const group = parent.createEl('details', { cls: 'tangrow-manuscript-links' });
+      group.open = expanded[index] ?? false;
       group.createEl('summary', { text: `${this.ui.t(title)} · ${this.ui.number(entries.length)}` });
       for (const link of entries) {
         const path = link.path;

@@ -70,6 +70,7 @@ interface Panel {
   footer: Element;
   captureFilter: 'pending' | 'processed' | 'all';
   selectedDay: string | null;
+  showPending(): void;
   refresh(): void;
   renderTimeline(captures: CaptureSummary[]): void;
 }
@@ -265,6 +266,24 @@ test('the capture timeline defaults to pending, exposes resumable actions and in
   panel.renderTimeline(entries);
   assert.equal(panel.timeline.querySelectorAll('article').length, 0);
   assert.match(panel.timeline.querySelector('strong')!.textContent, /No captures match/);
+});
+
+test('showing the pending timeline reveals a new untagged capture despite stale status, date and tag filters', () => {
+  const entries = [capture('Research', { processed: true, tags: ['研究'] }), capture('Rain', { created: Date.now() })];
+  for (const filters of [{ captureFilter: 'processed' }, { selectedDay: '2026-11-10' }, { tagFilter: '研究' }]) {
+    const panel = new harness.CapturePanel(host());
+    const root = new Element();
+    const statusFilter = root.createEl('select', { value: 'processed' });
+    Object.assign(panel, {
+      root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv(), statusFilter,
+      ...filters, refresh: () => panel.renderTimeline(entries)
+    });
+    panel.showPending();
+    assert.equal(statusFilter.value, 'pending');
+    assert.equal(panel.selectedDay, null);
+    assert.equal(panel.timeline.querySelector('.tangrow-tag-filter'), null);
+    assert.deepEqual(panel.timeline.querySelectorAll('strong').map(element => element.textContent), ['Rain']);
+  }
 });
 
 test('the timeline tag filter chip clears with an icon-only button', async () => {

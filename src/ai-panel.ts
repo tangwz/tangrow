@@ -18,7 +18,7 @@ import { renderChatTurn, renderSafeReply, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
 import { ModelBar } from './ai-model-bar';
 import { CHAT_TOO_LONG, type ChatSource, type Evidence } from './engine/chat';
-import { answerHint, distillAddedScope, distillSources, wikiAddedScope, wikiScope, type AnswerAction, type DistillSource, type NotMaterial, type ScopeItem } from './chat-organize';
+import { answerHint, distillAddedScope, distillScope, wikiAddedScope, wikiScope, type AnswerAction, type DistillSource, type NotMaterial, type ScopeItem } from './chat-organize';
 import { PickModal, ScopeConsentModal } from './ai-organize-modals';
 import { MAX_WIKI_MATERIALS } from './engine/tasks/wiki-compile';
 
@@ -1732,9 +1732,9 @@ export class AiPanel {
       await this.compileFrom(session, turn, scope.materials, scope.excluded);
       return;
     }
-    const sources = distillSources(turn, this.judge);
+    const { sources, excluded } = distillScope(turn, this.judge);
     if (!sources.length) {
-      this.answerNote = { session: session.id, turn: turn.id, action, excluded: [] };
+      this.answerNote = { session: session.id, turn: turn.id, action, excluded };
       this.renderFeed();
       return;
     }
@@ -1797,6 +1797,14 @@ export class AiPanel {
         this.answerNote = null;
         await this.compileFrom(session, turn, [picked.path], note.excluded);
       }, { level: 'text', icon: 'file-search', disabled: this.organizeDisabled() });
+      return;
+    }
+    if (note.excluded.length) {
+      if (note.excluded.every(({ reason }) => reason === 'card')) {
+        this.ui.paragraph(box, 'This answer cites only existing cards. Cards cannot be distilled again.', 'tangrow-ai-note');
+      } else {
+        this.ui.paragraph(box, this.t('Cannot distill these sources: {list}', { list: this.excludedList(note.excluded) }), 'tangrow-ai-note');
+      }
       return;
     }
     this.ui.paragraph(box, 'This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.', 'tangrow-ai-note');

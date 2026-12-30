@@ -252,6 +252,7 @@ export function createMockApp() {
     }
   };
   const workspace = {
+    layoutReady: false,
     rootLeaves,
     rootSplit,
     requestedRoots,
@@ -299,7 +300,7 @@ export function createMockApp() {
     on: workspaceEvents.on,
     trigger: workspaceEvents.trigger,
     onLayoutReady: (callback: () => void): void => { layoutCallbacks.push(callback); },
-    emitLayoutReady: (): void => { layoutCallbacks.splice(0).forEach((callback) => callback()); }
+    emitLayoutReady: (): void => { workspace.layoutReady = true; layoutCallbacks.splice(0).forEach((callback) => callback()); }
   };
   const metadataCache = {
     offref: cacheEvents.offref,

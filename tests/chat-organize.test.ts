@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ChatSessions, type ChatSessionsDeps, type RunOptions } from '../src/chat-sessions';
 import { memoryChatStore } from '../src/chat-store';
-import { answerHint, distillAddedScope, distillSources, wikiAddedScope, wikiScope, type NotMaterial } from '../src/chat-organize';
+import { answerHint, distillAddedScope, distillScope, wikiAddedScope, wikiScope, type NotMaterial } from '../src/chat-organize';
 import { changeSetSummary, editedLines, runHistory, withEdits, type RunRecordView, type RunResult } from '../src/chat-runs';
 import type { ChatTurnOutcome, ChatTurnRequest } from '../src/engine/chat';
 import type { StoredChangeSet, StoredProposal } from '../src/engine/runs';
@@ -113,24 +113,25 @@ test('acceptance 11: declining the wider scope sends nothing and the conversatio
 
 test('distilling offers the evidence notes (a selection as its passage) and asks before sending its section and similar cards', async () => {
   const { session, turn, manager, organized } = await askedSession();
-  const sources = distillSources(turn, judge);
+  const { sources, excluded } = distillScope(turn, judge);
+  assert.deepEqual(excluded, [{ path: D, reason: 'card' }]);
   assert.deepEqual(sources.map((source) => source.path), [A, B, TOPIC], 'cards are not distilled again');
   const passage = sources.find((source) => source.path === B)!;
   assert.deepEqual([passage.focus, passage.section], ['加入随机延迟后峰值降低', '结果']);
   // The passage is the one this turn sent: replacing or removing the selection afterwards changes nothing.
   session.addSource({ path: B, name: '随机退避压测', focus: '另一段无关的文字', section: '附录' });
-  assert.deepEqual(distillSources(turn, judge).find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
+  assert.deepEqual(distillScope(turn, judge).sources.find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
   session.removeSource(B);
-  assert.deepEqual(distillSources(turn, judge).find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
+  assert.deepEqual(distillScope(turn, judge).sources.find((source) => source.path === B)?.focus, '加入随机延迟后峰值降低');
   // Once the passage is lost (a restart keeps no passage text), the source is the whole note, named as such in the scope dialog.
   const restarted = { ...turn, passages: undefined };
-  const whole = distillSources(restarted, judge).find((source) => source.path === B)!;
+  const whole = distillScope(restarted, judge).sources.find((source) => source.path === B)!;
   assert.equal(whole.focus, undefined);
   assert.deepEqual(distillAddedScope(session, whole), [{ kind: 'full', path: B }, { kind: 'similar-cards' }]);
   assert.deepEqual(distillAddedScope(session, passage), [{ kind: 'section', path: B, section: '结果' }, { kind: 'similar-cards' }]);
   assert.deepEqual(distillAddedScope(session, sources[0]!), [{ kind: 'similar-cards' }], 'A was already sent whole');
   // No traceable source: nothing to distill from (the panel suggests /file).
-  assert.deepEqual(distillSources({ state: 'answered', answer: { title: null, blocks: [{ text: 'x', evidence: [] }], dropped: 0 } }, judge), []);
+  assert.deepEqual(distillScope({ state: 'answered', answer: { title: null, blocks: [{ text: 'x', evidence: [] }], dropped: 0 } }, judge), { sources: [], excluded: [] });
 
   const run = await manager.runTask(session, {
     task: 'distill-cards', path: B, name: '随机退避压测 · selection', title: 't', focus: { focus: passage.focus!, section: passage.section! },

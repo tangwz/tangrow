@@ -493,7 +493,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.captureUriIds = readCaptureUriIds(stored?.captureUriIds, Date.now());
     this.flomo = readFlomoState(stored?.flomo);
     const hasHistory = stored !== null && Object.hasOwn(stored, 'recentOpened');
-    this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile);
+    this.recentOpened = normalizeRecentOpened(hasHistory ? stored.recentOpened : this.app.workspace.getLastOpenFiles(), this.recentFileExists);
     // A first run records today on its next ordinary save; loading alone never rewrites stored data.
     this.tasksSince = readTasksSince(stored?.tasksSince) ?? dayKey();
     this.tagPrefs = readTagPreferences(stored?.tagPreferences);
@@ -587,7 +587,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.addSettingTab(new TangrowSettings(this));
     const refresh = (): void => this.scheduleRefresh();
     this.registerEvent(this.app.workspace.on('file-open', (file) => {
-      if (file instanceof TFile) this.updateRecentOpened(recordRecentOpened(this.recentOpened, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
+      if (file instanceof TFile) this.updateRecentOpened(recordRecentOpened(this.recentOpened, file.path, this.recentFileExists));
       refresh();
     }));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => {
@@ -678,7 +678,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (file instanceof TFile) this.invalidateNoteData(file.path);
       if ((file instanceof TFile && (file.extension === 'md' || oldPath.endsWith('.md'))) || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
-      this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, (path) => this.app.vault.getAbstractFileByPath(path) instanceof TFile));
+      this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, this.recentFileExists));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
       ownerBot: {
@@ -711,6 +711,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
       if (!this.alive) return;
+      this.updateRecentOpened(normalizeRecentOpened(this.recentOpened, this.recentFileExists));
+      this.cachedSnapshot = null;
       // Interrupted change sets finish from their fixed content once the vault is indexed, whatever the access state.
       void this.recoverEngine();
       this.externalInboxReady = true;
@@ -1182,6 +1184,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   subscribeComposer(listener: () => void): () => void { this.composerListeners.add(listener); return () => this.composerListeners.delete(listener); }
   subscribeRecoveryDrafts(listener: () => void): () => void { this.recoveryListeners.add(listener); return () => this.recoveryListeners.delete(listener); }
+  // During startup even a restored file-open can arrive before the vault has indexed the other paths.
+  private recentFileExists = (path: string): boolean =>
+    !this.app.workspace.layoutReady || this.app.vault.getAbstractFileByPath(path) instanceof TFile;
+
   private updateRecentOpened(paths: string[]): void {
     if (JSON.stringify(paths) === JSON.stringify(this.recentOpened)) return;
     this.recentOpened = paths;
@@ -4359,7 +4365,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private async showCaptures(): Promise<void> {
     const leaf = await this.app.workspace.ensureSideLeaf(VIEW_TYPE, 'right', { active: true, reveal: true });
     if (!this.alive) return;
-    if (leaf.view instanceof TangrowSidebar) leaf.view.showSection('captures');
+    if (leaf.view instanceof TangrowSidebar) leaf.view.showPendingCaptures();
     if (Platform.isMobileApp) await this.app.workspace.revealLeaf(leaf);
   }
 

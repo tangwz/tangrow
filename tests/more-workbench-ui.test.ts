@@ -24,6 +24,7 @@ class Element extends EventTarget {
   children: Element[] = [];
   disabled = false;
   hidden = false;
+  open = false;
   value: string;
   textContent: string;
 
@@ -69,7 +70,7 @@ class Element extends EventTarget {
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundle = await build({
   absWorkingDir: repository,
-  stdin: { contents: "export { TangrowSidebar } from './src/sidebar';", resolveDir: repository, loader: 'ts' },
+  stdin: { contents: "export { TangrowSidebar } from './src/sidebar'; export { createMockApp } from './tests/obsidian-mock';", resolveDir: repository, loader: 'ts' },
   bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
   plugins: [{ name: 'mock-more-workbench', setup(builder) {
     builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(repository, 'tests/obsidian-mock.ts') }));
@@ -77,7 +78,7 @@ const bundle = await build({
 });
 const moduleObject: { exports: unknown } = { exports: {} };
 new Function('module', 'exports', 'require', bundle.outputFiles[0]!.text)(moduleObject, moduleObject.exports, createRequire(import.meta.url));
-const { TangrowSidebar } = moduleObject.exports as typeof import('../src/sidebar');
+const { TangrowSidebar, createMockApp } = moduleObject.exports as typeof import('../src/sidebar') & typeof import('./obsidian-mock');
 
 function fixture() {
   const state: Snapshot = {
@@ -103,7 +104,7 @@ function fixture() {
   const content = root.createDiv();
   Object.assign(view, { leaf, contentEl: root, workspacePane: content, noteLabel: root.createDiv(), isMounted: true });
   view.showSection('more');
-  return { view, state, content, actions, bases, actionOrigins, snapshotOrigins, leaf, settings: host.settings };
+  return { view, state, content, actions, bases, actionOrigins, snapshotOrigins, leaf, settings: host.settings, host };
 }
 
 function actionButtons(content: Element, id: string): Element[] {
@@ -227,6 +228,40 @@ test('More file tools group actions and retain file type guards', async () => {
   assert.equal(actionButton(content, 'toggle-pin').getAttribute('aria-pressed'), 'true');
   assert.equal(actionButton(content, 'page-width').getAttribute('aria-pressed'), 'true');
   assert.deepEqual(actions, ['file-location', 'file-location']);
+});
+
+test('the open manuscript refreshes candidate links when metadata catches up to an unchanged draft summary', async () => {
+  const { view, state, content, host } = fixture();
+  const app = createMockApp();
+  const draft = app.vault.seedFile('00-Inbox/Draft.md', '---\ntangrow_kind: draft\n---\nText');
+  const card = app.vault.seedFile('50-Zettel/Card.md', '---\ntangrow_kind: card\n---\nSource');
+  const summary = { path: draft.path, name: draft.basename, folder: '00-Inbox', modified: 1, kind: 'draft' };
+  state.drafts = [summary];
+  state.active = { ...summary, path: card.path, name: card.basename, kind: 'card' };
+  host.settings.knowledgeEnabled = true;
+  Object.assign(host, { app, openNote: async () => undefined });
+  const read = app.metadataCache.getFileCache;
+  let cached = read(draft);
+  Object.assign(app.metadataCache, {
+    getFileCache: () => cached,
+    getFirstLinkpathDest: (path: string) => path === 'Card' ? card : null
+  });
+  view.showSection('write/manuscripts');
+  const select = content.querySelector('select')!;
+  select.value = draft.path;
+  select.dispatchEvent(new Event('change'));
+  const groups = () => content.querySelectorAll('details');
+  assert.equal(groups()[0]!.querySelector('summary')!.textContent, 'Candidate material · 0');
+  groups()[0]!.open = true;
+  await app.fileManager.processFrontMatter(draft, fields => { fields.tangrow_materials = ['[[Card]]']; });
+  view['refreshSection'](state);
+  assert.equal(groups()[0]!.querySelector('summary')!.textContent, 'Candidate material · 0');
+  cached = read(draft);
+  view['refreshSection'](state);
+  assert.equal(groups()[0]!.querySelector('summary')!.textContent, 'Candidate material · 1');
+  assert.equal(groups()[0]!.open, true);
+  assert.equal(groups()[0]!.querySelector('button')!.getAttribute('aria-label'), 'Card');
+  assert.equal(groups()[1]!.querySelector('summary')!.textContent, 'Body citations · 0');
 });
 
 test('resizing the sidebar leaf, as a dragged divider does, places tag suggestions at the caret again', () => {

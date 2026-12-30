@@ -1618,7 +1618,7 @@ class StudioElement extends EventTarget {
   selectionDirection = 'none' as const;
   scrollTop = 0;
   // A document that dispatches events, so a press outside a composing control can be simulated.
-  ownerDocument = Object.assign(new EventTarget(), { activeElement: null, hasFocus: () => true });
+  ownerDocument = Object.assign(new EventTarget(), { activeElement: null as StudioElement | null, hasFocus: () => true });
   createDiv(): StudioElement { return new StudioElement(); }
   createEl(): StudioElement { return new StudioElement(); }
   createSpan(): StudioElement { return new StudioElement(); }
@@ -2286,6 +2286,38 @@ test('recently opened notes seed from native history and file opens are distinct
     timers.flush();
     await plugin.writes;
     assert.deepEqual(plugin.snapshot().recentOpened.map((note) => note.path), [first.path, second.path]);
+  });
+});
+
+test('startup keeps saved history through a partial vault index, including a restored file-open and an early save', async () => {
+  await withWindow(async (timers) => {
+    const { plugin, app } = createPlugin();
+    const history = ['乙.md', '甲.md', '丙.md', 'Removed.md'];
+    plugin.savedData = { version: 5, onboardingCompleted: true, settings: { ...plugin.settings, autoOpen: false }, recentOpened: history };
+    app.workspace.lastOpenFiles.push('Unrelated.md');
+    await plugin.onload();
+    const current = app.vault.seedFile('丙.md', '# 丙');
+    app.workspace.setActiveFile(current);
+    app.workspace.trigger('file-open', current);
+    timers.flush();
+    await plugin.writes;
+    const saved = () => (plugin.savedData as { recentOpened: string[] }).recentOpened;
+    assert.deepEqual(saved(), ['丙.md', '乙.md', '甲.md', 'Removed.md']);
+    assert.deepEqual(plugin.snapshot().recentOpened.map(note => note.path), ['丙.md']);
+
+    app.vault.seedFile('甲.md', '# 甲');
+    app.vault.seedFile('乙.md', '# 乙');
+    app.workspace.emitLayoutReady();
+    timers.flush();
+    await plugin.writes;
+    const expected = ['丙.md', '乙.md', '甲.md'];
+    assert.deepEqual(saved(), expected);
+    assert.deepEqual(plugin.snapshot().recentOpened.map(note => note.path), expected);
+
+    const reloaded = new harness.TangrowPlugin(app);
+    reloaded.savedData = structuredClone(plugin.savedData);
+    await reloaded.onload();
+    assert.deepEqual(reloaded.snapshot().recentOpened.map(note => note.path), expected);
   });
 });
 
@@ -3077,6 +3109,7 @@ class GateElement extends StudioElement {
     child.textContent = options.text ?? '';
     child.value = options.value ?? '';
     child.parent = this;
+    child.ownerDocument = this.ownerDocument;
     this.children.push(child);
     return child;
   }
@@ -3094,10 +3127,19 @@ class GateElement extends StudioElement {
   removeAttribute(key: string): void { this.attributes.delete(key); }
   all(): GateElement[] { return [this, ...this.children.flatMap(child => child.all())]; }
   get lastElementChild(): GateElement | null { return this.children.at(-1) ?? null; }
-  focus(): void { this.focused = true; }
+  focus(): void {
+    this.focused = true;
+    this.ownerDocument.activeElement = this;
+  }
   click(): void { if (!this.disabled) this.dispatchEvent(new Event('click')); }
   querySelectorAll(tags: string): GateElement[] { return this.all().filter(el => tags.split(',').some(tag => tag.trim() === el.tag)); }
-  querySelector(tag: string): GateElement | undefined { return this.all().find(child => child.tag === tag); }
+  querySelector(tag: string): GateElement | undefined {
+    if (tag.startsWith('.')) {
+      const classes = tag.slice(1).split('.');
+      return this.all().find(child => classes.every(cls => child.classes.includes(cls)));
+    }
+    return this.all().find(child => child.tag === tag);
+  }
   async clickButton(label: string): Promise<void> {
     const button = this.all().find(el => el.tag === 'button' && el.getAttribute('aria-label') === label);
     assert.ok(button, label);
@@ -4295,11 +4337,10 @@ for (const settlement of ['selection key release', 'settlement timer'] as const)
   });
 }
 
-function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?: CardSource) {
+function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?: CardSource, root = new GateElement()) {
   type KeyHandler = (event: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>) => boolean | void;
   const modal = new harness.QuickAddModal(plugin, kind, text, source, () => plugin.quickAdds.delete(modal));
   plugin.quickAdds.add(modal);
-  const root = new GateElement();
   const hotkeys = new Map<string, KeyHandler>();
   Object.assign(modal, {
     modalEl: new GateElement(), contentEl: root,
@@ -4309,6 +4350,47 @@ function openQuickAdd(plugin: TestPlugin, kind: QuickKind, text: string, source?
   modal.onOpen();
   return { modal, root, editor: root.querySelector('textarea')!, hotkeys };
 }
+
+function openQuickAddWithHostFocus(kind: QuickKind) {
+  const { plugin } = createPlugin();
+  const root = new GateElement();
+  let frame: FrameRequestCallback | undefined;
+  Object.assign(root.ownerDocument, { defaultView: {
+    requestAnimationFrame(callback: FrameRequestCallback) { frame = callback; return 1; }
+  } });
+  const activeTab = () => root.querySelector('.tangrow-quick-tab.is-active')!;
+  const quick = openQuickAdd(plugin, kind, '', undefined, root);
+  // Obsidian focuses the first tab after onOpen returns.
+  activeTab().focus();
+  return { ...quick, activeTab, paint: () => frame?.(0) };
+}
+
+test('Quick Add restores typing after host autofocus and respects keyboard tab changes', () => {
+  const { modal, root, editor, hotkeys, activeTab, paint } = openQuickAddWithHostFocus('capture');
+  paint();
+  assert.ok(root.ownerDocument.activeElement === editor);
+  const save = root.querySelector('.mod-cta')!;
+  assert.ok(save.disabled);
+  editor.value = 'needle';
+  editor.dispatchEvent(new Event('input'));
+  assert.equal(save.disabled, false);
+
+  activeTab().focus();
+  activeTab().dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowRight' }));
+  assert.ok(root.ownerDocument.activeElement === activeTab());
+  assert.equal(activeTab().lastElementChild?.textContent, '笔记');
+  hotkeys.get('3')!({ isComposing: false, keyCode: 0 });
+  assert.ok(root.ownerDocument.activeElement === root.querySelector('textarea'));
+  modal.onClose();
+});
+
+test('a pending Quick Add autofocus yields to a type change before the first frame', () => {
+  const { modal, root, activeTab, paint } = openQuickAddWithHostFocus('task');
+  activeTab().dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowLeft' }));
+  paint();
+  assert.ok(root.ownerDocument.activeElement === activeTab());
+  modal.onClose();
+});
 
 test('quick project creation offers existing types and keeps a newly typed value across view changes', async () => {
   await withWindow(async () => {
@@ -5687,6 +5769,23 @@ test('an external capture writes the same note as a sidebar capture, plus an htt
     assert.doesNotMatch(unsourced.content, /source:/);
     assert.ok(harness.notices.includes('The source was not an http or https address and was ignored.'));
     assert.equal(captureFiles(app).length, 4);
+  });
+});
+
+test('only a newly saved external capture with open=true reveals the pending timeline in the existing sidebar', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = externalCapturePlugin();
+    const view = new harness.TangrowSidebar({}, plugin);
+    let resets = 0;
+    Object.assign(view, { section: 'captures', isMounted: true, capturePanel: { showPending: () => { resets++; } } });
+    Object.assign(app.workspace, { ensureSideLeaf: async () => ({ view }) });
+    await plugin.captureFromUri({ text: 'Quiet' });
+    assert.equal(resets, 0);
+    await plugin.captureFromUri({ text: 'Rain', id: 'rain-1', open: 'true' });
+    assert.equal(resets, 1);
+    await plugin.captureFromUri({ text: 'Rain', id: 'rain-1', open: 'true' });
+    assert.equal(resets, 1);
+    assert.equal(captureFiles(app).length, 2);
   });
 });
 
