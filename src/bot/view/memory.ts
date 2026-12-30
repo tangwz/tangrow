@@ -1,7 +1,8 @@
 import { isSetting } from '../intent';
 import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
-import { sourceDate, type MemoryPage, type MemoryReceipt } from '../memory';
+import type { MemoryReceipt } from '../host';
+import { sourceDate, type MemoryPage } from '../memory';
 import { oversizedRules, rules } from '../../engine/memory-patch';
 import { button, note } from './controls';
 import { memoryReceipt, memoryRetries, unlinkPreview } from './memory-receipt';

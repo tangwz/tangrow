@@ -1,4 +1,5 @@
-import type { MemoryPage, MemoryReceipt } from '../memory';
+import type { MemoryReceipt } from '../host';
+import type { MemoryPage } from '../memory';
 import { check, note } from './controls';
 import type { Translate } from './labels';
 

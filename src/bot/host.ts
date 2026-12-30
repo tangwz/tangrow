@@ -87,16 +87,23 @@ export interface ViewHost {
   revealSource(path: string, quote?: string, line?: number): Promise<void>;
 }
 
+export interface PendingApproval { id: string; created: number; count: number }
+
+export type DecisionResult = {
+  changeSetId: string;
+  summary: { done: string[]; paused: { id: string }[] };
+} | null;
+
 export interface PilePort {
   /** Pending approval identities only. Step 9 supplies other deduplicated work. */
-  waiting?(): import('./pile-queue').Waiting[];
+  waiting?(): PendingApproval[];
   busy?(): boolean;
   exclusions(): ContextExclusions;
   prepare: typeof import('../engine/background-organize').prepareBackgroundProposal;
-  apply(input: import('../engine/pile-approval').PileApproval): Promise<NonNullable<import('./pile').DecisionResult>>;
-  checkpoint(id: string): { proposalId: string; result: import('./pile').DecisionResult; undo?: 'undone' | 'kept' } | undefined;
+  apply(input: import('../engine/pile-approval').PileApproval): Promise<NonNullable<DecisionResult>>;
+  checkpoint(id: string): { proposalId: string; result: DecisionResult; undo?: 'undone' | 'kept' } | undefined;
   canUndo(id: string): boolean;
-  undo: import('./pile').PileHost['undo'];
+  undo(id: string): Promise<{ undone: string[]; skipped: string[] }>;
   preparing<T>(work: () => Promise<T>): Promise<T>;
   exclusive<T>(work: () => Promise<T>): Promise<T>;
   settings(): { cardFolder: string; inboxFolder: string; taskOverviewPath: string };
@@ -107,14 +114,56 @@ export interface PilePort {
   language(): Locale;
 }
 
+export interface AssignmentPort {
+  retained?(id: string): boolean;
+  destination(tag: string): import('../engine/assignment').Destination;
+  overviewSaved?(path: string, expected: string | null): Promise<boolean>;
+  overview(path: string): Promise<string | null>;
+  apply(action: import('../engine/assignment').AssignmentAction, destination: import('../engine/assignment').Destination, guard: () => boolean): Promise<void>;
+}
+
+export interface MemoryReceipt {
+  id: string;
+  time: string;
+  saved?(): boolean;
+  laterRule?: boolean;
+  edit?: Pick<import('../engine/memory-patch').MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
+}
+
+export interface Owned { section: string; line: number; raw: string; day: string; id: string }
+
+export interface MemoryPort {
+  path(day?: string): string;
+  inspect?(path: string): { file: object | null; note: ReturnType<BotHost['note']> } | undefined;
+  read(path: string, grant: string): Promise<string | null>;
+  log(row: import('../engine/journal').JournalEvent): Promise<void>;
+  batchLimit?: number;
+  submit(path: string, grant: string, edit: import('../engine/memory-patch').MemoryEdit, snapshot: string | null, check?: () => boolean,
+    created?: (file: object) => void): Promise<string>;
+  owned?(grant: string): Owned[];
+  settle?(): Promise<void>;
+  fileVersion?(path: string): string | undefined;
+  identify?(path: string, id: string, valid: () => boolean,
+    remember: (undo: import('../engine/project-note').ProjectIdUndo) => void): Promise<boolean | 'check'>;
+  device?(): string;
+  persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
+  sourceStamp?(path: string): string | undefined;
+  source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
+  receipts(grant: string): MemoryReceipt[];
+  failures?(path: string, grant: string, current: string | null): MemoryReceipt[];
+  retry?(id: string, path: string, grant: string, current: string | null, check: () => boolean): Promise<boolean>;
+  undo(id: string): Promise<boolean>;
+  folder(path: string): Promise<void>;
+}
+
 export interface BotHost {
   followFile?(path: string): { file: object; revision: string } | undefined;
   ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
   pile?: PilePort;
   handoffPreview?(row: import('../engine/assignment').Row, kind: 'relay' | 'proactive'): Promise<void>;
-  assignment?: import('./delegate').AssignmentPort;
-  memory?: import('./memory').MemoryPort;
+  assignment?: AssignmentPort;
+  memory?: MemoryPort;
   ui?: ViewHost;
   /** Only resolve a recorded overview or assignment row. The main task snapshot omits completed rows. */
   checkedChild?(path: string, line: number): string | undefined;

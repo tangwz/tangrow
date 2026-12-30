@@ -162,8 +162,6 @@ function wiring(source: string): number {
 
 // R3. navigator.locks and one yield while searching. Everything else goes through BotHost.
 const BROWSER_USES: Record<string, number> = { 'bot/window-lock.ts': 1, 'bot/tools.ts': 1 };
-// R4. BotHost should describe what the core needs without knowing the core's own modules.
-const HOST_TYPES = ['bot/delegate', 'bot/memory', 'bot/pile', 'bot/pile-queue'];
 // R5. The storage layer. A new group of records gets its own file here.
 const STORAGE = ['briefs', 'budget', 'database', 'drafts', 'facts', 'first', 'focus', 'follow-up', 'journal', 'piles', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
 // Move these behind the storage layer. Do not add another direct user.
@@ -193,7 +191,7 @@ const LOCAL_KEYS: Record<string, string> = {
   'bot/project-history.ts key(name)': 'left behind today, to be settled in the cleanup step'
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
-const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.ts': 467, 'bot/setup.ts': 451,
+const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 621, 'bot/facts.ts': 466, 'bot/setup.ts': 451,
   'bot/view/memory.ts': 542, 'bot/view/panel.ts': 529,
   'bot/view/question.ts': 740 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.
@@ -223,7 +221,8 @@ function audit(files: Map<string, Shape>, wired: number) {
     if (file !== 'bot/entry.ts') listed('R2', file, imports.filter(name => /^bot\/view(?:\/|$)/.test(name)), []);
     listed('R3', file, file === 'bot/host.ts' ? item.runtime.filter(name => name === 'obsidian') : imports.filter(name => name === 'obsidian'), []);
     capped('R3', file, item.browser.length, BROWSER_USES[file] ?? 0);
-    if (file === 'bot/host.ts') listed('R4', file, imports.filter(name => name.startsWith('bot/')), HOST_TYPES);
+    // R4. BotHost describes what the core needs without knowing the core's own modules.
+    if (file === 'bot/host.ts') listed('R4', file, imports.filter(name => name.startsWith('bot/')), []);
     capped('R6', file, item.hostUi, HOST_UI[file] ?? 0);
     listed('R8', file, item.runtime.filter(name => name.startsWith('engine/')), ENGINE_MODULES);
   }

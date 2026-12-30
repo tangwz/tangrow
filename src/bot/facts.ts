@@ -10,7 +10,7 @@ import { decision } from './intent';
 import { accessibleProject } from './access';
 import { archivedProjectNames, openProjectFields, projectFingerprint, projectMarker, projectReference, sameProjectId } from './project-history';
 import type { Brief } from './brief';
-import type { BotHost } from './host';
+import type { BotHost, Owned } from './host';
 import type { JournalCapture } from './journal-log';
 import { running } from './gate';
 import { schedule } from './scheduler';
@@ -44,7 +44,6 @@ export interface Ledger {
     predecessors?: Record<string, Position>;
   };
 }
-export interface Owned { section: string; line: number; raw: string; day: string; id: string }
 
 // Repetition can offer a preview. It never authorizes changing a rule.
 export function suggestRule(text: string) {
