@@ -163,7 +163,7 @@ function wiring(source: string): number {
 // R3. navigator.locks and one yield while searching. Everything else goes through BotHost.
 const BROWSER_USES: Record<string, number> = { 'bot/window-lock.ts': 1, 'bot/tools.ts': 1 };
 // R5. The storage layer. A new group of records gets its own file here.
-const STORAGE = ['briefs', 'budget', 'database', 'drafts', 'facts', 'first', 'focus', 'follow-up', 'journal', 'piles', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
+const STORAGE = ['access', 'briefs', 'budget', 'database', 'drafts', 'facts', 'first', 'focus', 'follow-up', 'journal', 'piles', 'splits', 'threads'].map(name => 'bot/storage/' + name + '.ts');
 // Move these behind the storage layer. Do not add another direct user.
 const DATABASE_USERS = ['host', 'store'].map(name => 'bot/' + name + '.ts');
 // These only use the database object to keep one queue per database. They may not open a transaction.
@@ -177,6 +177,7 @@ const ENGINE_MODULES = ['assignment', 'chat', 'context', 'context-rules', 'decis
 // The engine's IndexedDB tangrow:history:v1:<vault> is outside loadLocal/saveLocal.
 // Removal replaces local/current with an empty generation. Its database name,
 // sole key and removal contract are checked in bot-local-history.test.ts.
+// tangrow:bot-access:v1:<vault> keeps only digests after a removal. See bot-access-restart.test.ts.
 const LOCAL_KEYS: Record<string, string> = {
   'bot/store.ts KEY': 'cleared last by clear()',
   'bot/store.ts SCHEDULE_KEY': 'cleared by clear()',

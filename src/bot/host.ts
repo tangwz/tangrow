@@ -160,7 +160,16 @@ export interface MemoryPort {
   folder(path: string): Promise<void>;
 }
 
+/** Remembers across a kill of the app which permissions and pauses the user has already replaced. */
+export interface AccessRecord {
+  /** Tighter: the state before this change must never apply again. */
+  keep(key: string, before: unknown, now: unknown, tighter: boolean): void;
+  /** Resolves once every change so far is on disk. */
+  kept(): Promise<void>;
+}
+
 export interface BotHost extends Partial<AppPort> {
+  accessRecord?: AccessRecord;
   followFile?(path: string): { file: object; revision: string } | undefined;
   ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;
