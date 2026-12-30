@@ -3,7 +3,15 @@ import type { BotHost } from '../host';
 import { deleteWaiting, getLatest, getWaiting } from './briefs';
 import { withStore, type SharedTransaction } from './database';
 
-interface Retry { reason: 'local-files'; from: string; scope: string; due: number; claim?: string }
+export interface Retry {
+  reason: 'local-files' | 'network';
+  from: string;
+  scope: string;
+  /** Earliest local retry, or the start of the failed network request. */
+  due: number;
+  offline?: true;
+  claim?: string;
+}
 interface Usage {
   used: number; knowledge: number; brief: boolean; reservation?: string; tokens?: number; reported?: number;
   retry?: Retry; retried?: true; manual?: true;

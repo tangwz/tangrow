@@ -3,7 +3,7 @@ import { providerUsage } from '../engine/providers/usage';
 import type { ProviderUsage } from '../engine/providers/types';
 import { removeWaiting } from './storage/briefs';
 import type { SharedTransaction } from './storage/database';
-import { changeRetry, changeUsage, measured, refundBudget, takeWaitingBrief, updateBudget } from './storage/budget';
+import { changeRetry, changeUsage, measured, refundBudget, takeWaitingBrief, updateBudget, type Retry } from './storage/budget';
 import type { Waiting } from './brief-waiting';
 import { readGrant } from './gate';
 
@@ -51,7 +51,8 @@ async function ledger(host: BotHost, day: string, reserve?: Reservation) {
 export async function budget(host: BotHost, day: string, reserve?: Reservation) {
   const { usage, previous, granted } = await ledger(host, day, reserve);
   const retry = !previous.brief && usage.brief && !usage.retried && !usage.manual && usage.retry;
-  const pending = retry && retry.reason === 'local-files' && retry.from && retry.from === usage.reservation && retry.claim === undefined
+  const pending = retry && (retry.reason === 'local-files' || retry.reason === 'network')
+    && retry.from && retry.from === usage.reservation && retry.claim === undefined
     && Number.isSafeInteger(retry.due) && retry.due > 0 ? retry : undefined;
   return { used: usage.used + previous.count, knowledge: usage.knowledge, brief: usage.brief || previous.brief, granted,
     ...(pending ? { pending } : {}) };
@@ -61,7 +62,8 @@ export async function budget(host: BotHost, day: string, reserve?: Reservation) 
 // is single-use even if preparation is interrupted or no longer eligible.
 type RetryAction =
   | { kind: 'manual' }
-  | { kind: 'record'; from: string; scope: string; due: number }
+  | ({ kind: 'record' } & Omit<Retry, 'claim'>)
+  | { kind: 'offline'; from: string }
   | { kind: 'claim'; from: string; claim?: string };
 
 export async function updateBriefRetry(host: BotHost, day: string, action: RetryAction, current: () => boolean) {
@@ -76,10 +78,14 @@ export async function updateBriefRetry(host: BotHost, day: string, action: Retry
     } else if (!value.brief || value.retried || action.from !== value.reservation) return false;
     else if (action.kind === 'record') {
       if (value.retry) return false;
-      value.retry = { reason: 'local-files', from: action.from, scope: action.scope, due: action.due };
+      const { reason, from, scope, due, offline } = action;
+      value.retry = { reason, from, scope, due, ...(offline && { offline }) };
     } else {
       if (!value.retry || value.retry.from !== action.from || value.retry.claim !== undefined) return false;
-      if (action.claim) value.retry.claim = action.claim;
+      if (action.kind === 'offline') {
+        if (value.retry.reason !== 'network' || value.retry.offline) return false;
+        value.retry.offline = true;
+      } else if (action.claim) value.retry.claim = action.claim;
       else delete value.retry;
     }
     updated = !value.manual;

@@ -69,8 +69,13 @@ export type ProviderErrorCode =
 
 /** Errors every adapter maps to, so the engine can show actionable messages without provider knowledge. */
 export class ProviderError extends Error {
-  constructor(readonly code: ProviderErrorCode, message: string, readonly retryable = false) {
+  // The shared network code also covers HTTP responses and failed local processes.
+  readonly networkSource?: 'transport' | 'http' | 'agent' | 'unknown';
+
+  constructor(readonly code: ProviderErrorCode, message: string, readonly retryable = false,
+    source: ProviderError['networkSource'] = 'transport') {
     super(message);
     this.name = 'ProviderError';
+    if (code === 'network') this.networkSource = source;
   }
 }

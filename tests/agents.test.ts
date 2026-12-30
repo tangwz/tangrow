@@ -43,6 +43,7 @@ async function rejectsWith(promise: Promise<unknown>, code: ProviderErrorCode, r
   await assert.rejects(promise, (error: unknown) => {
     assert.ok(error instanceof ProviderError, String(error));
     assert.equal(error.code, code, error.message);
+    if (code === 'network') assert.equal(error.networkSource, 'agent');
     if (retryable !== undefined) assert.equal(error.retryable, retryable);
     return true;
   });
@@ -85,6 +86,8 @@ test('Claude Code failures map to the shared error codes', async () => {
     [{ code: 1, stdout: JSON.stringify({ is_error: true, result: 'Claude usage limit reached. Your limit will reset at 5pm' }), stderr: '' }, 'rate-limit', true],
     [{ code: 1, stdout: '', stderr: 'There\'s an issue with the selected model (claude-x). It may not exist or you may not have access to it. model claude-x not found' }, 'unsupported-model', false],
     [{ code: 0, stdout: JSON.stringify({ is_error: false, result: 'done' }), stderr: '' }, 'invalid-output', false],
+    [{ code: 0, stdout: 'malformed reply', stderr: '' }, 'invalid-output', false],
+    [{ code: 0, stdout: 'Not logged in', stderr: '' }, 'auth', false],
     [{ code: null, stdout: '', stderr: '', timedOut: true }, 'network', true],
     [{ code: 2, stdout: 'garbage', stderr: 'segfault' }, 'network', true],
     [new Error('spawn ENOENT'), 'agent-missing', false]

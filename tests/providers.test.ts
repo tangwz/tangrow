@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
+import { Anthropic } from '../src/ai-client';
 import { describeError } from '../src/i18n';
 import test, { type TestContext } from 'node:test';
-import { AnthropicProvider } from '../src/engine/providers/anthropic';
+import { anthropicError, AnthropicProvider } from '../src/engine/providers/anthropic';
 import { createProvider, type ProviderConfig } from '../src/engine/providers/factory';
 import { OpenAiCompatibleProvider, rejectsJsonSchema, validateEndpoint, type HttpRequest, type HttpResponse, type OpenAiCompatibleOptions } from '../src/engine/providers/openai-compatible';
 import { PROVIDER_PRESET_IDS, PROVIDER_PRESETS, providerSecretId, readProviderModel } from '../src/engine/providers/presets';
@@ -285,6 +286,27 @@ test('OpenAI-compatible errors map to provider error codes', async () => {
   }
   const sameHost = stubTransport((req) => ({ ...completion(JSON.stringify(answer)), url: req.url }));
   assert.deepEqual((await openAi({ transport: sameHost.transport }).generate(request())).json, answer);
+});
+
+test('transport failures are distinct from HTTP responses and unknown errors, even when retryable', async () => {
+  for (const response of [new Error('offline'), { status: 400, text: 'too long' }, { status: 503, text: 'unavailable' }]) {
+    const { transport } = stubTransport(response);
+    await assert.rejects(openAi({ transport }).generate(request()), {
+      code: 'network', networkSource: response instanceof Error ? 'transport' : 'http'
+    });
+  }
+  assert.equal(new ProviderError('network', 'offline').networkSource, 'transport');
+  assert.equal(anthropicError(new Anthropic.APIConnectionError({})).networkSource, 'transport');
+  assert.equal(anthropicError(Anthropic.APIError.generate(529, {}, 'busy', new Headers())).networkSource, 'http');
+  assert.equal(anthropicError(new Error('offline')).networkSource, 'unknown');
+});
+
+test('Anthropic SDK connection and HTTP timeouts all report a timeout', () => {
+  for (const failure of [new Anthropic.APIConnectionTimeoutError(), ...[408, 504].map(status =>
+    Anthropic.APIError.generate(status, {}, 'timeout', new Headers()))]) {
+    const error = anthropicError(failure);
+    assert.deepEqual([error.code, error.retryable, error.networkSource], ['timeout', true, undefined]);
+  }
 });
 
 test('aborting discards a pending OpenAI-compatible result without waiting for the request', async () => {

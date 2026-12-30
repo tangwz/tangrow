@@ -132,7 +132,7 @@ function workBuddyNeedsLogin(text: string): boolean {
 
 /** Maps the text of a CLI failure to the shared error codes (16.2 point 5). */
 function agentFailure(label: string, text: string, timedOut = false): ProviderError {
-  if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true);
+  if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true, 'agent');
   const lower = text.toLowerCase();
   const workBuddy = label === AGENT_PRESETS.workbuddy.label;
   const doubao = label === AGENT_PRESETS['doubao-cli'].label;
@@ -154,7 +154,7 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   if (/model .*(not (found|supported|available))|not supported when using|invalid model|unknown model|unsupported model/u.test(lower)) {
     return new ProviderError('unsupported-model', `${label} cannot use this model. Choose another model in Tangrow settings.`);
   }
-  return new ProviderError('network', `${label} stopped with an error. Try again.`, true);
+  return new ProviderError('network', `${label} stopped with an error. Try again.`, true, 'agent');
 }
 
 async function locateOrThrow(host: AgentHost, agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch> {
@@ -222,9 +222,13 @@ export class ClaudeCodeProvider implements Provider {
       // The process may have printed its final usage before closing in response to a stop.
       if (req.signal.aborted) throw aborted();
       if (failed) {
-        throw agentFailure(label, `${typeof reply?.result === 'string' ? reply.result : ''}\n${result.stderr}\n${reply ? '' : result.stdout}`, result.timedOut);
+        const error = agentFailure(label, `${typeof reply?.result === 'string' ? reply.result : ''}\n${result.stderr}\n${reply ? '' : result.stdout}`, result.timedOut);
+        // Empty or malformed output from a successful process is a bad reply, even offline.
+        // Preserve explicit diagnostics such as a login prompt or usage limit.
+        const malformed = !reply && result.code === 0 && !result.timedOut;
+        if (!malformed || error.code !== 'network') throw error;
       }
-      if (reply.structured_output === undefined || reply.structured_output === null) {
+      if (reply?.structured_output === undefined || reply.structured_output === null) {
         throw new ProviderError('invalid-output', `${label} answered without the expected structured result. Update it, or choose another model.`);
       }
       return { json: reply.structured_output, usage };

@@ -115,7 +115,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   syncWriting();
   note(previous, t('Requires access to memory and logs, plus logging. The log records structured values, including replaced values. Briefs can process verified events. Your rules still require confirmation.'));
   const automatic = actions.automatic === undefined ? undefined : check(switches,
-    t('Allow one automatic brief per day on this computer using the selected connection and sources. This uses your AI quota.'),
+    t('Allow one automatic brief per day on this computer using the selected connection and sources. Both the first attempt and a possible retry can use your AI quota.'),
     actions.automatic, synchronize);
   if (automatic) note(switches, t('Default time: 08:30. You can change it or pause in Bot settings. If logging is enabled, preparing a brief records a local event.'));
   const follow = actions.follow === undefined ? undefined : check(switches,

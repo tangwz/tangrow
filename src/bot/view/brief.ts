@@ -211,7 +211,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const recorded = daily?.count ?? 0;
     const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
     const state = JSON.stringify([bot.followUps.actions?.last, receipt, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryReason, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     clearExpiry?.();
@@ -299,7 +299,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
-      note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
+      note(parent, unfinishedBrief(briefs.retryReason, t, bot.grants?.connection)).setAttribute('role', 'status');
     } else if (showEmpty) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });

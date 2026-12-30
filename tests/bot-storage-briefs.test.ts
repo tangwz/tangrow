@@ -21,7 +21,7 @@ const samples = JSON.parse(readFileSync('tests/fixtures/bot-brief-records.json',
 const latest = samples.latest![0]![1] as Brief;
 const waiting = samples.waiting![0]![1] as Waiting;
 const { day, consent } = latest;
-const { retry } = samples.pending![1]![1] as { retry: { from: string; scope: string; due: number } };
+const { retry } = samples.pending![1]![1] as { retry: { reason: 'local-files'; from: string; scope: string; due: number } };
 const { claim } = (samples.claimed![1]![1] as { retry: { claim: string } }).retry;
 const { reservation } = samples.retried![1]![1] as { reservation: string };
 const active = () => true;
@@ -35,6 +35,8 @@ const read = 'readonly default', write = 'readwrite strict';
 const restore = [read + ' get latest get waiting', write + ' get first-steps'];
 const ledger = write + ' get usage get budget';
 const retryRead = write + ' get latest get budget';
+const manualRead = write + ' get budget';
+const manualOnly: Row = [['budget', day], { used: 0, knowledge: 0, brief: false, manual: true }];
 const delivery = write + ' get budget get waiting';
 const queued = ' delete waiting put latest delete first-focus get first-steps put journal';
 const stage = queued + ' put first-steps';
@@ -167,22 +169,23 @@ test('manual delivery rolls back a failed log stage, retries atomically and clea
   const save = log.stage;
   log.stage = (...args) => { save(...args); throw new Error('disk'); };
   await assert.rejects(briefs.refresh(), /disk/);
-  assert.deepEqual(await check(...prepare, write + queued), rows);
+  // A manual attempt cancels automatic retries even if the delivery later rolls back.
+  assert.deepEqual(await check(manualRead + ' put budget', ...prepare, write + queued), [...rows, manualOnly]);
   log.stage = save;
   assert.equal(await briefs.refresh(), 'prepared');
-  const saved = await check(...prepare, write + stage, write + ' get first-steps');
+  const saved = await check(manualRead, ...prepare, write + stage, write + ' get first-steps');
   const result = saved[2]![1] as Brief;
   const expected = structuredClone(latest);
   delete expected.unread;
   delete expected.tasks[0]!.completed;
   expected.planId = result.planId;
   expected.first!.version = result.first!.version;
-  assert.deepEqual(saved.slice(1), [[['brief', 'first-steps'], [expected.first]], [['brief', 'latest'], expected]]);
+  assert.deepEqual(saved.slice(1), [[['brief', 'first-steps'], [expected.first]], [['brief', 'latest'], expected], manualOnly]);
   assert.equal((saved[0]![1] as { event: string }).event, 'brief');
   tasks.length = 0;
   assert.equal(await briefs.refresh(), 'empty');
   assert.equal(state.requests, 2);
-  assert.deepEqual(await check(write + ' delete waiting delete latest', write + ' get first-steps'), saved.slice(0, 2));
+  assert.deepEqual(await check(manualRead, write + ' delete waiting delete latest', write + ' get first-steps'), [...saved.slice(0, 2), manualOnly]);
 });
 
 test('a waiting copy can only be removed by its id, and a manual result wins even over a matching retry', async t => {
@@ -365,9 +368,9 @@ test('restore, markRead, answerCompletion and refresh keep their distinct consen
   await briefs.answerCompletion(task.key, task.raw, task.completed!, false);
   assert.deepEqual(await check('readwrite default get latest'), samples.latest);
   state.approved = true;
-  whileOpening(withdraw, 4);
+  whileOpening(withdraw, 5); // Manual cancellation precedes the three source reads.
   assert.equal(await briefs.refresh(), undefined);
-  assert.deepEqual(await check(...Array(3).fill(read + ' get first-focus'), write), samples.latest);
+  assert.deepEqual(await check(manualRead + ' put budget', ...Array(3).fill(read + ' get first-focus'), write), [...samples.latest!, manualOnly]);
 });
 
 test('admission, retry and delivery still check eligibility after the reads are queued', async t => {

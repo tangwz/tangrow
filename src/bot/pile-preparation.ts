@@ -6,6 +6,7 @@ import type { BotHost, PilePort } from './host';
 import { readBatches, releaseBatches, usedVersion } from './storage/piles';
 import type { Schedule } from './scheduler';
 import { requestWithUsage, type budget } from './budget';
+import { retryDue } from './brief-access';
 import { plan, type PlanInput } from './work-plan';
 import type { Batch } from './piles';
 import { matchesRoute } from './connections';
@@ -61,7 +62,7 @@ export function pilePlan(clock: NonNullable<BotHost['automatic']>, settings: Sch
   name = batch.id, usage?: Awaited<ReturnType<typeof budget>>, brief = false) {
   const { day } = batch;
   const now = clock.now().getTime();
-  const retry = usage?.pending?.due;
+  const retry = retryDue(clock, usage?.pending);
   const pile = { id: name, kind: 'pile' as const, sourceDay: queue.through };
   const desktop = clock.desktop(), quiet = !!usage && clock.quiet();
   const empty = { used: 0, knowledge: 0 };

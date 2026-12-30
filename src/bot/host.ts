@@ -188,7 +188,9 @@ export interface BotHost extends Partial<AppPort> {
     now(): Date;
     desktop(): boolean;
     quiet(): boolean;
-    watch(tick: () => void): () => void;
+    online?(): boolean | undefined;
+    reconnectedAt?(): number | undefined;
+    watch(tick: () => void, network?: boolean): () => void;
   };
   chats?: {
     has(id: string): boolean;
