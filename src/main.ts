@@ -377,14 +377,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
     ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
-      // Do not wait on the split lock while holding the engine queue.
-      return this.engine.saveRecord(record).then(() => {
-        const bot = this.bot;
-        if (!bot?.taskAccess()) return;
-        void bot.splits.restore().catch(() => {});
-        void bot.delegate.syncSchedules().catch(() => {});
-        void bot.briefs.first.restore().catch(() => {});
-      });
+      const { taskChangeSaved }: typeof import('./bot-host/engine-hooks') = require('./bot-host/engine-hooks');
+      return this.engine.saveRecord(record).then(() => taskChangeSaved(this.bot));
     }
     return this.engine.saveRecord(record);
   });
@@ -471,53 +465,17 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.localHistory = restored.history;
       this.engine.history = restored.history;
       engineData = restored.engine;
-      // Without these hooks the engine never presents, resumes or undoes a Bot record, as in the release build.
       if (!restored.history.verified) break ownerBot;
-      this.engine.verifyOnly = restored.history.held.bind(restored.history);
-      this.engineHost.allowProjectCompletion = (path, consent, fields) => this.alive && this.access.canUse()
-        && !!this.bot?.allowsCompletion(path, consent, fields);
-      this.engineHost.allowRelaySchedule = original => !!this.bot?.relays.canScheduleLine(original);
-      this.engineHost.allowBriefPlan = (consent, edit) => edit.kind === 'date' && edit.marker === '⏳'
-        && !!edit.date && !!this.bot?.allowsPlan(edit.date, consent);
-      this.engineHost.factWritten = (id, version) => this.bot?.facts.written(id, version);
-      this.engineHost.factUndo = async (...args) => this.bot?.facts.undoGuard(...args);
-      this.engineHost.allowFact = change => !!this.bot?.facts.allows(change);
-      this.engineHost.allowProjectRename = change => !!this.bot?.renames.allows(change);
-      this.engineHost.projectRenameWritten = (change, version) => this.bot?.renames.written(change, version);
-      this.engineHost.memoryUndoGrant = () => this.bot?.access(false);
-      this.engineHost.journal = () => this.bot?.memory.logs.capture();
-      this.engineHost.allowMemory = (path, content, grant, journal) => {
-        if (!this.alive || !grant || this.bot?.access(journal) !== grant || !hasValidSupportFolder(this.settings)) return false;
-        const { supportFolder, ...rules } = this.engineExclusions();
-        if (!supportFolder || !path.startsWith(supportFolder + '/')) return false;
-        const name = path.slice(supportFolder.length + 1);
-        if (!(journal ? /^Bot (?:log|日志)\/\d{4}-\d\d-\d\d\.md$/u : /^Bot (?:memory|记忆)\.md$/u).test(name)) return false;
-        const { fields } = this.engineHost.split(content ?? '');
-        if (content && /^---[ \t]*\r?\n/u.test(content) && (!fields || !journal)) return false;
-        return !exclusionReason(path, fields, rules);
-      };
-      // Keep failed task drafts out of every snapshot, even the next queued unload flush.
-      this.engineHost.saveTaskEdit = (stage, rollback) => {
-        const queue = this.persistenceCoordinator();
-        const save = queue.tail.then(async () => {
-          if (!this.alive || queue.owner !== this.persistenceOwner) throw new Error('Tangrow could not complete this action.');
-          stage();
-          try { await this.saveSnapshot('bot'); }
-          catch (error) { rollback(); throw error; }
-        });
-        queue.tail = save.catch(() => undefined);
-        this.writes = save;
-        return save;
-      };
+      const { installEngineHooks }: typeof import('./bot-host/engine-hooks') = require('./bot-host/engine-hooks');
+      installEngineHooks({
+        engine: this.engine, host: this.engineHost, history: restored.history, settings: () => this.settings,
+        alive: () => this.alive, canUse: () => this.access.canUse(), bot: () => this.bot,
+        engineExclusions: () => this.engineExclusions(), exclusionReason, hasValidSupportFolder,
+        queue: () => this.persistenceCoordinator(), owner: this.persistenceOwner,
+        saveBot: () => this.saveSnapshot('bot'), saving: save => { this.writes = save; }
+      });
       this.editTaskDialog = (id, change) => editTaskDialog(Modal, Notice, taskDates, this.app, this.engine, id, change,
         this.settings.laterTag, key => this.t(key), { subscribe: listener => this.subscribe(listener), refresh: () => this.notify() });
-      this.engineHost.laterTag = () => this.settings.laterTag;
-      this.engineHost.allowTaskEdit = (path, content) => {
-        if (!this.alive || !this.bot?.taskAccess()) return false;
-        const { fields } = this.engineHost.split(content);
-        if (fields === null && /^---[ \t]*\r?\n/u.test(content)) return false;
-        return !exclusionReason(path, fields, this.engineExclusions());
-      };
     }
     this.engine.load(engineData);
     if (!hasValidSupportFolder(this.settings)) {
@@ -742,11 +700,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     // Claudian announces every finished turn; only the session a workflow was sent to matters here.
     this.registerEvent((this.app.workspace as unknown as { on(name: string, callback: (event: { sessionId?: string }) => void): EventRef })
       .on(CLAUDIAN_TURN_ENDED, (event) => { void this.finishWorkflow(event?.sessionId); }));
-    ownerBot: if (this.bot?.established && this.engine.changeSets().some(e => e.record.taskId === 'edit-task' && ['applying', 'undoing'].includes(e.record.state))) {
-      const wake = () => this.engine.wakeTasks?.();
-      this.registerEvent(this.app.metadataCache.on('resolved', wake));
-      this.registerEvent(this.app.metadataCache.on('changed', wake));
-      this.registerEvent(this.app.workspace.on('layout-change', wake));
+    ownerBot: if (this.bot?.established) {
+      const { resumeTaskChanges }: typeof import('./bot-host/engine-hooks') = require('./bot-host/engine-hooks');
+      resumeTaskChanges(this, this.engine);
     }
     this.registerEvent(this.app.workspace.on('window-open', (_workspaceWindow, win) => this.watchWindow(win)));
     if (typeof window !== 'undefined' && window.document) this.watchWindow(window);
