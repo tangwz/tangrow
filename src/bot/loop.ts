@@ -153,6 +153,16 @@ function searchBatchKey(calls: ToolCall[], results: ToolResult[]) {
   return JSON.stringify(calls.map((call, i) => JSON.stringify([call.query, call.note.toUpperCase(), results[i]?.text])).sort());
 }
 
+function nonemptyLines(text: string) {
+  return text.split('\n').map(line => line.trim()).filter(Boolean);
+}
+
+function unsupportedSearchEcho(block: ResultBlock, searchOutputLines: Set<string>) {
+  const lines = nonemptyLines(block.text);
+  return lines.every(line => searchOutputLines.has(line))
+    && lines.some(line => !block.evidence.some(source => source.quote.includes(line)));
+}
+
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   for (const block of json.blocks) {
@@ -267,8 +277,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
       if (answered && recovering && (outcome.dropped > rejectedBefore
         && outcome.blocks.every(block => !block.evidence.length)
-        || outcome.blocks.some(block => searchOutputLines.has(block.text)
-          && !block.evidence.some(source => source.quote.includes(block.text))))) {
+        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
@@ -297,9 +306,6 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const batch = selected?.every(path => outcome.read.some(part => part.path === path && part.how === 'full'))
         ? searchBatchKey(calls, pending) : undefined;
       if (batch !== undefined && batch === previousSearchBatch) recoveryRepliesLeft = 2;
-      if (batch !== undefined) {
-        for (const result of pending) for (const line of result.text.split('\n')) searchOutputLines.add(line.trim());
-      }
       previousSearchBatch = batch;
       const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
@@ -314,6 +320,13 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
           ? '指定笔记已完整提供。请只依据上面各段笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
           : 'The selected notes are fully provided. Answer using only the note text in all excerpts above with action="finish", calls=[]. If the requested fact is absent, say so first and identify the gap in missing. Quotes must be verbatim note text.' });
       } else {
+        if (selected) {
+          for (const [i, result] of pending.entries()) {
+            if (calls[i]?.tool === 'search') {
+              for (const line of nonemptyLines(result.text)) searchOutputLines.add(line);
+            }
+          }
+        }
         messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
         messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
           : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + footer });

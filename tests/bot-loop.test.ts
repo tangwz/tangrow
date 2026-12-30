@@ -199,6 +199,45 @@ test('recovery rejects a model echo of search results and unsupported quotes', a
   assert.deepEqual([noClaim.state, noClaim.blocks, noClaim.error], ['error', [], 'invalid-output']);
 });
 
+for (const mixed of [true, false]) {
+  test('recovery rejects a search echo from ' + (mixed ? 'a mixed search and read batch' : 'before the full read'), async () => {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+    const miss = search('absent');
+    const tail = read('N1', 6000);
+    const early = mixed ? [look(miss, tail)] : [look(miss), look(tail)];
+    const hit = look(search('Agenda'));
+    const echo = { action: 'finish', complete: false, blocks: [{ text: 'Nothing found.', evidence: [] }] };
+    const result = await f.run(...early, hit, hit, echo, finish({ note: 'N1', quote: 'TAIL42' }));
+    assert.match(f.sent[1]!, /Nothing found\./);
+    assert.match(f.history[early.length + 2]!, /TAIL42/);
+    assert.deepEqual([result.state, result.requests, result.blocks], ['done', early.length + 4, [
+      { text: 'Answer', evidence: [{ path: agenda, quote: 'TAIL42' }] }
+    ]]);
+  });
+}
+
+test('recovery rejects multiple search rows echoed as one block unless the note supports them', async () => {
+  const details = 'Work/Details.md';
+  const rows = ['N1 | Agenda | Work | 1970-01-01', 'N2 | Details | Work | 1970-01-01'];
+  const text = rows.join('\n');
+  const hit = look(search('alpha'));
+  const reply = (evidence: unknown[]) => ({ action: 'finish', complete: true, blocks: [{ text, evidence }] });
+  for (const quote of [text, rows[0]!, '']) {
+    const f = fixture();
+    f.scope.selected = [agenda, details];
+    f.files.set(agenda, 'alpha\n' + quote);
+    f.files.set(details, 'alpha');
+    const evidence = quote ? [{ note: 'N1', quote }] : [];
+    const result = await f.run(hit, hit, reply(evidence), reply(evidence));
+    assert.ok(f.sent[1]!.includes(text));
+    assert.deepEqual([result.state, result.blocks, result.error], quote === text
+      ? ['done', [{ text, evidence: [{ path: agenda, quote: text }] }], undefined]
+      : ['error', [], 'invalid-output']);
+  }
+});
+
 test('source revocation still blocks the selected-note finish request', async () => {
   const f = fixture();
   f.scope.selected = [agenda];
