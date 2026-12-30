@@ -130,6 +130,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   const briefs = bot.briefs;
   let clearExpiry: (() => void) | undefined;
   let expanded = false;
+  let assignmentContent = false;
   let loading = true;
   let feedback: 'empty' | 'failed' | 'timeout' | undefined;
   async function refresh() {
@@ -200,15 +201,17 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const notes = localNotes(local, t);
     const prior = approved && connected && page && bot.grants?.log ? bot.memory.previousLog() : undefined;
     const drafts = page && preparedDrafts(bot, page);
-    // The panel also renders returned assignments outside the brief, even after they were opened.
-    const returned = !page && bot.delegate?.enabled && bot.delegate.list.some(item => item.state === 'returned');
+    // Saving the last returned draft can leave its detail, undo preview or error open in this panel.
+    const hasAssignments = !page && bot.delegate?.enabled && (assignmentContent || bot.delegate.list.some(item => item.state === 'returned'));
+    const showEmpty = !page && !unfinished && !bot.followUps.actions?.last && !feedback && !busy && !hasAssignments
+      && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog;
     const batch = page && briefs.factBatch;
     const changes = prior && batch?.day === prior.date ? bot.facts?.count(batch) ?? 0 : 0;
     const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
     const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
     const state = JSON.stringify([bot.followUps.actions?.last, receipt, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
-      approved, connected, active, busy, briefs.held, pending, loading, feedback, returned, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+      approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryPending, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
     clearExpiry?.();
@@ -297,7 +300,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
       note(parent, unfinishedBrief(briefs.retryPending, t)).setAttribute('role', 'status');
-    } else if (!bot.followUps.actions?.last && !feedback && !busy && !returned && !highlights.length && !projects.length && !bot.piles?.screens.length && !bot.piles?.backlog) note(parent, t('No results yet.'));
+    } else if (showEmpty) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
       list.open = !page || priorities.length > 0;
@@ -369,7 +372,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (requested && !disposed && !feedback) void refresh();
     else render();
   });
-  return { render, destroy() {
+  return { render, showAssignments(visible: boolean) {
+    if (assignmentContent === visible) return;
+    assignmentContent = visible;
+    render();
+  }, destroy() {
     disposed = true;
     clearExpiry?.();
     summary.clear();

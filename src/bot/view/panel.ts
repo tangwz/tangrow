@@ -406,7 +406,7 @@ export class BotPanel {
         }
         this.results = results(brief ?? body.createDiv(), this.bot, t, () => this.show('consent'), action === 'prepare', day => this.show('memory', undefined, '', undefined, undefined, undefined, day),
           this.bot.delegate?.enabled ? (target, goal) => this.show('assigned', undefined, goal, undefined, target) : undefined);
-        if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true, undefined, undefined, () => this.show('main'));
+        if (this.bot.delegate?.enabled) this.releaseAssignments = assignments(body.createDiv(), this.bot, this.host, t, '', undefined, true, undefined, undefined, () => this.show('main'), this.results.showAssignments);
         break;
       }
       case 'assigned':

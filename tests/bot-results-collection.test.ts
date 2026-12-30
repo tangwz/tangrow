@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import type { Draft } from '../src/bot/drafts';
+import type { ViewHost } from '../src/bot/host';
+import { assignments } from '../src/bot/view/assignments';
+import { accessPanel, until } from './fixtures/bot-access-ui';
+
+async function collect(t: TestContext) {
+  const { bot, root, button, click, sent } = await accessPanel(t);
+  const service = bot.delegate;
+  const patch = { path: 'Work/Tasks.md', line: 0, tag: 'bot', original: '- [ ] Summary', after: '- [ ] Summary #bot' };
+  const draft: Draft = { id: 'summary', at: Date.now(), goal: 'Summary', state: 'returned', opened: true, changes: [], patch };
+  const output = { path: 'Inbox/Summary.md', body: 'Draft', sources: [], link: true, remove: true, done: false };
+  const list: Draft[] = [];
+  t.mock.getter(service, 'enabled', () => true);
+  t.mock.getter(service, 'list', () => list);
+  t.mock.method(service, 'collection', () => ({ patch, output, approve: async () => {
+    list[0] = { ...draft, state: 'filed', filed: output.path, collected: output, collectionId: 'collection' };
+    service.dispatchEvent(new Event('change'));
+  } }));
+  const unfile = t.mock.method(service, 'unfile', async () => { throw Error('Note edited'); });
+  click('Results');
+  // Empty disclosures inside a draft have their own hint. Check only the page-level message.
+  const empty = () => root.querySelectorAll('.tangrow-bot-note').some(el => el.text === 'No results yet.');
+  await until(empty, 'a genuinely empty Results page has a hint');
+  list.push(draft);
+  service.dispatchEvent(new Event('change'));
+  assert.equal(empty(), false);
+  click('Summary · Draft ready · Please review');
+  click('Review before saving');
+  click('Save to vault');
+  await until(() => !!button('Review undo'), 'saved assignment detail');
+  t.after(() => assert.deepEqual(sent, []));
+  return { bot, click, empty, root, unfile };
+}
+
+test('06 · Results keeps the empty hint out of the collection undo preview', async t => {
+  const { click, empty, root } = await collect(t);
+  click('Review undo');
+  assert.match(root.text, /Restore the task/);
+  assert.equal(empty(), false);
+});
+
+test('06 · Results keeps the empty hint out of an undo conflict until returning to the list', async t => {
+  const { bot, click, empty, root, unfile } = await collect(t);
+  click('Review undo');
+  click('Undo collection');
+  await until(() => root.text.includes('A created note may remain.'), 'undo conflict');
+  assert.equal(unfile.mock.callCount(), 1);
+  bot.briefs.dispatchEvent(new Event('change'));
+  assert.equal(empty(), false);
+  click('Assignment drafts');
+  assert.equal(bot.delegate.list[0]?.state, 'filed');
+  assert.equal(empty(), true);
+});
+
+test('06 · Results shows the empty hint again after leaving a saved detail with no visible drafts', async t => {
+  const { click, empty, unfile } = await collect(t);
+  assert.equal(empty(), false);
+  click('Review undo');
+  click('Cancel');
+  assert.equal(empty(), false);
+  click('Assignment drafts');
+  assert.equal(unfile.mock.callCount(), 0);
+  assert.equal(empty(), true);
+});
+
+async function showNextStep(t: TestContext) {
+  const { bot, click, empty, root } = await collect(t);
+  const saved = bot.delegate.list[0]!;
+  saved.relay = { row: saved.patch, next: { owner: 'done', text: '' }, version: 'one' };
+  t.mock.getter(bot.relays, 'list', () => [saved]);
+  click('Assignment drafts');
+  assert.match(root.text, /Is this task done\?/);
+  assert.equal(empty(), false);
+  return { bot, root, empty, relay: saved.relay };
+}
+
+test('06 · only a visible next step keeps a saved assignment on the Results list', async t => {
+  const { bot, root, empty, relay } = await showNextStep(t);
+  relay.hidden = true;
+  bot.delegate.dispatchEvent(new Event('change'));
+  assert.doesNotMatch(root.text, /Is this task done\?/);
+  assert.equal(empty(), true);
+});
+
+test('06 · hiding a next step leaves unrelated follow-up controls mounted', async t => {
+  const { bot, root, empty, relay } = await showNextStep(t);
+  const day = '2026-12-28';
+  t.mock.getter(bot.followUps, 'highlights', () => [{
+    path: 'Work/Tasks.md', line: 1, raw: '- [ ] Review', title: 'Review', list: 'today', linked: 0, id: 'review',
+    first: day, changed: day, since: day, moves: 0, reminder: day, history: []
+  }]);
+  bot.briefs.dispatchEvent(new Event('change'));
+  const follow = root.querySelectorAll('summary').find(el => el.text.startsWith('Local follow-ups'));
+  assert.ok(follow);
+  relay.hidden = true;
+  bot.delegate.dispatchEvent(new Event('change'));
+  assert.doesNotMatch(root.text, /Is this task done\?/);
+  assert.equal(empty(), false);
+  assert.ok(root.querySelectorAll('summary').includes(follow));
+});
+
+test('06 · an index-only refresh reports when a saved next step disappears or returns', async t => {
+  const { bot, root, relay } = await showNextStep(t);
+  const parent = root.createDiv() as unknown as HTMLElement;
+  let visible: boolean | undefined;
+  const release = assignments(parent, bot, {} as ViewHost, key => key, '', undefined, true, undefined, undefined,
+    undefined, value => { visible = value; });
+  t.after(release);
+  assert.equal(visible, true);
+  relay.hidden = true;
+  release.refresh();
+  assert.equal(visible, false);
+  relay.hidden = false;
+  release.refresh();
+  assert.equal(visible, true);
+});
