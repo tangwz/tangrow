@@ -37,6 +37,13 @@ export function candidates(host: BotHost, port: PilePort, auth: Authorization, q
   } : undefined };
 }
 
+export function permitted(host: BotHost, item: Prepared, port: PilePort) {
+  return item.readPaths.every(path => {
+    const note = host.note(path);
+    return note && !exclusionReason(path, note.fields, note.exclusions);
+  }) && item.proposal.changes.every(c => !exclusionReason(c.target, null, port.exclusions()));
+}
+
 export function reservedTargets(batches: Batch[]) {
   const reserved = new Set<string>();
   function reserveTargets(item: Prepared) {

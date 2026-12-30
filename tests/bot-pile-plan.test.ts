@@ -5,7 +5,9 @@ import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { budget } from '../src/bot/budget';
 import { createBot } from '../src/bot/entry';
 import type { BotHost, PilePort } from '../src/bot/host';
-import { changeSchedule, Scheduler, type Permit, type Schedule } from '../src/bot/scheduler';
+import { BriefPlan } from '../src/bot/brief-plan';
+import { changeSchedule, type Permit, type Schedule } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { withStore } from '../src/bot/storage/database';
 import { readBatches, readQueue, usedVersion } from '../src/bot/storage/piles';
 import { SCHEDULE_KEY, type Authorization } from '../src/bot/store';
@@ -486,7 +488,7 @@ for (const mode of ['success', 'retry', 'manual']) {
     const f = together();
     delete f.auth.automaticPile;
     const bot = createBot(f.host)!;
-    const checks = t.mock.method(Scheduler.prototype, 'tick');
+    const checks = t.mock.method(BriefPlan.prototype, 'tick');
     const events: string[] = [];
     for (const type of ['change', 'usage', 'held', 'active-change']) bot.briefs.addEventListener(type, () => events.push(type));
     const check = async (wake: () => void) => {
@@ -525,7 +527,7 @@ for (const mode of ['success', 'retry', 'manual']) {
 
 test('organizing can trigger one automatic brief exactly at its slot without a clock pulse', async t => {
   const f = together();
-  const checks = t.mock.method(Scheduler.prototype, 'tick');
+  const checks = t.mock.method(BriefPlan.prototype, 'tick');
   f.now.setHours(8, 29, 59, 999);
   f.bot.briefs.start();
   await until(() => checks.mock.callCount() > 0);
@@ -561,7 +563,7 @@ test('organizing never revives an automatic retry superseded by a manual refresh
   assert.equal(f.bot.briefs.unread, false);
 });
 
-test('a different window sees the brief charge but cannot tell the request is still running', async () => {
+test('a different window waits for the running brief before organizing either note', async () => {
   const f = together();
   const other = createBot(f.host)!;
   const entered = gate(), release = gate();
@@ -576,11 +578,16 @@ test('a different window sees the brief charge but cannot tell the request is st
   try {
     assert.ok((await f.usage()).brief);
     f.bot.start();
-    await f.finish();
+    for (let i = 0; i < 100; i++) await new Promise(resolve => setImmediate(resolve));
+    await f.port.preparing(async () => {});
     assert.ok(other.briefs.busy);
-    assert.deepEqual(f.sent, ['brief', first, second]);
-    assert.equal((await f.usage()).used, 3);
+    assert.deepEqual(f.started, []);
+    assert.deepEqual(f.sent, ['brief']);
+    assert.equal((await f.usage()).used, 1);
   } finally { release.open(); }
+  await f.finish();
+  assert.deepEqual(f.sent, ['brief', first, second]);
+  assert.equal((await f.usage()).used, 3);
   await until(() => other.briefs.unread);
 });
 
@@ -842,7 +849,7 @@ test('a brief retry more than a minute ahead after clock rollback never holds up
   f.bot.briefs.start();
   await until(() => f.bot.briefs.retryPending);
   f.now.setTime((await f.usage()).pending!.due - 60_001);
-  const checks = t.mock.method(Scheduler.prototype, 'tick');
+  const checks = t.mock.method(BriefPlan.prototype, 'tick');
   try {
     await f.start();
     await f.finish();
@@ -922,7 +929,7 @@ test('a stopped wait for the producer lock cannot resume after consent returns',
 test('a failed automatic check is not repeated for each note', async t => {
   const f = together();
   f.work.fail = true;
-  const checks = t.mock.method(Scheduler.prototype, 'tick');
+  const checks = t.mock.method(BriefPlan.prototype, 'tick');
   f.bot.briefs.start();
   await until(() => !!f.attempts.length);
   await f.start();
@@ -1206,7 +1213,7 @@ test('a revoked waiter never joins the producer queue again', async t => {
 for (const stage of ['delivered', 'charged elsewhere', 'clock won', 'reading tasks']) {
   test('one chance to start the brief outside both locks when ' + stage, { timeout: 3000 }, async t => {
     const f = together();
-    const checks = t.mock.method(Scheduler.prototype, 'tick');
+    const checks = t.mock.method(BriefPlan.prototype, 'tick');
     f.now.setHours(8);
     if (stage === 'delivered') await withStore(f.host, 'readwrite', store => {
       store.put({ day, consent: 'one', tasks: [] }, ['brief', 'latest']);

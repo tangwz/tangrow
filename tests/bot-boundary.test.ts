@@ -163,7 +163,7 @@ function wiring(source: string): number {
 // R1. These four already import each other. Do not add files or new groups.
 const KNOWN_CYCLE = ['bot/brief.ts', 'bot/first.ts', 'bot/follow-up.ts', 'bot/relay.ts'];
 // R3. navigator.locks and one yield while searching. Everything else goes through BotHost.
-const BROWSER_USES: Record<string, number> = { 'bot/facts.ts': 2, 'bot/split.ts': 2, 'bot/tools.ts': 1 };
+const BROWSER_USES: Record<string, number> = { 'bot/window-lock.ts': 1, 'bot/tools.ts': 1 };
 // R4. BotHost should describe what the core needs without knowing the core's own modules.
 const HOST_TYPES = ['bot/delegate', 'bot/memory', 'bot/pile', 'bot/pile-queue'];
 // R5. The storage layer. A new group of records gets its own file here.
@@ -171,7 +171,7 @@ const STORAGE = ['briefs', 'budget', 'database', 'drafts', 'facts', 'first', 'fo
 // Move these behind the storage layer. Do not add another direct user.
 const DATABASE_USERS = ['host', 'store'].map(name => 'bot/' + name + '.ts');
 // These only use the database object to keep one queue per database. They may not open a transaction.
-const QUEUE_OWNERS = ['bot/facts.ts', 'bot/split.ts'];
+const QUEUE_OWNERS = ['bot/window-lock.ts', 'bot/split.ts'];
 // R6. The core reaching for host.ui.
 const HOST_UI: Record<string, number> = { 'bot/briefs.ts': 5, 'bot/delegate.ts': 1, 'bot/drafts.ts': 1, 'bot/entry.ts': 2,
   'bot/follow-up.ts': 2, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
@@ -195,7 +195,7 @@ const LOCAL_KEYS: Record<string, string> = {
   'bot/project-history.ts key(name)': 'left behind today, to be settled in the cleanup step'
 };
 // R10. Files already over MAX_LINES may shrink but not grow.
-const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.ts': 477, 'bot/setup.ts': 451,
+const LONG_FILES: Record<string, number> = { 'bot/delegate.ts': 629, 'bot/facts.ts': 467, 'bot/setup.ts': 451,
   'bot/view/memory.ts': 542, 'bot/view/panel.ts': 529,
   'bot/view/question.ts': 740 };
 // R11. Bot wiring in main.ts, to be moved into an adapter.

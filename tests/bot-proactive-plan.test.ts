@@ -5,7 +5,8 @@ import { budget } from '../src/bot/budget';
 import { drafts, persist, type Draft } from '../src/bot/drafts';
 import { createBot } from '../src/bot/entry';
 import type { BotHost, PilePort } from '../src/bot/host';
-import { changeSchedule, Scheduler, type Schedule } from '../src/bot/scheduler';
+import { BriefPlan } from '../src/bot/brief-plan';
+import { changeSchedule, type Schedule } from '../src/bot/scheduler';
 import { withStore } from '../src/bot/storage/database';
 import { SCHEDULE_KEY, type Authorization } from '../src/bot/store';
 import { AgentSetupBlocked, ProviderError } from '../src/engine/providers/types';
@@ -280,7 +281,7 @@ for (const mode of ['success', 'retry', 'manual']) {
     const { bot, state, now } = f;
     const events: string[] = [];
     for (const name of ['change', 'usage', 'held', 'active-change']) bot.briefs.addEventListener(name, () => events.push(name));
-    const checks = t.mock.method(Scheduler.prototype, 'tick');
+    const checks = t.mock.method(BriefPlan.prototype, 'tick');
     const briefChecks = () => checks.mock.calls.filter(c => c.arguments[0] === 'brief');
     const check = async (pulse: () => void) => {
       const before = briefChecks().length;
@@ -386,7 +387,7 @@ test('a due brief gets one chance before a tag, even without a pulse', async t =
   for (const fail of [false, true]) {
     const f = fixture({ automaticBrief: true });
     f.now.setHours(8, 29, 59, 999);
-    const checks = t.mock.method(Scheduler.prototype, 'tick');
+    const checks = t.mock.method(BriefPlan.prototype, 'tick');
     f.bot.briefs.start();
     await until(() => checks.mock.callCount() === 1);
     await checks.mock.calls[0]!.result;
@@ -1212,7 +1213,7 @@ for (const when of ['leaving lock', 'finishing wait']) {
 
 test('clock checks before the brief slot keep running during a slow draft', { timeout: 3000 }, async t => {
   const f = fixture({ automaticBrief: true });
-  const checks = t.mock.method(Scheduler.prototype, 'tick');
+  const checks = t.mock.method(BriefPlan.prototype, 'tick');
   const briefChecks = () => checks.mock.calls.filter(c => c.arguments[0] === 'brief');
   const entered = gate(), release = gate();
   f.now.setHours(7);

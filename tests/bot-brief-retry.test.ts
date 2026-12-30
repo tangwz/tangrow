@@ -5,7 +5,7 @@ import { prepareBrief } from '../src/bot/brief';
 import { budget } from '../src/bot/budget';
 import { createBot } from '../src/bot/entry';
 import type { BotHost } from '../src/bot/host';
-import { Scheduler } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { withStore } from '../src/bot/storage/database';
 import { results } from '../src/bot/view/brief';
 import { translator } from '../src/bot/view/labels';

@@ -5,7 +5,8 @@ import { memoryContent, projectHeadingEdit, projectReferences, unlinkedProject, 
 import type { ProjectIdUndo } from '../engine/project-note';
 import type { MemoryChange } from '../engine/types';
 import { accessibleProject } from './access';
-import { headingGuard, serializeFacts } from './facts';
+import { headingGuard } from './facts';
+import { serializeFacts } from './window-lock';
 import type { BotHost } from './host';
 import { archivedProjectNames, openProjectFields, projectFingerprint, projectId, projectMarker, projectReference, retireProject, sameProjectId, watchProjectFiles } from './project-history';
 import { memoryProjects } from './setup';

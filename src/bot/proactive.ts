@@ -1,3 +1,4 @@
+import { otherBrief } from './brief-plan';
 import { tagged, type Row } from '../engine/assignment';
 import { scheduledDraft } from './relay';
 import { suspiciousTask } from './task-safety';
@@ -162,9 +163,14 @@ export class Proactive {
             && sameGrant(this.host, auth);
         };
         if (!clock.desktop() || clock.quiet() || !this.host.index().ready || this.delegate.busy) return;
-        let waiting = this.briefs.beforePile?.();
+        let waiting = await otherBrief(this.host, signal) ?? this.briefs.beforePile?.();
         if (waiting) return { wait: waiting, due: offered };
-        const previous = await this.delegate.snapshot(true);
+        if (!current() || clock.quiet() || !this.host.index().ready || this.delegate.busy) return;
+        const snapshot = this.delegate.snapshot(true, () => !waiting);
+        // A snapshot can itself wake a brief. Let it acquire the producer lock.
+        waiting = this.briefs.beforePile?.();
+        if (waiting) { void snapshot.catch(() => {}); return { wait: waiting, due: offered }; }
+        const previous = await snapshot;
         if (await this.piles.blocked()) return;
         await this.briefs.restore();
         waiting = this.briefs.beforePile?.();
@@ -206,7 +212,8 @@ export class Proactive {
         let steps = 0, stopped = false;
         const active = () => current() && !clock.quiet();
         const step: Automatic['step'] = async (item, version, committed) => {
-          if (missing || steps >= 6 || !active()) { stopped = true; throw new Error('Preparation deferred'); }
+          waiting = await otherBrief(this.host, signal);
+          if (missing || steps >= 6 || waiting || !active()) { stopped = true; throw new Error('Preparation deferred'); }
           steps++;
           const next = item?.sent === false ? crypto.randomUUID() : undefined;
           const charge = await budget(this.host, day, {
@@ -217,6 +224,7 @@ export class Proactive {
           if (charge.granted && next) { item.sent = true; committed(next); }
           if (!charge.granted || !active()) { stopped = true; throw new Error('Preparation deferred'); }
         };
+        const interrupt = this.interrupt;
         this.interrupt = undefined;
         this.briefs.afterPreparation = async ({ signal, day }) => {
           const stop = new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
@@ -235,7 +243,12 @@ export class Proactive {
             this.failed.set(rowKey(row.path, row.original), at);
             this.streak = { count: this.streak.count + 1, at };
           }
-          throw error;
+          if (!waiting) throw error;
+        }
+        if (waiting) {
+          this.briefs.afterPreparation = undefined;
+          this.interrupt = interrupt;
+          return { wait: waiting, due: offered };
         }
       });
       // Release the producer lock before starting or waiting for a brief.

@@ -4,7 +4,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import type { WorkspaceLeaf } from 'obsidian';
 import { createBot } from '../src/bot/entry';
 import type { BotHost, ViewHost } from '../src/bot/host';
-import { Scheduler } from '../src/bot/scheduler';
+import { Scheduler } from './bot-scheduler';
 import { ViewElement } from './fixtures/bot-view';
 
 // Results observes visibility, but the fixture has no layout or real viewport.
