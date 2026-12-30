@@ -99,7 +99,11 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
         // Give the ACP launcher and its helpers their own process group. Never signal Obsidian's group.
         const ownGroup = !!run.onLine && process.platform !== 'win32';
         try { child = node.childProcess.spawn(run.command, args, { cwd: run.cwd, env, stdio: 'pipe', windowsHide: true, detached: ownGroup }); }
-        catch (error) { reject(error); return; }
+        catch (error) {
+          if (run.timing) run.timing.completion = 'launch-error';
+          reject(error);
+          return;
+        }
         let stdout = '';
         let stderr = '';
         let timedOut = false;
@@ -136,10 +140,16 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
             // A helper can inherit the pipes and outlive the launcher, delaying Node's close event indefinitely.
             child.stdout?.destroy();
             child.stderr?.destroy();
-            complete(child.exitCode);
+            complete(child.exitCode, child.signalCode, 'force-stop');
           }, STOP_GRACE_MS);
         };
-        const timer = setTimeout(() => { timedOut = true; kill(); }, run.timeoutMs);
+        const deadline = run.timing && performance.now() + run.timeoutMs;
+        const timer = setTimeout(() => {
+          if (run.timing && deadline !== undefined && !closing)
+            run.timing.timeoutLateMs = Math.max(0, performance.now() - deadline);
+          timedOut = true;
+          kill();
+        }, run.timeoutMs);
         const onAbort = () => kill();
         run.signal.addEventListener('abort', onAbort, { once: true });
         shutdown?.addEventListener('abort', onAbort, { once: true });
@@ -153,7 +163,8 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
           shutdown?.removeEventListener('abort', onAbort);
           callback();
         };
-        const complete = (code: number | null) => finish(() => {
+        const complete = (code: number | null, exitSignal: NodeJS.Signals | null, completion: 'close' | 'force-stop') => finish(() => {
+          if (run.timing) Object.assign(run.timing, { completion, exitCode: code, exitSignal });
           if (shutdown?.aborted) { reject(aborted()); return; }
           if (failure) { reject(failure); return; }
           resolve({ code, stdout, stderr, ...(timedOut ? { timedOut } : {}) });
@@ -196,8 +207,13 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
           }
         });
         child.stderr?.on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk; });
-        child.on('error', (error) => finish(() => reject(error)));
-        child.on('close', complete);
+        let spawned = false;
+        if (run.timing) child.once('spawn', () => { spawned = true; });
+        child.on('error', (error) => finish(() => {
+          if (run.timing) run.timing.completion = spawned ? 'process-error' : 'launch-error';
+          reject(error);
+        }));
+        child.on('close', (code, exitSignal) => complete(code, exitSignal, 'close'));
         child.stdin?.on('error', () => undefined);
         if (stopped()) kill();
         else if (run.onLine) child.stdin?.write(run.input);

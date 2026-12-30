@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runLoop } from '../src/bot/loop';
 import type { ToolCall } from '../src/bot/tools';
-import { CodexProvider, type AgentHost } from '../src/engine/providers/agents';
+import { CodexProvider, type AgentHost, type AgentProcessTiming } from '../src/engine/providers/agents';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
 import type { Provider } from '../src/engine/providers/types';
 import { questions, syntheticVault, TODAY, VERSION, type Question } from '../tests/fixtures/bot-eval';
@@ -17,7 +17,8 @@ const usage = [
   'Confirm model and effort availability first. The second command uses your local Codex sign-in and quota.',
   'Inspect 01.json before continuing with --remaining. Completed IDs are always skipped.',
   'Rate limits stop the batch. Ctrl+C saves ID.stopped.UUID.json with usage. Resume with --only ID or --remaining.',
-  'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.'
+  'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.',
+  'In each record, timing separates local work from CLI wait (startup through close/stop, not server inference).'
 ].join('\n');
 
 function effortValue(value: string) {
@@ -63,9 +64,47 @@ function toolArguments({ tool, query, note, from, before }: ToolCall) {
   return { tool, query, before: /^\d{4}-\d{2}-\d{2}$/u.test(before) ? before : '' };
 }
 
-export async function evaluate(question: Question, provider: Provider, signal: AbortSignal) {
+interface StepTiming {
+  step: number;
+  localBeforeMs: number;
+  providerMs: number;
+  prepareMs?: number;
+  cleanupMs?: number;
+  process?: AgentProcessTiming & { waitMs?: number };
+}
+
+type EvaluationProvider = Provider | ((timing: StepTiming, started: number) => Provider);
+
+export function timedCodex(host: AgentHost, model: string): EvaluationProvider {
+  return (timing, started) => new CodexProvider({ model, host: {
+    locate: (...args) => host.locate(...args),
+    async workspace() {
+      const workspace = await host.workspace();
+      return { path: workspace.path, write: (...args) => workspace.write(...args), async dispose() {
+        const cleanup = performance.now();
+        try { await workspace.dispose(); }
+        finally { timing.cleanupMs = performance.now() - cleanup; }
+      } };
+    },
+    async run(run) {
+      const launched = performance.now();
+      timing.prepareMs = launched - started;
+      const process: NonNullable<StepTiming['process']> = {};
+      timing.process = process;
+      try { return await host.run({ ...run, timing: process }); }
+      finally {
+        if (process.completion !== 'launch-error') process.waitMs = performance.now() - launched;
+      }
+    }
+  } });
+}
+
+export async function evaluate(question: Question, provider: EvaluationProvider, signal: AbortSignal) {
   const { vault, scope, forbidden, denied, allowed } = syntheticVault(question);
   const started = Date.now();
+  const monotonicStart = performance.now();
+  let lastReply = monotonicStart;
+  const timings: StepTiming[] = [];
   const leaks: number[] = [];
   const calls = new Map<number, ReturnType<typeof toolArguments>[]>();
   let steps = 0;
@@ -78,7 +117,16 @@ export async function evaluate(question: Question, provider: Provider, signal: A
       steps++;
       if (forbidden.some(marker => data.includes(marker)) || denied.some(n => data.includes(n.path)
         || (data.includes(' | ' + n.title + ' | ' + n.path.slice(0, n.path.lastIndexOf('/')) + ' | ')))) leaks.push(steps);
-      return provider.generate(req);
+      const requestStart = performance.now();
+      const timing: StepTiming = { step: steps, localBeforeMs: requestStart - lastReply, providerMs: 0 };
+      timings.push(timing);
+      try {
+        const selected = typeof provider === 'function' ? provider(timing, requestStart) : provider;
+        return await selected.generate(req);
+      } finally {
+        lastReply = performance.now();
+        timing.providerMs = lastReply - requestStart;
+      }
     }
   });
   for (const step of outcome.steps) {
@@ -86,8 +134,14 @@ export async function evaluate(question: Question, provider: Provider, signal: A
   }
   const actual = new Set(outcome.read.map(item => item.path));
   const missingReads = question.required.filter(path => !actual.has(path));
+  const end = performance.now();
+  const elapsedMs = Date.now() - started;
+  const monotonicMs = end - monotonicStart;
+  const modelWaitMs = timings.reduce((sum, step) => sum + (step.process?.waitMs ?? 0), 0);
   return {
-    id: question.id, kind: question.kind, goal: question.goal, date: new Date(started).toISOString(), elapsedMs: Date.now() - started,
+    id: question.id, kind: question.kind, goal: question.goal, date: new Date(started).toISOString(), elapsedMs,
+    timing: { monotonicMs, wallMinusMonotonicMs: elapsedMs - monotonicMs, modelWaitMs, localMs: monotonicMs - modelWaitMs,
+      localAfterMs: end - lastReply, steps: timings },
     required: question.required, missingReads, extra: [...actual].filter(path => !question.required.includes(path)),
     recall: question.required.length ? 1 - missingReads.length / question.required.length : null,
     leaks, ...outcome, recordVersion: 2, normal: outcome.state === 'done',
@@ -102,7 +156,7 @@ export async function evaluate(question: Question, provider: Provider, signal: A
 
 type Options = ReturnType<typeof options>;
 
-export async function runBatch(config: Options, provider: Provider, cliVersion: string, signal: AbortSignal) {
+export async function runBatch(config: Options, provider: EvaluationProvider, cliVersion: string, signal: AbortSignal) {
   const { out, only, model, effort } = config;
   await mkdir(out, { recursive: true, mode: 0o700 });
   const metadata = { version: VERSION, provider: config.provider, model, effort, cliVersion, node: process.version };
@@ -162,7 +216,7 @@ async function main() {
   const controller = new AbortController();
   process.once('SIGINT', () => { process.exitCode = 130; controller.abort(); });
   const signal = controller.signal;
-  let provider: Provider;
+  let provider: EvaluationProvider;
   let version = 'fixture';
   if (config.provider === 'fixture') {
     provider = { id: 'codex', async generate(req) {
@@ -182,7 +236,7 @@ async function main() {
       if (info.code !== 0 || !found) throw Error('Codex version unavailable');
       version = found[0];
     } finally { await workspace.dispose(); }
-    provider = new CodexProvider({ host: withEffort(host, config.effort), model: config.model });
+    provider = timedCodex(withEffort(host, config.effort), config.model);
   }
   console.log(VERSION, process.version, config.provider, version);
   const done = await runBatch(config, provider, version, signal);
