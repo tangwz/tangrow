@@ -1507,11 +1507,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     let approval = request.approval;
     // Earlier turns may hold private text or repeat note text, so they are disclosed whenever a preview shows, and
     // moving them to another connection needs one even when no note is attached now.
-    const historySources = request.earlierPaths.map((path) => ({ path, name: noteName(path) }));
-    const historyLabels = chatSourceLabels(historySources);
-    const history = request.history.length ? historySources.map(({ path, name }) => historyLabels.get(path) ?? name) : undefined;
+    const historySources = request.history.length ? request.earlierPaths.map((path) => ({ path, name: noteName(path) })) : undefined;
     const ask = (preview: ContextPreview): Promise<PreviewAnswer> => {
-      const labels = chatSourceLabels(preview.notes.map(({ path, title }) => ({ path, name: title })));
+      const current = preview.notes.map(({ path, title }) => ({ path, name: title }));
+      const labels = chatSourceLabels([...(historySources ?? []), ...current]);
+      const history = historySources?.map(({ path, name }) => labels.get(path) ?? name);
       const notes = preview.notes.map((note) => ({ ...note, title: labels.get(note.path) ?? note.title }));
       return new SendPreviewModal(this.app, { ...preview, notes }, service, this.settings.language, history).ask();
     };
@@ -1546,7 +1546,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       if (!selection) return { state: 'cancelled' };
       approval = { scope, connection, service, suspicious: selection.notes.filter((note) => note.suspicious).map((note) => note.path) };
-    } else if (history && approval?.connection !== connection) {
+    } else if (historySources && approval?.connection !== connection) {
       const tokens = estimateTokens(request.history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
       const answer = await ask({ notes: [], blocks: [], titleOnly: [], trimmed: [], missing: [], omitted: [], targets: [], estimatedTokens: tokens, available: Number.POSITIVE_INFINITY });
       if (!answer.send) return { state: 'cancelled' };

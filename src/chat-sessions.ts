@@ -15,14 +15,18 @@ export const PROVISIONAL_QUESTION_CHARS = 16;
 
 export function noteName(path: string): string { return path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/iu, ''); }
 
-/** Display only: keep unique names short and use vault paths when names collide. */
+/** Count distinct paths: the same note can appear in both history and the current turn. */
 export function chatSourceLabels(sources: readonly Pick<ChatSource, 'path' | 'name'>[]): ReadonlyMap<string, string> {
+  const labels = new Map(sources.map(({ path, name }) => [path, name]));
   const counts = new Map<string, number>();
-  for (const { name } of sources) {
+  for (const name of labels.values()) {
     const key = name.toLowerCase();
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  return new Map(sources.map(({ path, name }) => [path, (counts.get(name.toLowerCase()) ?? 0) > 1 ? path : name]));
+  for (const [path, name] of labels) {
+    if ((counts.get(name.toLowerCase()) ?? 0) > 1) labels.set(path, path);
+  }
+  return labels;
 }
 
 /** "Anchor · first 16 characters of the question", or the question alone without an anchor. */

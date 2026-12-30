@@ -2539,17 +2539,28 @@ test('a follow-up preview distinguishes earlier same-named sources without re-se
   await plugin.setAiKey('test-chat-key');
   await plugin.updateAiSettings({ aiEnabled: true });
   t.mock.method(plugin.access, 'canUse', () => true);
-  const paths = ['North/Atlas.md', 'South/Atlas.md'];
+  const north = 'North/Atlas.md';
+  const south = 'South/Atlas.md';
+  const paths = [north, south];
   for (const path of paths) app.vault.seedFile(path, '# Atlas\n\nSynthetic fixture.\n');
-  const previews: Array<{ history?: readonly string[]; notes: Array<{ path: string }> }> = [];
-  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { history?: readonly string[]; preview: { notes: Array<{ path: string }> } }) {
-    previews.push({ history: this.history, notes: this.preview.notes });
+  const previews: Array<{ history?: readonly string[]; notes: Array<{ path: string; title: string }> }> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { history?: readonly string[]; preview: { notes: Array<{ path: string; title: string }> } }) {
+    previews.push({ history: this.history, notes: this.preview.notes.map(({ path, title }) => ({ path, title })) });
     return Promise.resolve({ send: false });
   });
-  const outcome = await plugin.askChat({ question: 'Follow up?', sources: [], history: [{ question: 'First?', answer: 'Synthetic.' }],
-    firstTurn: false, approval: null, earlierPaths: paths, signal: new AbortController().signal });
-  assert.equal(outcome.state, 'cancelled');
-  assert.deepEqual(previews, [{ history: paths, notes: [] }]);
+  const ask = (earlierPaths: string[], current?: string) => plugin.askChat({
+    question: 'Follow up?', sources: current ? [{ path: current, name: 'Atlas' }] : [],
+    history: [{ question: 'First?', answer: 'Synthetic.' }], firstTurn: false, approval: null,
+    earlierPaths, signal: new AbortController().signal
+  });
+  assert.equal((await ask(paths)).state, 'cancelled');
+  assert.equal((await ask([north], south)).state, 'cancelled');
+  assert.equal((await ask([north], north)).state, 'cancelled');
+  assert.deepEqual(previews, [
+    { history: paths, notes: [] },
+    { history: [north], notes: [{ path: south, title: south }] },
+    { history: ['Atlas'], notes: [{ path: north, title: 'Atlas' }] }
+  ]);
 });
 
 test('a sent note moved into an AI-excluded folder locks the conversation, even after its chip is removed', async (t) => {
