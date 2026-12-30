@@ -168,10 +168,6 @@ const STORAGE = ['briefs', 'budget', 'database', 'drafts', 'facts', 'first', 'fo
 const DATABASE_USERS = ['host', 'store'].map(name => 'bot/' + name + '.ts');
 // These only use the database object to keep one queue per database. They may not open a transaction.
 const QUEUE_OWNERS = ['bot/window-lock.ts', 'bot/split.ts'];
-// R6. The core reaching for host.ui.
-const HOST_UI: Record<string, number> = { 'bot/briefs.ts': 5, 'bot/delegate.ts': 1, 'bot/drafts.ts': 1, 'bot/entry.ts': 2,
-  'bot/follow-up.ts': 2, 'bot/project-rename.ts': 1, 'bot/questions.ts': 2, 'bot/relay.ts': 3, 'bot/split.ts': 8,
-  'bot/store.ts': 1, 'bot/task-approval.ts': 1 };
 // R7. Hand-written comparisons with the stored authorization.
 const ACCESS_CHECKS = 0;
 // R8. Engine modules the core may run. All are read-only helpers. Explain an addition in the review.
@@ -223,7 +219,8 @@ function audit(files: Map<string, Shape>, wired: number) {
     capped('R3', file, item.browser.length, BROWSER_USES[file] ?? 0);
     // R4. BotHost describes what the core needs without knowing the core's own modules.
     if (file === 'bot/host.ts') listed('R4', file, imports.filter(name => name.startsWith('bot/')), []);
-    capped('R6', file, item.hostUi, HOST_UI[file] ?? 0);
+    // R6. The core uses BotHost directly. Only the view may use host.ui.
+    capped('R6', file, item.hostUi, 0);
     listed('R8', file, item.runtime.filter(name => name.startsWith('engine/')), ENGINE_MODULES);
   }
   capped('R11', 'main.ts', wired, MAIN_WIRING);

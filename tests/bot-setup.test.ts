@@ -7,6 +7,7 @@ import { sections } from '../src/engine/memory-patch';
 import type { BotHost, ViewHost } from '../src/bot/host';
 import { BotPanel } from '../src/bot/view/panel';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 function fixture(vault = 'one', databases = new IDBFactory()) {
   const local = new Map<string, unknown>();
@@ -740,7 +741,7 @@ test('a local unlink in another pane expires the open consent preview without a 
   const body = '## Project · Atlas\n- Confirmed project decision';
   files.set(memory.path, body);
   let refreshes = 0;
-  host.ui = { refresh() { refreshes++; notify(); } } as ViewHost;
+  Object.assign(host, app({ refresh() { refreshes++; notify(); } } as ViewHost));
   const unexpected = async () => assert.fail('Local unlink must not write a note');
   host.memory = { path: () => memory.path, read: async file => files.get(file) ?? null, receipts: () => [],
     folder: unexpected, submit: unexpected, undo: unexpected, log: unexpected };

@@ -340,7 +340,7 @@ export class FollowUps extends EventTarget {
     this.empty = snapshot.projects;
     this.records = new Map(saved.rows.map(row => [taskKey(row), row]));
     this.dispatchEvent(new Event('change'));
-    this.host.ui?.refresh?.();
+    this.host.refresh?.();
     await journal?.flush().catch(() => {});
     return true;
   }
@@ -358,7 +358,7 @@ export class FollowUps extends EventTarget {
     if (!this.asking) return;
     return this.empty.find(project => project.path === this.project);
   }
-  get tasks() { return this.host.ui?.tasks; }
+  get tasks() { return this.host.tasks; }
   async completeProject(project: EmptyProject) {
     const tasks = this.tasks;
     if (!this.visible || !this.session || !project.target || !this.empty.some(p => p.path === project.path && p.target === project.target) || !tasks?.completeProject) return false;

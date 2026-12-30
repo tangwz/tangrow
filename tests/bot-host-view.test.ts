@@ -59,7 +59,11 @@ test('language, change notices and the task list stay live and shared', async t 
   assert.equal(ui.language(), 'en');
   plugin.settings.language = 'zh-CN';
   assert.equal(ui.language(), 'zh-CN');
-  assert.equal(ui.tasks, ui.tasks);
+  // The core uses the same objects without going through the view.
+  assert.equal(host.tasks, ui.tasks);
+  assert.equal(host.language, ui.language);
+  assert.equal(host.refresh, ui.refresh);
+  assert.equal(host.revealSource, ui.revealSource);
   assert.equal(ui.tasks!.planTomorrow, plugin.engine.planTomorrow);
 });
 

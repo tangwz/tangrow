@@ -18,6 +18,7 @@ import { defaultSelected } from '../src/engine/risk';
 import type { EngineHost } from '../src/engine/types';
 import { initialSelection, insertionPreview, reviewItems } from '../src/engine/review-model';
 import type { ValidationHost } from '../src/engine/validate';
+import { app } from './fixtures/bot-app';
 
 const path = 'Work/Tasks.md';
 const label = 'Demo 📅 2026-12-21 ^x  ';
@@ -216,7 +217,7 @@ test('brief planToday resolves original rows, requires approval and only schedul
     today: () => day,
     index: () => ({ ready: true, tasks: [1, 2].map(line => ({ path, line, done: false })),
       notes: [{ path, modified: 0 }], exclusions: {}, original: ({ line }: { line: number }) => rows[line - 1]!.raw }),
-    ui: { tasks: { submitBatch: async (requests: TaskEditRequest[], token: string) => (await runtime.submitBot(requests, token)).proposal.id } }
+    ...app({ tasks: { submitBatch: async (requests: TaskEditRequest[], token: string) => (await runtime.submitBot(requests, token)).proposal.id } })
   } as unknown as BotHost;
   assert.equal(await planToday(host, '2026-12-25', rows, 'grant'), null);
   assert.equal(await planToday(host, day, [rows[0]!, rows[0]!], 'grant'), null);
@@ -1735,7 +1736,7 @@ test('reopening a brief after editing a note with identical tasks creates a new 
     today: () => day,
     index: () => ({ ready: true, tasks: [1, 3].map(line => ({ path, line, done: false })),
       notes: [{ path, modified: 0 }], exclusions: {}, original: () => raw, duplicateRevision: revision }),
-    ui: { tasks }
+    ...app({ tasks })
   } as unknown as BotHost;
   const row = () => ({ key: JSON.stringify([path, 3]), raw, rowRevision: revision() });
   const click = () => planToday(host, day, [row()], 'grant');
@@ -1777,7 +1778,7 @@ function briefSession(legacy = false) {
       today: () => day,
       index: () => ({ ready: true, tasks: [1, 2].map(line => ({ path, line, done: false })),
         notes: [{ path, modified: 0 }], exclusions: {}, original: ({ line }: { line: number }) => raw(line), duplicateRevision: revision }),
-      ui: { tasks }
+      ...app({ tasks })
     } as unknown as BotHost;
     return (...lines: number[]) => planToday(host, day,
       lines.map(line => ({ key: JSON.stringify([path, line]), raw: raw(line), rowRevision: revision({ line }) })), source.consent);

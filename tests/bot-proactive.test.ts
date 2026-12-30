@@ -8,6 +8,7 @@ import { dayKey } from '../src/model';
 import { briefPage, prepareBrief } from '../src/bot/brief';
 import { Scheduler } from './bot-scheduler';
 import { drafts, persist, markOpened } from '../src/bot/drafts';
+import { app } from './fixtures/bot-app';
 
 const path = 'Work/Plan.md';
 async function fixture(rows: string[], options = { autoTag: true, proactive: true }, folders = ['Work']) {
@@ -280,7 +281,7 @@ test('soak: approved date changes and undo preserve assignment identity while a 
   const original = '- [ ] ' + rows[0];
   const replacement = original + ' ⏳ 2026-12-26';
   const receipt = { state: 'applied', edits: [{ change: { original, replacement, edit: { kind: 'date' }, target: path, line: 0 } }] };
-  host.ui = { language: () => 'zh-CN', tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ language: () => 'zh-CN', tasks: { list: () => [receipt] } } as unknown as BotHost['ui']));
   await tick();
   rows[0] += ' ⏳ 2026-12-26';
   await tick();

@@ -1198,6 +1198,7 @@ test('memory controls are locked while persistence is pending', async () => {
 });
 
 import { planFact } from '../src/bot/memory-plan';
+import { app } from './fixtures/bot-app';
 test('synthetic memory planning requires an approved quote and protects manual and edited lines', () => {
   const plan = (text: string, used = 0, eligible = true) => planFact('关于你', [], day, used,
     [{ source: 'user', eligible, quote: '写提纲' }], text);
@@ -2799,7 +2800,7 @@ test('a same-position handwritten copy with identical bytes but a new file versi
 test('previous log uses actual earlier dates and independent read access, never indexes after opt-out', async () => {
   const { bot, host, files, state } = await fixture();
   const opened: string[] = [];
-  host.ui = { revealSource: async (p: string) => { opened.push(p); } } as unknown as ViewHost;
+  Object.assign(host, app({ revealSource: async (p: string) => { opened.push(p); } } as unknown as ViewHost));
   host.note = () => ({ exclusions: { supportFolder: 'Support' } });
   const last = log('2026-12-23');
   files.set(last, 'Previous');
@@ -2837,7 +2838,7 @@ test('previous log skips excluded entries and refuses a changed scope while open
     const current = index();
     return { ...current, notes: current.notes.map(n => n.path.endsWith('25.md') ? { ...n, fields: { tangrow_ai: false } } : n) };
   };
-  host.ui = { revealSource: async () => assert.fail('stale scope') } as unknown as ViewHost;
+  Object.assign(host, app({ revealSource: async () => assert.fail('stale scope') } as unknown as ViewHost));
   host.note = () => ({ exclusions: { supportFolder: 'Moved' } });
   const prior = bot.memory.previousLog()!;
   assert.equal(prior.path, last);

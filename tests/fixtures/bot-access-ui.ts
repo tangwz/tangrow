@@ -8,6 +8,7 @@ import type { BotHost, ViewHost } from '../../src/bot/host';
 import { parseTaskDisplay } from '../../src/task-display';
 import { idlePile } from './bot-access-brief';
 import { ViewElement } from './bot-view';
+import { app } from './bot-app';
 
 // The complete panel also needs a document for visibility, focus and the usage clock.
 class PanelElement extends ViewElement {
@@ -80,7 +81,7 @@ export async function accessPanel(t: TestContext, options: Options = {}) {
   const local = new Map<string, unknown>();
   const reads: string[] = [], writes: string[] = [], sent: string[] = [], models: string[] = [];
   const host: BotHost = {
-    ui, ownerTrial: true, vaultId: () => 'test', today: () => '2026-12-28', databases: () => db,
+    ...app(ui), ownerTrial: true, vaultId: () => 'test', today: () => '2026-12-28', databases: () => db,
     automatic: { now: () => clock, watch: () => () => {}, quiet: () => false, desktop: () => true },
     connections: () => [{ ...connection }],
     loadLocal: key => structuredClone(local.get(key)), saveLocal: (key, value) => local.set(key, structuredClone(value)),

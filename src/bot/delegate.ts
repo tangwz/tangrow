@@ -462,7 +462,7 @@ export class Delegate extends EventTarget {
             if (!host.automatic?.quiet()) this.changed();
           }
         } : undefined,
-        vault: host, today: host.today(), locale: host.ui?.language() ?? 'zh-CN', signal, authorized: valid,
+        vault: host, today: host.today(), locale: host.language?.() ?? 'zh-CN', signal, authorized: valid,
         goal: prompt + (reply?.source === 'typed' ? '\nUser revision: ' + answer
           : reply?.source === 'delegate' ? '\nChoose among the proposed options and explain your choice.'
           : reply ? '\nUse my selected option as a draft parameter only.' : ''), preparation: !!auto, background: !!auto,

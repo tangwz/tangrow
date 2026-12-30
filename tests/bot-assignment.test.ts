@@ -10,6 +10,7 @@ import { projectMarker } from '../src/bot/project-history';
 import type { BotHost } from '../src/bot/host';
 import { applyAssignment } from '../src/engine/assignment';
 import type { EngineHost } from '../src/engine/types';
+import { app } from './fixtures/bot-app';
 
 const task = 'Work/A.md';
 const original = '- [ ] Prepare [[Topic]] 📅 2026-12-26  ';
@@ -963,7 +964,7 @@ test('relay stays linked across an approved schedule receipt, restart and undo, 
   const receipt = { state: 'applied', edits: [{ change: { original: next.original, replacement: scheduled,
     edit: { kind: 'date' }, target: task, line: 0 } }] };
   const fresh = createBot(host)!;
-  host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => [receipt] } } as unknown as BotHost['ui']));
   files.set(task, scheduled);
   assert.equal(bot.relays.list.length, 1);
   await fresh.delegate.restore();
@@ -995,7 +996,7 @@ test('date approval and undo cannot duplicate subtasks in either operation order
     const replacement = row.original.replace(' 📅', ' ⏳ 2026-12-27 📅');
     const receipt = { state: scheduledFirst ? 'applied' : 'pending', edits: [{ change: { original: row.original,
       replacement, edit: { kind: 'date' }, target: task, line: 0 } }] };
-    host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+    Object.assign(host, app({ tasks: { list: () => [receipt] } } as unknown as BotHost['ui']));
     if (scheduledFirst) files.set(task, replacement);
     const { group } = await (await bot.splits.preview({ ...row, original: files.get(task)! })).approve();
     receipt.state = scheduledFirst ? 'undone' : 'applied';
@@ -1055,7 +1056,7 @@ test('approved Move to Later preserves split progress and undo across reload wit
   files.set(task, moved.original);
   assert.equal(bot.splits.group(moved), undefined);
   const fresh = createBot(host)!;
-  host.ui = { tasks: { list: () => [receipt] } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => [receipt] } } as unknown as BotHost['ui']));
   await fresh.splits.restore();
   assert.equal(fresh.splits.group(moved)?.id, group.id);
   assert.equal(fresh.splits.progress(group), 0);
@@ -1586,7 +1587,7 @@ test('split progress tracks approved child dates only with a complete, exact app
   const receipt = { state: 'applied', edits: [{ change }] };
   const restarted = createBot(host)!;
   let records: unknown[] = [];
-  host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => records } } as unknown as BotHost['ui']));
   const before = files.get(overview)!;
   const check = (line: string) => files.set(overview, before.replace(child.original, line.replace('[ ]', '[x]')));
   check(change.replacement);
@@ -1635,7 +1636,7 @@ test('user relay cannot schedule a Later task via either date shortcut even afte
   await f.delegate.collection(draft!).approve();
   const parent = f.bot.relays.list[0]!;
   const proposed: unknown[] = [];
-  f.host.ui = { tasks: { list: () => [], submit: async (change: unknown) => { proposed.push(change); } } } as unknown as BotHost['ui'];
+  Object.assign(f.host, app({ tasks: { list: () => [], submit: async (change: unknown) => { proposed.push(change); } } } as unknown as BotHost['ui']));
   const index = f.host.index;
   const before = [...f.files];
   for (const when of ['today', 'tomorrow'] as const) {
@@ -1661,7 +1662,7 @@ test('an approved date on the tagged child counts without treating a manual date
   files.set(overview, files.get(overview)!.replace(child.original, replacement.replace('[ ]', '[x]')));
   assert.equal(bot.splits.progress(group), undefined);
   const change = { target: child.path, line: child.line, original, replacement, edit };
-  host.ui = { tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as unknown as BotHost['ui']));
   assert.equal(bot.splits.progress(group), 1);
 });
 
@@ -1706,7 +1707,7 @@ test('a skipped child-date inverse keeps its place in the schedule chain after r
   const applied = { id: 'second', state: 'applied', edits: [{ change: second }] };
   let receipts: unknown[] = [skipped, applied];
   const fresh = createBot(host)!;
-  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => receipts } } as unknown as BotHost['ui']));
   assert.equal(bot.splits.handoffRow(group)?.original, second.replacement);
   await bot.splits.restore();
   receipts = [];
@@ -1733,13 +1734,13 @@ test('approved split child dates survive pruning without keeping an undo or trus
   const before = files.get(overview)!;
   files.set(overview, before.replace(child.original, replacement));
   let receipts: unknown[] = [{ id: 'applied', state: 'applied', edits: [{ change }] }];
-  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => receipts } } as unknown as BotHost['ui']));
   await bot.splits.restore();
   receipts = [];
   const ui = host.ui;
-  host.ui = undefined;
+  Object.assign(host, app(undefined));
   const fresh = createBot(host)!;
-  host.ui = ui;
+  Object.assign(host, app(ui));
   await fresh.splits.restore();
   const reloaded = fresh.splits.group(row)!;
   assert.equal(fresh.splits.handoffRow(reloaded)?.original, replacement);
@@ -1751,9 +1752,9 @@ test('approved split child dates survive pruning without keeping an undo or trus
   await fresh.splits.restore();
   receipts = [];
   files.set(overview, before);
-  host.ui = undefined;
+  Object.assign(host, app(undefined));
   const undone = createBot(host)!;
-  host.ui = ui;
+  Object.assign(host, app(ui));
   await undone.splits.restore();
   assert.equal(undone.splits.progress(undone.splits.group(row)!), 0);
   files.set(overview, before.replace(child.original, replacement));
@@ -1774,7 +1775,7 @@ test('a scheduled split parent retains its exact identity after receipt eviction
     const afterUndo = createBot(host)!;
     const receipt = { id: 'parent', state: 'applied', edits: [{ change }] };
     let records = [receipt];
-    host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+    Object.assign(host, app({ tasks: { list: () => records } } as unknown as BotHost['ui']));
     files.set(task, replacement);
     await bot.splits.restore();
     records = [];
@@ -1803,7 +1804,7 @@ test('relay scheduling survives receipt pruning and restart, without treating ma
   const change = { target: task, line: next.line, original: next.original, replacement, edit };
   const receipt = { id: 'relay-date', state: 'applied', edits: [{ change }] };
   let records = [receipt];
-  host.ui = { tasks: { list: () => records } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => records } } as unknown as BotHost['ui']));
   files.set(task, replacement);
   await reopened.delegate.restore();
   assert.equal(bot.relays.list.length, 1);
@@ -1833,7 +1834,7 @@ test('brief first step retains its approved scheduled line after temporary histo
   const replacement = '- [ ] ' + editTaskLabel(first.row.original.slice(6), edit);
   const change = { target: task, line: first.row.line, original: first.row.original, replacement, edit };
   let receipts: unknown[] = [{ state: 'applied', edits: [{ change }] }];
-  host.ui = { tasks: { list: () => receipts } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list: () => receipts } } as unknown as BotHost['ui']));
   files.set(task, replacement);
   await bot.briefs.first.restore();
   receipts = [];

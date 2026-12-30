@@ -116,7 +116,7 @@ export class Splits {
   ensure() {
     if (!this.grants()) return;
     this.loading ??= this.restore().then(() => {
-      if (this.records.length) this.host.ui?.refresh?.();
+      if (this.records.length) this.host.refresh?.();
     }).catch(() => { this.loading = undefined; });
   }
   constructor(private host: BotHost, private service: Delegate, private grants: () => Authorization | null) {}
@@ -143,7 +143,7 @@ export class Splits {
     if (epoch !== this.epoch) return;
     this.records = records;
     const valid = () => epoch === this.epoch && !!this.grants();
-    const receipts = this.host.ui?.tasks?.list() ?? [];
+    const receipts = this.host.tasks?.list() ?? [];
     for (const group of this.records) {
       if (!valid()) return;
       if (!group.phase) {
@@ -216,7 +216,7 @@ export class Splits {
     const index = this.host.index();
     if (group.phase || !index.ready || !this.group(group.parent) || !ordinaryNotes(index).has(group.children[0]!.path)) return;
     let done = 0;
-    const receipts = datesFor(group, this.host.ui?.tasks?.list() ?? []);
+    const receipts = datesFor(group, this.host.tasks?.list() ?? []);
     const filed = this.service.list.filter(d => d.filedLine && d.state === 'filed').reverse();
     for (const child of group.children) {
       const task = index.tasks.find(r => taskKey(r) === taskKey(child));
@@ -242,7 +242,7 @@ export class Splits {
   handoffRow(group: Group) {
     if (group.self || group.tag !== this.service.tag || group.phase) return;
     const first = group.children[0]!;
-    const original = childSchedule(first, first.original, datesFor(group, this.host.ui?.tasks?.list() ?? []));
+    const original = childSchedule(first, first.original, datesFor(group, this.host.tasks?.list() ?? []));
     const current = { ...first, original };
     if (this.service.candidates('').some(row => sameRow(row, current))) return current;
   }
@@ -350,7 +350,7 @@ export class Splits {
           await access?.verify();
           await port.apply({ kind: 'split', overview, receipt: group.id, patch, snapshot, lines }, destination, valid);
           await this.save(pending, group, valid);
-          this.host.ui?.refresh?.();
+          this.host.refresh?.();
         } catch (err) {
           // A host error may follow a successful append. Never replay it.
           if (valid() && await port.overview(overview) === snapshot && await port.overviewSaved?.(overview, snapshot) !== false) await this.save(pending, undefined, valid);
@@ -384,16 +384,16 @@ export class Splits {
       await port.apply({ kind: 'undo-split', overview: destination.overview, receipt: group.id, patch, snapshot: group.missing ? null : before,
         lines: group.children.map(c => c.original) }, destination, valid);
       await this.save(undoing, undefined, valid);
-      host.ui?.refresh?.();
+      host.refresh?.();
     } catch (error) {
       if (valid() && await port.overview(destination.overview) === current && await port.overviewSaved?.(destination.overview, current) !== false) await this.save(undoing, group, valid);
       throw error;
     }
   }
   async edit(row: Row, action: 'later' | 'done') {
-    if (!this.host.ui?.tasks || !this.grants() || !this.service.candidates('').some(r => sameRow(r, row))) return fail();
+    if (!this.host.tasks || !this.grants() || !this.service.candidates('').some(r => sameRow(r, row))) return fail();
     const match = TASK_LINE.exec(row.original)!;
-    await this.host.ui.tasks.submit({ ...row, status: match[2]!, label: match[4]!, edit: action === 'later'
+    await this.host.tasks.submit({ ...row, status: match[2]!, label: match[4]!, edit: action === 'later'
       ? { kind: 'tag', tag: this.host.index().laterTag, present: true } : { kind: 'status', done: true } });
   }
 }

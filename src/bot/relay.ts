@@ -35,7 +35,7 @@ export function filedRelay(item: Draft, output: Collect): Relay | undefined {
 
 // Only follow approved date and optional Later edits with exact before/after receipts. A manual
 // replacement at the same coordinates must not inherit the next step.
-export function scheduledRow(host: BotHost, row: Row, later?: string, receipts = host.ui?.tasks?.list() ?? []): Row {
+export function scheduledRow(host: BotHost, row: Row, later?: string, receipts = host.tasks?.list() ?? []): Row {
   const accepted = (edit: import('../task-edit').TaskEdit) => edit.kind === 'date'
     || (edit.kind === 'tag' && edit.tag === later && edit.present);
   let original = row.original;
@@ -191,10 +191,10 @@ export class Relays {
     await this.host.handoffPreview(this.row(d), 'relay');
   }
   async plan(d: Draft, when: 'today' | 'tomorrow' | 'done') {
-    if (!this.list.includes(d) || !this.host.ui?.tasks || (when !== 'done' && !this.canSchedule(d))) throw new Error('Expired');
+    if (!this.list.includes(d) || !this.host.tasks || (when !== 'done' && !this.canSchedule(d))) throw new Error('Expired');
     const row = this.row(d);
     const match = TASK_LINE.exec(row.original)!;
-    await this.host.ui.tasks.submit({ ...row, ...(when === 'done' ? {} : { relaySchedule: true }), status: match[2]!, label: match[4]!,
+    await this.host.tasks.submit({ ...row, ...(when === 'done' ? {} : { relaySchedule: true }), status: match[2]!, label: match[4]!,
       edit: when === 'done' ? { kind: 'status', done: true }
         : { kind: 'date', marker: '⏳', date: after(this.host.today(), when === 'today' ? 0 : 1) } });
   }

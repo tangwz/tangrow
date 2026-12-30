@@ -10,6 +10,7 @@ import type { BotHost } from '../src/bot/host';
 import { withStore } from '../src/bot/storage/database';
 import { readFirstSteps } from '../src/bot/storage/first';
 import type { Authorization } from '../src/bot/store';
+import { app } from './fixtures/bot-app';
 
 const samples = JSON.parse(readFileSync('tests/fixtures/bot-first-records.json', 'utf8')) as
   Record<'plain' | 'oldConsent' | 'scheduled' | 'replaced', [string[], [FirstStep]]> & { focus: [string, unknown] };
@@ -40,7 +41,7 @@ async function fixture(rows = [plain]) {
   function reschedule() {
     const { path, line, original } = plain.row;
     const change = { target: path, line, original, replacement: scheduled.scheduled, edit: { kind: 'date' } };
-    host.ui = { tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as BotHost['ui'];
+    Object.assign(host, app({ tasks: { list: () => [{ state: 'applied', edits: [{ change }] }] } } as BotHost['ui']));
   }
   return { host, first: briefs.first, changes, state, reschedule };
 }

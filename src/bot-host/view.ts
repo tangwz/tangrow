@@ -23,8 +23,17 @@ interface ViewInputs<Tasks> {
 }
 
 export function createView<Tasks>(input: ViewInputs<Tasks>) {
-  return {
-    ItemView, setIcon, observeStatusBar: input.observeStatusBar,
+  const app = {
+    tasks: input.tasks,
+    language: input.language,
+    refresh: input.notify,
+    revealSource: async (path: string, quote?: string, line?: number) => {
+      if (quote) await input.revealQuote(path, quote, line);
+      else await input.openNote(path);
+    }
+  };
+  return { ...app, ui: {
+    ...app, ItemView, setIcon, observeStatusBar: input.observeStatusBar,
     legacyHistory: () => {
       const counts = input.legacyCounts();
       const file = input.dataFile();
@@ -36,7 +45,6 @@ export function createView<Tasks>(input: ViewInputs<Tasks>) {
       for (const item of items) menu.addItem(row => row.setTitle(item.label).onClick(item.run));
       menu.showAtMouseEvent(event);
     },
-    refresh: input.notify,
     composition: input.composition,
     registerIcon: (id: string, svg: string) => { addIcon(id, svg); input.plugin.register(() => removeIcon(id)); },
     registerView: (type: string, make: (leaf: WorkspaceLeaf) => ItemView) => input.plugin.registerView(type, make),
@@ -44,14 +52,8 @@ export function createView<Tasks>(input: ViewInputs<Tasks>) {
     createLeaf: (type: string) => input.workspace().ensureSideLeaf(type, 'right', { active: true, reveal: false }),
     reveal: (leaf: WorkspaceLeaf) => input.workspace().revealLeaf(leaf),
     chat: input.chat,
-    language: input.language,
     subscribe: input.subscribe,
-    tasks: input.tasks,
     openSettings: input.openSettings,
-    back: input.back,
-    revealSource: async (path: string, quote?: string, line?: number) => {
-      if (quote) await input.revealQuote(path, quote, line);
-      else await input.openNote(path);
-    }
-  };
+    back: input.back
+  } };
 }

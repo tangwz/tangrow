@@ -298,9 +298,9 @@ export class Briefs extends EventTarget {
     const task = this.page(true)?.visible.find(item => item.key === key && item.raw === raw);
     const index = this.host.index();
     const row = index.tasks.find(item => taskKey(item) === key);
-    if (!task || !row || !index.ready || index.original(row) !== raw || !this.host.ui) throw new Error('Task changed');
+    if (!task || !row || !index.ready || index.original(row) !== raw || !this.host.revealSource) throw new Error('Task changed');
     // Only the quote viewer uses one-based lines. Edits retain the index coordinate.
-    await this.host.ui.revealSource(row.path, raw, row.line + 1);
+    await this.host.revealSource(row.path, raw, row.line + 1);
   }
 
   async answerCompletion(keyOfTask: string, raw: string, source: NonNullable<Brief['tasks'][number]['completed']>, done: boolean) {
@@ -311,7 +311,7 @@ export class Briefs extends EventTarget {
       const index = this.host.index();
       const row = index.tasks.find(t => taskKey(t) === keyOfTask);
       const match = TASK_LINE.exec(task.raw);
-      const cards = this.host.ui?.tasks;
+      const cards = this.host.tasks;
       if (!row || !cards || !match || index.original(row) !== task.raw) throw new Error('Task changed');
       await cards.submit({ path: row.path, line: row.line, label: match[4] ?? '', status: match[2]!, edit: { kind: 'status', done: true } });
     }
@@ -339,7 +339,7 @@ export class Briefs extends EventTarget {
   async openProject(project: LocalProject, current: () => boolean) {
     const { notePath, name, path, sameFiles } = project;
     const revision = this.revision;
-    if (!notePath || !this.host.ui) return false;
+    if (!notePath || !this.host.revealSource) return false;
     const visible = () => current() && revision === this.revision && this.approved && sameFiles()
       && localBrief(this.host, false)?.projects.some(p => p.path === path && p.name === name && p.notePath === notePath);
     const before = this.host.note(notePath);
@@ -348,7 +348,7 @@ export class Briefs extends EventTarget {
     const note = this.host.note(notePath);
     if (!fields || !note || before.revision !== note.revision || !openProjectFields(fields.fields)
       || exclusionReason(notePath, fields.fields, note.exclusions) || !visible()) return false;
-    await this.host.ui.revealSource(notePath);
+    await this.host.revealSource(notePath);
     return true;
   }
 

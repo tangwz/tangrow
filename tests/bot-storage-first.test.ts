@@ -12,6 +12,7 @@ import { journal } from '../src/bot/journal-log';
 import { reviewSignals } from '../src/bot/setup';
 import { withStore } from '../src/bot/storage/database';
 import type { Authorization } from '../src/bot/store';
+import { app } from './fixtures/bot-app';
 
 // Captured on 4dafab0 with a made-up task, reply and date receipt. The v5, mismatched and damaged
 // entries were seeded by hand from the v6 output. JSON omits properties whose value was undefined.
@@ -99,7 +100,7 @@ async function open(t: TestContext, ...rows: Row[]) {
   }
   function receipt(state: 'applied' | 'undone') {
     const change = { target: row.path, line: row.line, original: row.original, replacement: scheduled.scheduled, edit: { kind: 'date' } };
-    host.ui = { tasks: { list: () => [{ state, edits: [{ change }] }] } } as BotHost['ui'];
+    Object.assign(host, app({ tasks: { list: () => [{ state, edits: [{ change }] }] } } as BotHost['ui']));
   }
   return { host, state, briefs, first: briefs.first, task, changes, hooks, check, withdrawWhileOpening, receipt };
 }
@@ -235,10 +236,10 @@ const stage = deliver + ' get first-steps put journal';
 test('a failed first step rolls back the brief, journal and focus deletion, then retry commits them together', async t => {
   const rows = [samples.focus, samples.oldConsent];
   const { host, first, briefs, check, hooks, state } = await open(t, ...rows);
-  host.ui = { tasks: { list() { throw new Error('receipt'); } } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { list() { throw new Error('receipt'); } } } as unknown as BotHost['ui']));
   await assert.rejects(briefs.refresh(), { name: 'AbortError' });
   assert.deepEqual(await check(...prepare, stage), rows);
-  host.ui = undefined;
+  Object.assign(host, app(undefined));
   hooks.set('put first-steps', tx => tx.abort());
   await assert.rejects(briefs.refresh());
   assert.deepEqual(first.list, []);

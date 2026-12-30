@@ -233,7 +233,7 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   const vault = host.vaultId();
   host.saveLocal(KEY, { version: 1, removing: true });
   // Leave the removal marker durable until both stores have been cleared.
-  await host.ui?.tasks?.discardPending();
+  await host.tasks?.discardPending();
   if (vault !== host.vaultId()) throw new Error('Vault changed');
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');

@@ -79,7 +79,7 @@ export class Questions {
     if (!access) return;
     return this.threads.retryChats().then(records => {
       if (this.gate.active() !== access) return [];
-      const language = this.host.ui?.language() ?? 'zh-CN';
+      const language = this.host.language?.() ?? 'zh-CN';
       return records.map(({ id, at }) => ({
         id, at, title: translate(language, 'Recovered Bot lookup · {time}', { time: new Date(at).toLocaleString(language) })
       }));
@@ -303,7 +303,7 @@ export class Questions {
     const outcome = await runLoop({
       onLongRules,
       onDecision: grants.autoMemory && plan.thread === 'main' && !plan.selected.length && decision !== 'history' ? onDecision : undefined,
-      vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.ui?.language() ?? 'zh-CN',
+      vault: this.host, confirmed: prepared.content, cache: this.cache, today: this.host.today(), goal: plan.goal, signal, locale: this.host.language?.() ?? 'zh-CN',
       scope: () => this.active === active && this.gate.active() === grants && this.gate.question(grants) ? scope : null,
       verifyThread: plan.thread === 'main' ? () => this.threads.sameMain(thread) : undefined,
       authorized: () => present() && this.gate.currentQuestion(grants) && this.host.index().ready,

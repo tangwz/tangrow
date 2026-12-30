@@ -19,6 +19,7 @@ import { QuestionView } from '../src/bot/view/question';
 import { dayKey } from '../src/model';
 import { AccessChanged } from '../src/bot/access';
 import { accessEffects } from '../src/bot/view/controls';
+import { app } from './fixtures/bot-app';
 
 async function fixture(allow = false) {
   const local = new Map<string, unknown>();
@@ -846,10 +847,10 @@ test('a saved brief keeps its local plan identity on restart and refresh replace
 test('only live, authorized suggestions from the displayed brief reach task review', async () => {
   const { host, bot, tasks, confirm, state } = await fixture();
   const pending: unknown[] = [];
-  host.ui = { tasks: { submitBatch: async (requests: unknown[], token: string) => {
+  Object.assign(host, app({ tasks: { submitBatch: async (requests: unknown[], token: string) => {
     pending.push({ requests, token });
     return 'proposal';
-  } } } as unknown as BotHost['ui'];
+  } } } as unknown as BotHost['ui']));
   await bot.briefs.refresh();
   const page = bot.briefs.page(false)!;
   assert.equal(await bot.planToday(page.day, page.planToday), 'proposal');
@@ -878,7 +879,7 @@ test('only live, authorized suggestions from the displayed brief reach task revi
 test('only an exact live row in the same brief can pass its source to a replacement proposal', async () => {
   const { bot, tasks, host, confirm, state } = await fixture();
   let proposal = 'plan';
-  host.ui = { tasks: { submitBatch: async () => proposal } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { submitBatch: async () => proposal } } as unknown as BotHost['ui']));
   await bot.briefs.refresh();
   const page = bot.briefs.page(true)!;
   assert.equal(await bot.planToday(page.day, page.planToday), 'plan');
@@ -921,9 +922,9 @@ test('only an exact live row in the same brief can pass its source to a replacem
 test('refreshing the task cards reuses the brief already checked for the main view', async () => {
   const { bot, host } = await fixture();
   let revision = 0;
-  host.ui = { language: () => 'en', setIcon() {}, tasks: {
+  Object.assign(host, app({ language: () => 'en', setIcon() {}, tasks: {
     submitBatch: async () => 'plan', list: () => [], revision: () => revision
-  } } as unknown as BotHost['ui'];
+  } } as unknown as BotHost['ui']));
   await bot.briefs.refresh();
   const page = bot.briefs.page(true)!;
   await bot.planToday(page.day, page.planToday);
@@ -1036,10 +1037,10 @@ test('the main brief suggests one actionable task without a model step and Start
   const { host, tasks, bot, sent, confirm } = await fixture();
   const submitted: unknown[] = [];
   const opened: unknown[] = [];
-  host.ui = {
+  Object.assign(host, app({
     tasks: { submitBatch: async (...args: unknown[]) => { submitted.push(args); return 'proposal'; } },
     language: () => 'en', setIcon() {}, revealSource: async (...args: unknown[]) => { opened.push(args); }
-  } as unknown as BotHost['ui'];
+  } as unknown as BotHost['ui']));
   tasks[0]!.text = tasks[1]!.text;
   tasks[2]!.text = 'Draft the outline #work 📅 2026-12-24 ^chapter';
   assert.equal(await bot.briefs.refresh(true), 'prepared');
@@ -1100,7 +1101,7 @@ test('the optional first step lives in the matching Start detail while the pile 
     Object.assign(reply.json as object, { firstTask: 1, firstStep: 'Read the table' });
     return reply;
   };
-  host.ui = { language: () => 'en', setIcon() {}, tasks: { list: () => [], revision: () => 1 } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ language: () => 'en', setIcon() {}, tasks: { list: () => [], revision: () => 1 } } as unknown as BotHost['ui']));
   await bot.briefs.refresh(true);
   Object.defineProperty(bot.piles, 'screens', { value: [{ pile: { available: true } }] });
   const { root, el } = resultView();
@@ -1184,14 +1185,14 @@ test('an empty manual brief explains the scope and shows current permitted local
 test('a failed proposal cleanup blocks re-establishment until removal is retried', async () => {
   const { bot, host } = await fixture();
   let calls = 0;
-  host.ui = { tasks: { discardPending: async () => { if (!calls++) throw new Error('disk'); } } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { discardPending: async () => { if (!calls++) throw new Error('disk'); } } } as unknown as BotHost['ui']));
   await assert.rejects(bot.remove(), /disk/);
   assert.equal(bot.removal, 'retry');
   assert.equal(bot.authorized(), false);
-  host.ui = undefined;
+  Object.assign(host, app(undefined));
   const reloaded = createBot(host)!;
   assert.equal(reloaded.removal, 'retry');
-  host.ui = { tasks: { discardPending: async () => { calls++; } } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { discardPending: async () => { calls++; } } } as unknown as BotHost['ui']));
   await reloaded.remove();
   assert.equal(calls, 2);
   assert.equal(reloaded.removal, null);
@@ -1396,7 +1397,7 @@ test('brief opens the second duplicate at its one-based quote line and leaves ap
   tasks[1]!.line = 4;
   tasks[1]!.text = tasks[0]!.text;
   const calls: unknown[][] = [];
-  host.ui = { revealSource: async (...args: unknown[]) => { calls.push(args); } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ revealSource: async (...args: unknown[]) => { calls.push(args); } } as unknown as BotHost['ui']));
   await bot.briefs.refresh();
   const row = bot.briefs.page(true)!.visible[1]!;
   assert.deepEqual(JSON.parse(row.key), ['Work/List.md', 4]);
@@ -1768,7 +1769,7 @@ test('local project links prioritize stalled work, recheck the target and never 
   tasks.splice(1);
   tasks[0]!.text = 'Later';
   const opened: string[] = [];
-  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  Object.assign(host, app({ revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>));
   const work = { ...index().projects[0]!, notePath: 'Work/Work.md' };
   const none = { ...work, path: 'Demo', name: 'Demo', notePath: 'Demo/Demo.md', notes: [], tasks: [] };
   for (const p of [work, none]) files.set(p.notePath, '# ' + p.name);
@@ -1846,7 +1847,7 @@ test('one local priority precedes important tasks without taking a task slot or 
   host.index = () => ({ ...index(), projects: [idle, empty],
     notes: index().notes.map(n => ({ ...n, modified: state.date.getTime() - 14 * 86400000 })) });
   const opened: string[] = [];
-  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  Object.assign(host, app({ revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>));
   assert.equal(await bot.briefs.refresh(true), 'prepared');
   const { root, el } = resultView();
   const view = results(el, bot, english, assert.fail, false);
@@ -1881,7 +1882,7 @@ test('a followed local project has one link and cannot open a file replaced duri
   let file = {};
   host.index = () => ({ ...index(), projects: [project], projectObject: path => path === project.path ? project : file });
   const opened: string[] = [];
-  host.ui = { revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>;
+  Object.assign(host, app({ revealSource: async (path: string) => { opened.push(path); } } as NonNullable<BotHost['ui']>));
   assert.equal(await bot.briefs.refresh(true), 'prepared');
   Object.defineProperty(bot.followUps, 'projects', { value: [{ name: project.name, path: project.path, blocked: 'access' }] });
   const { root, el } = resultView();
@@ -1992,7 +1993,7 @@ test('a brief can schedule one indexed duplicate and invalidates the displayed c
   let rowRevision = 'r:' + 'a'.repeat(64);
   host.index = () => ({ ...index(), duplicateRevision: task => task.line >= 7 ? rowRevision : undefined });
   const pending: unknown[] = [];
-  host.ui = { tasks: { submitBatch: async (rows: unknown[]) => { pending.push(...rows); return 'plan'; } } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { submitBatch: async (rows: unknown[]) => { pending.push(...rows); return 'plan'; } } } as unknown as BotHost['ui']));
   await bot.briefs.refresh();
   const page = bot.briefs.page(true)!;
   const row = tasks[8]!;

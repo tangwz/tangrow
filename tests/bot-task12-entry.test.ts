@@ -6,6 +6,7 @@ import { createBot } from '../src/bot/entry';
 import type { BotHost, ViewHost } from '../src/bot/host';
 import { Scheduler } from './bot-scheduler';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 // Results observes visibility, but the fixture has no layout or real viewport.
 class PanelElement extends ViewElement {
@@ -74,7 +75,7 @@ function fixture(t: TestContext) {
   const exclusions = { supportFolder: 'Helper', aiExcludedFolders: [] };
   let requests = 0;
   const host: BotHost = {
-    ui, ownerTrial: true, automatic: clock, today: () => '2026-12-26',
+    ...app(ui), ownerTrial: true, automatic: clock, today: () => '2026-12-26',
     databases: () => db, vaultId: () => 'task12',
     loadLocal: k => structuredClone(local.get(k)), saveLocal: (k, v) => local.set(k, structuredClone(v)),
     connections: () => [{ id: 'custom', label: 'Fixture', model: 'fixture', recipient: 'local', isDefault: true }],
