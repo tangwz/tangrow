@@ -56,8 +56,9 @@ type HostInputs<Read extends Labels, Rows> =
     fingerprint(route: string): string;
     accessRecord(databases: () => IDBFactory | undefined, vault: () => string): {
       keep(key: string, before: unknown, now: unknown, tighter: boolean): void;
-      kept(): Promise<void>;
+      kept(replace?: readonly string[]): Promise<void>;
     };
+    accessDamaged: boolean;
   };
 
 /**
@@ -119,7 +120,7 @@ export function createHost<Read extends Labels, Rows>(input: HostInputs<Read, Ro
       openSettings: input.openSettings, back: input.back, revealQuote: input.revealQuote, openNote: input.openNote
     }),
     loadLocal, saveLocal,
-    accessRecord: input.accessRecord(() => globalThis.indexedDB, input.vaultFingerprint),
+    accessRecord: input.accessRecord(() => globalThis.indexedDB, input.vaultFingerprint), accessHold: { held: input.accessDamaged },
     vaultId: input.vaultFingerprint,
     databases: () => globalThis.indexedDB,
     ...createRequests({

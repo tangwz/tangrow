@@ -17,6 +17,7 @@ import { consent } from './consent';
 import { trialSettings } from './trial';
 import { button, note, type Action } from './controls';
 import { translator } from './labels';
+import { heldNotice, legacyHistory } from './panel-notices';
 import { botIcon } from './icon';
 
 type Page = 'memory' | 'lookup' | 'ordinary' | 'preview' | 'consent' | 'main' | 'assigned' | 'results' | 'settings' | 'remove' | 'start';
@@ -139,7 +140,7 @@ export class BotPanel {
     this.root.removeClass('tangrow-bot-view');
   }
 
-  openSettings() { this.show(this.bot.established ? 'settings' : 'preview'); }
+  openSettings() { this.show(this.bot.established || this.bot.held ? 'settings' : 'preview'); }
   openResults() { if (this.bot.established) this.show('results'); }
   openDecisions() { if (this.bot.established) this.show('assigned'); }
 
@@ -205,22 +206,14 @@ export class BotPanel {
     }
     else button(parent, this.t('Set up Bot'), () => {
       if (!this.bot.removal) this.show('preview');
-    }, true).hidden = !!this.bot.removal;
-  }
-
-  private legacyHistory(parent: HTMLElement) {
-    const history = this.host.legacyHistory?.();
-    if (!history) return;
-    const details = parent.createEl('details', { cls: 'tangrow-bot-details' });
-    details.createEl('summary', { text: this.t('Earlier version · {pending} pending, {changes} change records (read-only)', history) });
-    note(details, this.t('Back up the vault including {file}. To review or undo old changes, use the earlier version on a backup on the original device. Do not downgrade this vault.', history));
+    }, true).hidden = !!(this.bot.removal || this.bot.held);
   }
 
   private readonly refreshIntro = () => {
     const intro = this.root.querySelector<HTMLElement>('.tangrow-bot-intro');
     if (!intro) return;
     const entry = this.root.querySelector<HTMLButtonElement>('.tangrow-ai-sessions > .tangrow-bot-action');
-    if (entry) entry.hidden = !!this.bot.removal;
+    if (entry) entry.hidden = !!(this.bot.removal || this.bot.held);
     intro.empty();
     const t = this.t;
     switch (this.bot.removal) {
@@ -235,8 +228,9 @@ export class BotPanel {
         button(intro, t('Retry removal'), () => this.remove(), true);
         break;
       default:
+        if (heldNotice(intro, this.bot, t)) break;
         note(intro, t('Use ordinary conversations now, or preview your tasks before setting up Bot.'));
-        this.legacyHistory(intro);
+        legacyHistory(intro, this.host, t);
         this.entryButton(intro);
     }
   };
@@ -269,7 +263,7 @@ export class BotPanel {
     const avatar = bar.createDiv({ cls: 'tangrow-bot-avatar', attr: { 'aria-hidden': 'true' } });
     this.host.setIcon(avatar, botIcon);
     if (nested) this.icon(bar, 'x', this.t('Close'), () => this.show(this.bot.established ? 'main' : 'ordinary'));
-    else if (this.bot.established) this.icon(bar, 'settings', this.t('Bot settings'), () => this.show('settings'));
+    else if (this.bot.established || this.bot.held) this.icon(bar, 'settings', this.t('Bot settings'), () => this.show('settings'));
     else this.icon(bar, 'settings', this.t('Connection settings'), () => this.host.openSettings());
   }
 
@@ -347,7 +341,11 @@ export class BotPanel {
         break;
       case 'settings':
         body.createEl('h3', { text: t('Bot settings') });
-        this.legacyHistory(body);
+        legacyHistory(body, this.host, t);
+        if (heldNotice(body, this.bot, t)) {
+          button(body, t('Remove Bot'), () => this.show('remove')).addClass('is-danger');
+          break;
+        }
         this.connected = this.bot.authorized();
         if (!this.connected) note(body, t('The connection changed or is unavailable. Review access again.'));
         this.releaseJournal = journalNotice(body, this.bot.memory.logs, t);

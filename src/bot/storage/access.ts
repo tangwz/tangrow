@@ -19,10 +19,13 @@ const digests = (value: unknown): value is string[] => Array.isArray(value) && v
 // Far more changes than anyone makes before the browser writes localStorage out.
 const KEPT = 200;
 
+/** The database opens, but a row is not one this release wrote. Later formats need a new database version. */
+export class DamagedAccess extends Error {}
+
 function read(value: unknown): Entry | undefined {
   if (value === undefined) return;
   const entry = value as Entry | null;
-  if (!entry || !digests(entry.gone) || !digests(entry.past)) throw new Error('Access record could not be read');
+  if (!entry || !digests(entry.gone) || !digests(entry.past)) throw new DamagedAccess();
   return entry;
 }
 
@@ -37,19 +40,33 @@ async function transact(factory: IDBFactory | undefined, vault: string, mode: ID
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('local', mode, { durability: 'strict' });
-      tx.onabort = () => reject(tx.error ?? new Error('Access record could not be read'));
+      tx.onabort = () => reject(tx.error ?? new DamagedAccess('Access record could not be read'));
       tx.oncomplete = () => resolve();
       run(tx.objectStore('local'));
     });
   } finally { db.close(); }
 }
 
-/** Several quick changes may share a transaction. They are applied in order, on what other windows recorded. */
-function edit(store: IDBObjectStore, key: string, changes: Change[]) {
+/** Starts over from everything known to be outdated: what is left of the row, and what this session has replaced. */
+function salvage(value: unknown, seen: readonly string[]): Entry {
+  const { gone, past } = (value ?? {}) as Partial<Record<'gone' | 'past', unknown>>;
+  return { gone: [gone, past, seen].flat().filter(item => typeof item === 'string').slice(-KEPT), past: [], now: null };
+}
+
+/**
+ * Several quick changes may share a transaction. They are applied in order, on what other windows recorded.
+ * Only a removal passes what this session has seen, and may replace a row that cannot be read.
+ */
+function edit(store: IDBObjectStore, key: string, changes: Change[], seen?: readonly string[]) {
   const request = store.get(key);
   request.onsuccess = () => {
     try {
-      const entry = read(request.result) ?? { gone: [], past: [], now: null };
+      let entry: Entry;
+      try { entry = read(request.result) ?? { gone: [], past: [], now: null }; }
+      catch (error) {
+        if (!seen) throw error;
+        entry = salvage(request.result, seen);
+      }
       for (const { before, after, now, tighter } of changes) {
         const past = [...entry.past, before];
         // An undone extension returns to a state that was there before.
@@ -67,26 +84,33 @@ function edit(store: IDBObjectStore, key: string, changes: Change[]) {
 export function accessRecord(databases: () => IDBFactory | undefined, vault: () => string): AccessRecord {
   let waiting: (Change & { vault: string })[] = [];
   let tail = Promise.resolve();
-  const flush = async () => {
-    while (waiting[0]) {
-      const { vault } = waiting[0];
-      const changes = waiting.filter(change => change.vault === vault);
-      await transact(databases(), vault, 'readwrite', store => {
-        for (const key of new Set(changes.map(change => change.key))) edit(store, key, changes.filter(change => change.key === key));
+  const seen: typeof waiting = [];
+  const flush = async (replace: readonly string[] = []) => {
+    while (waiting[0] || replace.length) {
+      const target = waiting[0]?.vault ?? vault();
+      const changes = waiting.filter(change => change.vault === target);
+      const replaced = target === vault() ? replace : [];
+      await transact(databases(), target, 'readwrite', store => {
+        for (const key of new Set([...replaced, ...changes.map(change => change.key)])) {
+          const own = (item: Change & { vault: string }) => item.vault === target && item.key === key;
+          edit(store, key, changes.filter(own), replaced.includes(key) ? seen.filter(own).map(item => item.before) : undefined);
+        }
       });
+      if (replaced.length) replace = [];
       waiting = waiting.filter(change => !changes.includes(change));
     }
   };
-  const next = () => tail = tail.catch(() => {}).then(flush);
+  const next = (replace?: readonly string[]) => tail = tail.catch(() => {}).then(() => flush(replace));
   return {
     keep(key, before, now, tighter) {
       const change = { vault: vault(), key, before: digest(before), after: digest(now), now: now ?? null, tighter };
       if (change.before === change.after) return;
       waiting.push(change);
+      seen.push(change);
       // A failed change stays in line for the next one. Until then localStorage alone decides, as before.
       next().catch(error => console.error('Tangrow could not record a Bot access change', error));
     },
-    kept: () => waiting.length ? next() : tail
+    kept: replace => waiting.length || replace ? next(replace) : tail
   };
 }
 

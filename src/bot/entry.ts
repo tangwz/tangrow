@@ -137,7 +137,7 @@ function controller(host: BotHost) {
   return {
     trial, questions, briefs, proactive, piles, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, briefs.first, () => !!gate.questionGrant(), trial),
-    start() { if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
+    start() { if (!stopped && !host.accessHold?.held) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes, facts: learned, focus, renames,
     projectDeleted(root: string, path: string, folder: boolean) {
       if (gate.project()) renames.deleted(root, path, folder);
@@ -159,6 +159,8 @@ function controller(host: BotHost) {
     get pileChoice() { return gate.pileChoice(); },
     get established() { return !!active(); },
     get removal() { return removal; },
+    /** Paused until it is removed, because nobody can tell which access still holds. */
+    get held() { return !!host.accessHold?.held; },
     get grants(): Grants | null {
       if (!saved || !active()) return null;
       const { connection, folders, memory, log } = saved;
@@ -223,7 +225,7 @@ function controller(host: BotHost) {
       cancel();
       const ticket = generation;
       const previous = load(host, true);
-      if (removal || previous === 'removing') return {
+      if (removal || this.held || previous === 'removing') return {
         today: host.today(), loading: true, tasks: [], projects: [], folders: [], connections: [],
         memory: [], memoryPath: undefined, log: [], logPath: undefined, logDate: undefined
       } satisfies Review;
@@ -277,7 +279,9 @@ function controller(host: BotHost) {
       return true;
     },
     async remove(onBlocked?: () => void) {
-      if (stopped || vault !== host.vaultId() || (!active() && removal !== 'retry')) return;
+      if (stopped || vault !== host.vaultId() || (!active() && !this.held && removal !== 'retry')) return;
+      const { held } = this;
+      if (host.accessHold) host.accessHold.held = false; // To be recorded as outdated.
       cancel();
       saved = null;
       notes.logs.accessChanged();
@@ -289,6 +293,7 @@ function controller(host: BotHost) {
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
         removal = null;
+        if (held) this.start(); // As after any other removal, it can be set up again right away.
       } catch (error) {
         removal = 'retry';
         throw error;
