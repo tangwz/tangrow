@@ -538,99 +538,34 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD && this.localHistory?.verified) {
-      const { createMemory }: typeof import('./bot-host/memory') = require('./bot-host/memory');
-      const memory = createMemory({
-        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
-        engine: () => this.engine, reader: () => this.engineHost, settings: () => this.settings,
-        alive: () => this.alive, bot: () => this.bot, engineDevice: () => this.engineDevice(),
-        loadLocalStorage: key => this.app.loadLocalStorage(key), saveLocalStorage: (key, value) => this.app.saveLocalStorage(key, value),
-        engineExclusions: () => this.engineExclusions(), exclusionReason, projectNoteWithId, projectIdUndo,
-        memoryWrites: scope => memoryWrites(this.engine, this.engineHost, scope)
-      });
-      this.memoryEdited = memory.memoryEdited;
-      const { createBackground }: typeof import('./bot-host/background') = require('./bot-host/background');
-      const background = createBackground({
-        engine: () => this.engine, reader: () => this.engineHost, cache: () => this.app.metadataCache,
-        prepare: () => prepareBackgroundProposal, history: () => pileHistory(this.engine), chatInFlight: () => this.chatInFlight,
-        exclusions: () => this.engineExclusions(), vaultFingerprint: () => this.vaultFingerprint(),
-        settings: () => ({ cardFolder: this.settings.cardFolder, inboxFolder: this.settings.inboxFolder,
-          taskOverviewPath: this.settings.taskOverviewPath }),
-        destinations: () => this.paraDestinations(), avoidNames: folder => filedNoteNamesToAvoid(this.settings, folder),
-        language: () => this.settings.language, alive: () => this.alive,
-        immersiveCapture: () => !!this.immersiveCapture, noteImmersion: () => !!this.noteImmersion,
-        focus: () => this.focus, lastEditorChange: () => this.lastEditorChange, quietMs: EDITING_QUIET_MS
-      });
-      const { createNotes }: typeof import('./bot-host/notes') = require('./bot-host/notes');
-      const { botIndexReady, inspectNote, notes } = createNotes({
-        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
-        reader: () => this.engineHost, settings: () => this.settings, engineExclusions: () => this.engineExclusions(),
+      const { createHost }: typeof import('./bot-host') = require('./bot-host');
+      botHost = createHost({
+        plugin: this, engine: () => this.engine, reader: () => this.engineHost, settings: () => this.settings,
+        alive: () => this.alive, canUse: () => this.access.canUse(), bot: () => this.bot, chats: () => this.chatSessions,
+        memoryEdited: listener => { this.memoryEdited = listener; }, engineDevice: () => this.engineDevice(),
+        vaultFingerprint: () => this.vaultFingerprint(), engineExclusions: () => this.engineExclusions(),
+        snapshot: () => this.snapshot(), projects: () => this.workbenchProjects(), taskItems: () => this.taskViewData().items,
+        labels: () => this.taskLabels, indexTaskLabels: file => this.indexTaskLabels(file),
+        currentTaskRead: (read, file) => this.currentTaskRead(read, file),
         externalLinksReady: () => this.externalLinksReady, indexRevision: () => this.botIndexRevision,
-        questionRevision: path => this.bot?.questions.revision(path), established: () => this.bot?.established,
-        tasks: () => this.snapshot().tasks, projects: () => this.workbenchProjects(), labels: () => this.taskLabels,
-        currentTaskRead: (read, file) => this.currentTaskRead(read, file), canReadTask: (path): boolean => tasks.canReadTask(path), inFolder
+        destinations: () => this.paraDestinations(), avoidNames: folder => filedNoteNamesToAvoid(this.settings, folder),
+        chatInFlight: () => this.chatInFlight, immersiveCapture: () => !!this.immersiveCapture, noteImmersion: () => !!this.noteImmersion,
+        focus: () => this.focus, lastEditorChange: () => this.lastEditorChange, quietMs: EDITING_QUIET_MS,
+        cards: () => this.knowledge.ready().unconnected({ kind: 'card' }), materials: () => this.wiki.knownPendingCount(),
+        yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
+          (value, pattern) => dateTime(value).format(pattern)),
+        connectionList: () => this.connectionList(), config: id => this.aiProviderConfig('strong', undefined, id),
+        serviceLabel: config => this.serviceLabel(config), provider: config => this.providerFactory(config),
+        t: key => this.t(key), notify: () => this.notify(), subscribe: listener => this.subscribe(listener),
+        chat: (view, extras) => new AiPanel(this, view, extras),
+        composition: tracksComposition() ? field => new DraftComposition(field) : undefined,
+        openEngineReview: id => this.openEngineReview(id), openSettings: () => this.action('settings'),
+        back: () => this.openSidebar({ reveal: true }), openNote: path => this.openNote(path),
+        revealQuote: (path, quote, line) => this.revealChatQuote(path, quote, null, line),
+        Notice, dayKey, inFolder, exclusionReason, isAgentConfig, isAgentId, isProviderPresetId, fingerprint: flomoFingerprint,
+        projectNoteWithId, projectIdUndo, memoryWrites, pileHistory, prepareBackgroundProposal, manualTaskRows,
+        taskReview, taskSubmissions, observeStatusBar
       });
-      const { createTasks }: typeof import('./bot-host/tasks') = require('./bot-host/tasks');
-      const tasks = createTasks({
-        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
-        engine: () => this.engine, reader: () => this.engineHost, settings: () => this.settings,
-        alive: () => this.alive, bot: () => this.bot, botHost: () => botHost, botIndexReady,
-        engineExclusions: () => this.engineExclusions(), exclusionReason, manualTaskRows,
-        taskItems: () => this.taskViewData().items, labels: () => this.taskLabels,
-        indexTaskLabels: file => this.indexTaskLabels(file), currentTaskRead: (read, file) => this.currentTaskRead(read, file),
-        taskReview: (canRead, link) => taskReview(this.engine, this.engineHost, canRead, link),
-        taskSubmissions: (open, t, brief) => taskSubmissions(this.engine, Notice, open, t, brief),
-        t: key => this.t(key), openEngineReview: id => this.openEngineReview(id)
-      });
-      this.engine.taskScope = tasks.review;
-      const { createChats, createRequests }: typeof import('./bot-host/requests') = require('./bot-host/requests');
-      const { createView }: typeof import('./bot-host/view') = require('./bot-host/view');
-      botHost = {
-        ownerTrial: true,
-        pile: background.pile(),
-        ...tasks.host(),
-        automatic: background.automatic(botIndexReady),
-        memory: memory.port(inspectNote, tasks.settle),
-        chats: createChats(() => this.chatSessions),
-        ...createView({
-          plugin: this, workspace: () => this.app.workspace, observeStatusBar, tasks: tasks.cards(),
-          legacyCounts: () => this.engine.legacyCounts(),
-          dataFile: () => (this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`) + '/data.json',
-          language: () => this.settings.language, notify: () => this.notify(), subscribe: listener => this.subscribe(listener),
-          chat: (view, extras) => new AiPanel(this, view, extras),
-          composition: tracksComposition() ? field => new DraftComposition(field) : undefined,
-          openSettings: () => this.action('settings'), back: () => this.openSidebar({ reveal: true }),
-          revealQuote: (path, quote, line) => this.revealChatQuote(path, quote, null, line), openNote: path => this.openNote(path)
-        }),
-        loadLocal: key => this.app.loadLocalStorage(key),
-        saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
-        vaultId: () => this.vaultFingerprint(),
-        databases: () => globalThis.indexedDB,
-        ...createRequests({
-          dayKey, captures: () => this.snapshot().captures, engine: () => this.engine,
-          cards: () => this.knowledge.ready().unconnected({ kind: 'card' }), materials: () => this.wiki.knownPendingCount(),
-          yesterdayJournal: day => journalPath(this.settings, 'daily', previousDayKey(day),
-            (value, pattern) => dateTime(value).format(pattern)),
-          alive: () => this.alive, chatInFlight: () => this.chatInFlight,
-          canUse: () => this.access.canUse(), aiEnabled: () => this.settings.aiEnabled,
-          connectionList: () => this.connectionList(), isAgentId, isProviderPresetId,
-          describe: id => {
-            const config = this.aiProviderConfig('strong', undefined, id);
-            const route = isAgentConfig(config) ? config.workBuddyRoute ?? id : config.baseUrl;
-            const destination = !isAgentConfig(config) && id === 'custom' ? new URL(config.baseUrl).origin : '';
-            return { label: [this.serviceLabel(config), destination].filter(Boolean).join(' · '),
-              model: config.model, recipient: flomoFingerprint(route) };
-          },
-          provider: id => {
-            const config = this.aiProviderConfig('strong', undefined, id);
-            const provider = this.providerFactory(config);
-            return {
-              get id() { return provider.id; },
-              generate: (input, onUsage) => provider.generate({ ...input, onUsage })
-            };
-          }
-        }),
-        ...notes
-      };
     }
     this.bot = createBot(botHost);
     void this.chatSessions.load();
