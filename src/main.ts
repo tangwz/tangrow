@@ -589,23 +589,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerDomEvent(window, 'online', () => this.access.onResume('online'));
     let botHost: Parameters<typeof createBot>[0] = null;
     ownerBot: if (OWNER_BUILD && this.localHistory?.verified) {
-      // The editor can return to the exact same bytes before autosave.
-      // Keep only a vault-local generation, never the edit or note path.
-      const memoryGeneration = 'tangrow-bot-memory-generation-v1';
-      let generationFailed = false;
-      this.engineHost.factGeneration = () => this.app.loadLocalStorage(memoryGeneration);
-      this.engineHost.factVersion = path => {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (generationFailed || !(file instanceof TFile) || file.path !== path) return;
-        const generation = this.engineHost.factGeneration?.();
-        if (generation != null && typeof generation !== 'string') return;
-        return JSON.stringify([file.stat.ctime, file.stat.mtime, file.stat.size, generation]);
-      };
-      this.memoryEdited = path => {
-        if (!this.bot?.established || path !== this.bot.memory.path()) return;
-        try { this.app.saveLocalStorage(memoryGeneration, crypto.randomUUID()); }
-        catch { generationFailed = true; }
-      };
+      const { createMemory }: typeof import('./bot-host/memory') = require('./bot-host/memory');
+      const memory = createMemory({
+        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
+        engine: () => this.engine, reader: () => this.engineHost, settings: () => this.settings,
+        alive: () => this.alive, bot: () => this.bot, engineDevice: () => this.engineDevice(),
+        loadLocalStorage: key => this.app.loadLocalStorage(key), saveLocalStorage: (key, value) => this.app.saveLocalStorage(key, value),
+        engineExclusions: () => this.engineExclusions(), exclusionReason, projectNoteWithId, projectIdUndo,
+        memoryWrites: scope => memoryWrites(this.engine, this.engineHost, scope)
+      });
+      this.memoryEdited = memory.memoryEdited;
       let lastInput = 0;
       const { createNotes }: typeof import('./bot-host/notes') = require('./bot-host/notes');
       const { botIndexReady, inspectNote, notes } = createNotes({
@@ -671,94 +664,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             };
           }
         } : undefined,
-        memory: {
-          inspect: inspectNote,
-          path: day => {
-            const root = this.settings.supportFolder + '/';
-            const names = day ? ['Bot 日志/' + day + '.md', 'Bot log/' + day + '.md'] : ['Bot 记忆.md', 'Bot memory.md'];
-            if (this.settings.language === 'en') names.reverse();
-            return root + (names.find(name => this.app.vault.getAbstractFileByPath(root + name)) ?? names[0]!);
-          },
-          read: async (path, grant) => {
-            if (!this.engineHost.allowMemory?.(path, null, grant, false)) throw new Error('Access changed');
-            const content = await this.engineHost.read(path);
-            if (!this.engineHost.allowMemory(path, content, grant, false)) throw new Error('Access changed');
-            return content;
-          },
-          log: row => this.engine.appendJournal(row),
-          identify: async (path, id, valid, remember) => {
-            const file = this.app.vault.getAbstractFileByPath(path);
-            if (!(file instanceof TFile) || !valid()) return false;
-            const state = await this.engineHost.readForWrite(path);
-            if (state.fromEditor || state.content === null || !valid()) return false;
-            const content = state.content;
-            const { fields, body } = this.engineHost.split(content);
-            if (exclusionReason(path, fields, this.engineExclusions()) || !fields && getFrontMatterInfo(content).exists) return false;
-            const next = projectNoteWithId(content, id, fields);
-            if (!next) return false;
-            const checked = this.engineHost.split(next);
-            if (checked.fields?.tangrow_id !== id || checked.body !== body) return false;
-            if (!await this.engineHost.replace(path, content, next, () => valid() && this.app.vault.getAbstractFileByPath(path) === file)) return false;
-            if (await this.app.vault.read(file) !== next) return 'check';
-            const { ctime, mtime, size } = file.stat;
-            remember(projectIdUndo(this.engineHost, path, id, content, next, () =>
-              this.alive && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
-              && file.stat.ctime === ctime && file.stat.mtime === mtime && file.stat.size === size));
-            for (let i = 0; i < 60 && this.alive; i++) {
-              if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return 'check';
-              if (this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_id === id) return true;
-              await new Promise(resolve => window.setTimeout(resolve, 50));
-            }
-            return 'check';
-          },
-          settle: tasks.settle,
-          fileVersion: this.engineHost.factVersion,
-          device: () => this.engineDevice(),
-          persistSource: async (row, body, valid) => {
-            const { path, grant, day } = row;
-            const allowed = () => valid() && !!this.engineHost.allowMemory?.(path, null, grant, true);
-            if (!allowed()) return false;
-            const raw = await this.engineHost.read(path);
-            if (!raw) return false;
-            const parts = this.engineHost.split(raw);
-            if (parts.body !== body || parts.fields?.tangrow_bot_log !== day) return false;
-            // A journal append may have changed only a dirty MarkdownView.
-            // Flush that exact version and verify every view and the disk.
-            return !!await this.engineHost.saveTask?.(path, raw, () =>
-              allowed() && !!this.engineHost.allowMemory?.(path, raw, grant, true));
-          },
-          sourceStamp: path => {
-            const file = this.app.vault.getAbstractFileByPath(path);
-            if (!(file instanceof TFile) || file.path !== path) return;
-            return JSON.stringify([file.stat.mtime, file.stat.size, this.bot?.questions.revision(path),
-              this.engineExclusions(), this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_ai]);
-          },
-          source: async row => {
-            if (!this.engineHost.allowMemory?.(row.path, null, row.grant, true)) return;
-            const raw = await this.engineHost.read(row.path);
-            if (!raw || !this.engineHost.allowMemory(row.path, raw, row.grant, true)) return;
-            const { body, fields } = this.engineHost.split(raw);
-            if (fields?.tangrow_bot_log === row.day) return body;
-          },
-          owned: grant => this.engine.changeSets().flatMap(entry => {
-            const change = entry.record.changes[0];
-            if (entry.source !== 'bot' || !this.engine.ownDevice(entry) || entry.record.state !== 'applied'
-              || change?.kind !== 'update-bot-memory' || !change.fact || !change.replacement
-              || this.bot?.access(false) !== grant || change.target !== this.bot.memory.path()
-              || entry.record.items[change.id]?.status !== 'done') return [];
-            return [{ section: change.section, line: change.line, raw: change.replacement, day: change.fact.day, id: change.fact.id }];
-          }),
-          ...memoryWrites(this.engine, this.engineHost, () => this.bot?.memory.scope()),
-          undo: async id => !!(await this.engine.undo(id)).undone.length,
-          folder: async path => {
-            const folder = this.app.vault.getAbstractFileByPath(path);
-            if (!(folder instanceof TFolder)) throw new Error('Missing log folder');
-            const leaf = await this.app.workspace.ensureSideLeaf('file-explorer', 'left', { active: true });
-            const explorer = leaf.view as unknown as { revealInFolder?(folder: TFolder): void };
-            if (!explorer.revealInFolder) throw new Error('File explorer unavailable');
-            explorer.revealInFolder(folder);
-          }
-        },
+        memory: memory.port(inspectNote, tasks.settle),
         chats: {
           has: id => !!this.chatSessions.get(id),
           dispatched: (id, question) => {
