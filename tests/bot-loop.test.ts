@@ -91,7 +91,7 @@ for (const channel of ['main', 'chat'] as const) {
       assert.equal(result.missing, '');
       if (!complete) assert.deepEqual(result.blocks[0], { text: gap, evidence: [] });
       assert.deepEqual(result.blocks.at(-1), { text: '《固定间隔压测》：' + (short ? fact : body),
-        evidence: [{ path, quote: channel === 'main' && complete ? body : quote }] });
+        evidence: [{ path, quote: short ? fact : body }] });
     });
   }
 }
