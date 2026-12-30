@@ -144,13 +144,15 @@ function combine(shared: StoredRuns, history: PrivateRuns): StoredRuns {
 
 function digest(value: unknown) { return revisionOfParts(null, '', JSON.stringify(value)); }
 
+const HISTORY = 'tangrow:history:v1:';
+
 export class LocalHistory {
   private current?: Checkpoint;
   private readonly name: string;
   private readonly verifyOnly = new Set<string>();
   private fallback?: { read: () => Promise<unknown>; readable: true } | UnreadableHistory;
   constructor(private readonly factory: IDBFactory | undefined, vault: string, readonly active: () => boolean, private readonly device: () => string) {
-    this.name = 'tangrow:history:v1:' + vault;
+    this.name = HISTORY + vault;
   }
 
   // Use the commit event, not request success. An accepted put can still
@@ -187,6 +189,12 @@ export class LocalHistory {
     const device = this.device();
     check(device && device !== 'local' && (!this.current || this.current.device === device));
     this.current = await this.transaction({ version: 1, revision: crypto.randomUUID(), device, history, ...(migrating ? { migrating } : {}) });
+  }
+
+  /** The device that made the local copy, without judging the copy itself. */
+  async recordedDevice() {
+    const device = (await this.transaction())?.device;
+    return typeof device === 'string' && device !== 'local' ? device : undefined;
   }
 
   /** Called before the engine, autosaves, recovery or any unload flush can run. */
@@ -325,6 +333,28 @@ interface HistoryOwner<T> {
   failed(history: LocalHistory): void;
 }
 
+/** History is committed strictly, but the browser writes localStorage out seconds later. A kill in
+ * between loses the identity this device just made, and a new one would disown its own records.
+ * IndexedDB never leaves the device, so its records may say who we are. Plugin data may be synced and
+ * may not. An identity that is still there always wins, even over a record that disagrees. */
+async function recallDevice(factory: IDBFactory | undefined, vault: string) {
+  const key = 'tangrow:engine-device:v1';
+  try {
+    if (!factory?.databases || window.localStorage.getItem(key)) return;
+    const vaults = (await factory.databases()).flatMap(db => db.name?.startsWith(HISTORY) ? [db.name.slice(HISTORY.length)] : []);
+    const recorded = (name: string) => new LocalHistory(factory, name, () => false, () => 'local').recordedDevice();
+    // The identity is shared by every vault here. Before any other vault makes a new one, use the
+    // one they agree on. This vault's own record comes first.
+    let device = vaults.includes(vault) ? await recorded(vault) : undefined;
+    if (!device) {
+      const others = new Set(await Promise.all(vaults.map(recorded)));
+      others.delete(undefined); // An empty or damaged copy says nothing.
+      if (others.size === 1) [device] = others;
+    }
+    if (device && !window.localStorage.getItem(key)) window.localStorage.setItem(key, device);
+  } catch { /* Verification below decides, as it does for any unknown device. */ }
+}
+
 /** Fence startup against both a prior instance's flush and the next owner's
  * load. A failed migration rejects this load but must not poison the queue. */
 export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
@@ -332,7 +362,7 @@ export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
   const vault = owner.vault();
   const active = () => owner.alive() && queue.owner === owner.instance && vault === owner.vault();
   const history = new LocalHistory(owner.storage, vault, active, owner.device);
-  const restoring = history.restore(saved, owner.read, owner.write, owner.removing);
+  const restoring = recallDevice(owner.storage, vault).then(() => history.restore(saved, owner.read, owner.write, owner.removing));
   queue.tail = restoring.then(() => undefined, () => undefined);
   try {
     const engine = await restoring;
