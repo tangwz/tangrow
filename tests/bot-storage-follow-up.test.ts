@@ -12,6 +12,7 @@ import { SCHEDULE_KEY, type Authorization } from '../src/bot/store';
 import type { JournalEvent } from '../src/engine/journal';
 import { dayKey } from '../src/model';
 import { parseTaskDisplay } from '../src/task-display';
+import { app } from './fixtures/bot-app';
 
 Object.assign(globalThis, { IDBKeyRange });
 
@@ -74,7 +75,7 @@ async function open(t: TestContext, name?: Name) {
     taskItems: () => tasks.map(row => ({ ...row, label: row.text, key: String(row.line), noteName: 'Plan', modified: 1, status: ' ',
       display: parseTaskDisplay(row.text), projects: [], areas: [], inSortScope: false })),
     connections: () => [], note: () => null, read: async () => assert.fail(), request: async () => assert.fail('local only'),
-    ui: { refresh() { events.push('refresh'); } } as BotHost['ui'],
+    ...app({ refresh() { events.push('refresh'); } } as BotHost['ui']),
     memory: { path: day => 'Support/Bot log/' + day + '.md', async log(row) { events.push(row.event); } } as BotHost['memory']
   };
   const log = journal(host, () => 'fixture').capture()!;

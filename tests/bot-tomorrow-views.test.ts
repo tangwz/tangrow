@@ -11,6 +11,7 @@ import { translator } from '../src/bot/view/labels';
 import type { TaskCard } from '../src/engine/task-review';
 import { QuestionView } from '../src/bot/view/question';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const t = translator(() => 'en');
 const next = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -152,7 +153,7 @@ test('a card loses its authority if the follow-up was refreshed or a different q
     const row = { path: 'A.md', line: 1, id: 'r', raw: '- [ ] Read', list: 'today', since: '2026-12-01', moves: 0 } as Follow;
     const file = {};
     const host = { today: () => '2026-12-25', followFile: () => ({ file, revision: 'bytes' }), note: () => ({ revision: 'current' }),
-      ui: { tasks: { list: () => [], planTomorrow: async () => 'applied' } } } as unknown as BotHost;
+      ...app({ tasks: { list: () => [], planTomorrow: async () => 'applied' } }) } as unknown as BotHost;
     const service = new FollowUps(host, new EventTarget() as ConstructorParameters<typeof FollowUps>[1], {} as never);
     Object.assign(service, { current: () => true, lookup: () => row, check: () => ({ valid: () => true }) });
     const click = service.tomorrow(row, '2026-12-26')!;

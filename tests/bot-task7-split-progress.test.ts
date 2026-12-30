@@ -8,6 +8,7 @@ import type { Group } from '../src/bot/split';
 import { changeSplits, readSplits } from '../src/bot/storage/splits';
 import { save } from '../src/bot/store';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const parent = { path: 'Work/Plan.md', line: 1, original: '- [ ] 写报告' };
 const children = ['收集资料', '列提纲'].map((title, line) => ({
@@ -31,10 +32,10 @@ async function fixture(ctx: TestContext, options: Partial<Group> = {}) {
       destination: tag => ({ tag, overview: 'Work/Tasks.md', inbox: 'Inbox' }),
       overview: async () => assert.fail(), apply: async () => assert.fail('unexpected write')
     },
-    ui: {
+    ...app({
       ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'zh-CN',
       tasks: { list: () => [], submit: async (proposal: Parameters<TaskCards['submit']>[0]) => { proposals.push(proposal); } }
-    } as unknown as ViewHost,
+    } as unknown as ViewHost),
     index: () => ({
       ready: true, laterTag: 'later', projects: [], exclusions: {},
       notes: ['Work/Plan.md', 'Work/Tasks.md'].map(path => ({ path, modified: 1 })),

@@ -63,9 +63,16 @@ export interface TaskCards {
   undo(id: string): Promise<unknown>;
 }
 
-export interface ViewHost {
-  legacyHistory?(): { pending: number; changes: number; file: string } | undefined;
+/** What the core and the view both ask of the app. The core works without a view. */
+export interface AppPort {
   tasks?: TaskCards;
+  language(): Locale;
+  refresh?(): void;
+  revealSource(path: string, quote?: string, line?: number): Promise<void>;
+}
+
+export interface ViewHost extends AppPort {
+  legacyHistory?(): { pending: number; changes: number; file: string } | undefined;
   ItemView: typeof ItemView;
   composition?(input: HTMLTextAreaElement): DraftComposition;
   observeStatusBar(root: HTMLElement): ResizeObserver | undefined;
@@ -77,14 +84,11 @@ export interface ViewHost {
   reveal(leaf: WorkspaceLeaf): Promise<void>;
   chat(view: ItemView, extras: ConversationActions):
     Pick<AiPanel, 'mount' | 'destroy' | 'refresh' | 'startConversation' | 'showConversations'>;
-  language(): Locale;
   subscribe(listener: () => void): () => void;
   status?(): HTMLElement;
   menu?(event: MouseEvent, items: { label: string; run(): void }[]): void;
-  refresh?(): void;
   openSettings(): Promise<void>;
   back(): Promise<void>;
-  revealSource(path: string, quote?: string, line?: number): Promise<void>;
 }
 
 export interface PendingApproval { id: string; created: number; count: number }
@@ -156,7 +160,7 @@ export interface MemoryPort {
   folder(path: string): Promise<void>;
 }
 
-export interface BotHost {
+export interface BotHost extends Partial<AppPort> {
   followFile?(path: string): { file: object; revision: string } | undefined;
   ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;

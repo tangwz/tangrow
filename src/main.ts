@@ -633,7 +633,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         automatic: background.automatic(botIndexReady),
         memory: memory.port(inspectNote, tasks.settle),
         chats: createChats(() => this.chatSessions),
-        ui: createView({
+        ...createView({
           plugin: this, workspace: () => this.app.workspace, observeStatusBar, tasks: tasks.cards(),
           legacyCounts: () => this.engine.legacyCounts(),
           dataFile: () => (this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`) + '/data.json',

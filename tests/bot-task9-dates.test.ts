@@ -14,6 +14,7 @@ import type { ValidationHost } from '../src/engine/validate';
 import { dayKey } from '../src/model';
 import { parseTaskDisplay } from '../src/task-display';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const path = 'Work/Review.md';
 const original = '# Review\r\n- [ ] Read draft #work  ⏳ 2026-12-28 📅 2026-12-28 ^review  \r\nKeep me\r\n';
@@ -58,7 +59,7 @@ function fixture(now: Date, request: NonNullable<BotHost['request']>) {
       pending: false, noteName: 'Review', modified: 1, projects: [], areas: [], inSortScope: false }]
   };
   const bot = createBot(host)!;
-  host.ui = { tasks } as BotHost['ui'];
+  Object.assign(host, app({ tasks } as BotHost['ui']));
   return { bot, tasks, writes, row: () => bot.followUps.find(host.taskItems!()[0]!)! };
 }
 

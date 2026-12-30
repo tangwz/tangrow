@@ -15,6 +15,7 @@ import type { ValidationHost } from '../src/engine/validate';
 import { dayKey } from '../src/model';
 import { parseTaskDisplay } from '../src/task-display';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const project = 'Work/Plan.md';
 const overview = 'Work/Tasks.md';
@@ -74,7 +75,7 @@ async function fixture(ctx: TestContext) {
   };
   const bot = createBot(host)!;
   ctx.after(() => bot.stop());
-  host.ui = { tasks } as BotHost['ui'];
+  Object.assign(host, app({ tasks } as BotHost['ui']));
   bot.start();
   assert.ok(await bot.confirm(await bot.review(), { connection: 'test', folders: [], memory: false, log: false }, false, true));
   const follow = bot.followUps;

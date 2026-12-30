@@ -216,7 +216,7 @@ function disconnectAction(review: BindingReview, name: string, linked: boolean,
     }
     const retired = retireProject(host, name);
     if (!retired) return false;
-    host.ui?.refresh?.();
+    host.refresh?.();
     if (local) return true;
     const valid = () => current() && retired.current();
     let expected = body;

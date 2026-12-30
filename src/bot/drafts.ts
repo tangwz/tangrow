@@ -58,7 +58,7 @@ export async function drafts(host: BotHost, discardUnsent = false) {
       if (unsent(items[i]!)) { items.splice(i, 1); changed = true; }
     }
     if (!items.length) return changed;
-    const receipts = host.ui?.tasks?.list() ?? [];
+    const receipts = host.tasks?.list() ?? [];
     if (!receipts.length) return changed;
     for (const draft of items) {
       const original = draft.filedLine ?? draft.patch.after;

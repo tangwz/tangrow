@@ -8,6 +8,7 @@ import type { BotHost, ViewHost } from '../src/bot/host';
 import { BotPanel } from '../src/bot/view/panel';
 import { collected } from '../src/engine/assignment';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const path = 'Work/Tasks.md';
 const day = '2026-12-29';
@@ -57,7 +58,7 @@ async function fixture(t: TestContext) {
   };
   const lines = [...drafts.map(d => d.patch.after), '- [ ] 跟进样品', '- [ ] 普通任务'];
   const host: BotHost = {
-    ui, today: () => day, vaultId: () => 'synthetic', databases: () => db,
+    ...app(ui), today: () => day, vaultId: () => 'synthetic', databases: () => db,
     loadLocal: k => structuredClone(local.get(k)), saveLocal: (k, v) => local.set(k, structuredClone(v)),
     connections: () => [{ id: 'test', model: 'fake', recipient: 'mock', isDefault: true, label: 'test' }],
     request: async () => assert.fail('Panel navigation must stay local'),

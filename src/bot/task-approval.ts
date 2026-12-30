@@ -24,7 +24,7 @@ export function manualTaskRows(index: BotIndex | undefined) {
  * compares the full row in the editor at submission, approval and undo.
  */
 export async function planToday(host: BotHost, day: string, rows: readonly BriefTaskRow[], consent: string): Promise<string | null> {
-  const cards = host.ui?.tasks;
+  const cards = host.tasks;
   if (!cards || day !== host.today()) return null;
   const index = host.index();
   if (!index.ready) return null;

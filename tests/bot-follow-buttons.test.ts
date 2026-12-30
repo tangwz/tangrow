@@ -20,6 +20,7 @@ import { dayKey } from '../src/model';
 import { parseTaskDisplay } from '../src/task-display';
 import { tomorrowLine } from '../src/task-tomorrow';
 import { ViewElement } from './fixtures/bot-view';
+import { app } from './fixtures/bot-app';
 
 const t = translator(() => 'en');
 const path = 'Work/Plan.md';
@@ -72,7 +73,7 @@ async function fixture(label = 'Read ⏳ 2026-12-01 📅 2026-12-30') {
       modified: 1, noteName: 'Plan', projects: [], areas: [], inSortScope: false, display: parseTaskDisplay(task.text) })),
     automatic: { now: () => state.now, desktop: () => true, quiet: () => false, watch: () => () => {} },
     connections: () => [], read: async () => assert.fail(), note: () => ({ revision: state.noteVersion, exclusions: {} }),
-    request: async () => { state.requests++; return assert.fail('must stay local'); }, ui: { tasks: cards } as BotHost['ui']
+    request: async () => { state.requests++; return assert.fail('must stay local'); }, ...app({ tasks: cards } as BotHost['ui'])
   };
   const briefs = Object.assign(new EventTarget(), { started: true, active: true, approved: true, settings: {} });
   const splits = { group() {}, pendingFor() {}, request() { state.previews++; return new Promise(() => {}); } };

@@ -7,6 +7,7 @@ import type { BotHost } from '../src/bot/host';
 import { budget } from '../src/bot/budget';
 import { parseTaskDisplay } from '../src/task-display';
 import { dayKey } from '../src/model';
+import { app } from './fixtures/bot-app';
 
 async function until(test: () => boolean) {
   for (let i = 0; i < 200; i++) {
@@ -372,7 +373,7 @@ test('today and idle shortcuts only open a first-step preview or submit a single
   const { followCard } = await import('../src/bot/view/follow-up');
   const proposals: unknown[] = [];
   const previews: unknown[] = [];
-  host.ui = { tasks: { async submit(request: unknown) { proposals.push(request); } } } as unknown as BotHost['ui'];
+  Object.assign(host, app({ tasks: { async submit(request: unknown) { proposals.push(request); } } } as unknown as BotHost['ui']));
   tasks[0]!.text = 'Read ⏳ 2026-12-25';
   tasks[1]!.text = 'Prepare ⏳ 2027-02-01';
   await tick(0);

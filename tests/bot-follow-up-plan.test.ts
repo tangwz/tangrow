@@ -11,6 +11,7 @@ import type { Ledger } from '../src/bot/storage/follow-up';
 import { SCHEDULE_KEY, type Authorization } from '../src/bot/store';
 import { dayKey } from '../src/model';
 import { parseTaskDisplay } from '../src/task-display';
+import { app } from './fixtures/bot-app';
 
 const day = '2026-12-25';
 const now = new Date(2026, 11, 25, 1).getTime();
@@ -40,7 +41,7 @@ async function fixture(titles = ['Call'], ledger: Partial<Ledger> = {}, projects
       return tasks.map(item => ({ ...item, label: item.text, key: String(item.line), noteName: 'Plan', modified: 1,
         status: ' ', pending: false, display: parseTaskDisplay(item.text), projects: [], areas: [], inSortScope: false }));
     },
-    ui: { refresh() { state.refreshes++; } } as BotHost['ui']
+    ...app({ refresh() { state.refreshes++; } } as BotHost['ui'])
   };
   const briefs = Object.assign(new EventTarget(), { started: true, approved: true, active: true, settings });
   const follow = new FollowUps(host, briefs as unknown as Briefs, { group: () => undefined } as unknown as Splits);
