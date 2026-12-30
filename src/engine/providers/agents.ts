@@ -74,6 +74,16 @@ export interface AgentRun extends AgentLaunch {
   cancel?(): AgentCancellation | undefined;
   signal: AbortSignal;
   timeoutMs: number;
+  /** Optional local diagnostics; never includes process input, output or arguments. */
+  timing?: AgentProcessTiming;
+}
+
+export interface AgentProcessTiming {
+  /** Set only if the timeout initiated process shutdown, not if it fired during cleanup. */
+  timeoutLateMs?: number;
+  completion?: 'close' | 'force-stop' | 'launch-error';
+  exitCode?: number | null;
+  exitSignal?: NodeJS.Signals | null;
 }
 
 export interface AgentRunResult {
