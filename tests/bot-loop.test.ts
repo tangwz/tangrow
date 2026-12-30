@@ -88,10 +88,10 @@ for (const channel of ['main', 'chat'] as const) {
       });
       assert.equal(result.state, 'done');
       assert.equal(result.requests, 3);
-      assert.equal(result.missing, '');
+      assert.equal(result.missing, short ? '无法确定第二个流量峰值的具体时间' : '');
       if (!complete) assert.deepEqual(result.blocks[0], { text: gap, evidence: [] });
-      assert.deepEqual(result.blocks.at(-1), { text: '《固定间隔压测》：' + (short ? fact : body),
-        evidence: [{ path, quote: short ? fact : body }] });
+      assert.deepEqual(result.blocks.at(-1), { text: '《固定间隔压测》：\n\n' + (short ? fact : body),
+        evidence: [{ path, quote: channel === 'main' && complete ? body : quote }] });
     });
   }
 }
@@ -119,7 +119,7 @@ test('selected note echo: only a single fully sent source and an unchallenged ex
     const result = await f.run({ action: 'finish', complete: true, blocks: [{ text: reply, evidence }] });
     assert.equal(result.dropped, Number(mode === 'invalid'));
     assert.deepEqual(result.blocks, mode === 'full'
-      ? [{ text: 'Agenda: Plan: 34 days', evidence: [{ path: agenda, quote: 'Plan: 34 days' }] }]
+      ? [{ text: 'Agenda:\n\nPlan: 34 days', evidence: [{ path: agenda, quote: 'Plan: 34 days' }] }]
       : [{ text: reply, evidence: [] }]);
   }
 });

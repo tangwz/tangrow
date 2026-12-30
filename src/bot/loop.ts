@@ -174,10 +174,12 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
       const excerpt = tools.selectedExcerpt(block.text);
       if (excerpt) {
         const { title, source } = excerpt;
-        block.text = (english ? title + ': ' : '《' + title + '》：') + source.quote;
-        block.evidence = [source];
-        if (!json.complete && outcome.missing) outcome.blocks.unshift({ text: outcome.missing, evidence: [] });
-        outcome.missing = '';
+        block.text = (english ? title + ':' : '《' + title + '》：') + '\n\n' + source.quote;
+        if (!block.evidence.length) block.evidence.push(source);
+        if (!json.complete && outcome.missing) {
+          outcome.blocks.unshift({ text: outcome.missing, evidence: [] });
+          outcome.missing = '';
+        }
       }
     }
   }

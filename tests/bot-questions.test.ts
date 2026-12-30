@@ -151,6 +151,41 @@ test('both native question entry points render a verified selected excerpt and p
   }
 });
 
+for (const thread of ['main', 'chat/A']) {
+  const claim = 'The Beta peak was higher than Alpha’s.';
+  const values = 'Beta peaked at 3×; Alpha peaked at 2×.';
+  const gap = 'The selected note does not give Gamma’s peak.';
+  const note = claim + '\n\n' + values;
+  for (const [kind, body] of [
+    ['table', '| Plan | Peak |\n| --- | --- |\n| Alpha | 2.4× |'],
+    ['code', '```text\nAlpha: 2.4×\n```'],
+    ['citation', note], ['gap', note]
+  ] as const) {
+    test(`selected note echo: ${thread} preserves ${kind}`, async () => {
+      const { bot, host, files } = await setup();
+      files.set(path, body);
+      host.request = async (_, _req, dispatch) => {
+        await dispatch();
+        const text = 'N1 | Atlas\n' + (kind === 'citation' ? claim : body);
+        const evidence = kind === 'citation' ? [{ note: 'N1', quote: values }] : [];
+        return { json: { action: 'finish', complete: true, missing: kind === 'gap' ? gap : '',
+          blocks: [{ text, evidence }] }, usage: { input: 1, output: 1 } };
+      };
+      const q = bot.questions;
+      const goal = kind === 'gap' ? 'Give Beta and Gamma peaks' : 'Show the peak comparison';
+      await q.send(await q.prepare({ thread, selected: [path], goal }));
+      const { root } = await mount(q, thread === 'main' ? undefined : conversation([path]));
+      const cells = (tag: string) => root.all().filter(el => el.tag === tag).map(el => el.text);
+      if (kind === 'table') {
+        assert.deepEqual(cells('th'), ['Plan', 'Peak']);
+        assert.deepEqual(cells('td'), ['Alpha', '2.4×']);
+      } else if (kind === 'code') assert.deepEqual(cells('pre'), ['Alpha: 2.4×']);
+      else if (kind === 'citation') assert.ok(cells('button').includes('“' + values + '”'));
+      else assert.ok(root.text.includes(gap));
+    });
+  }
+}
+
 test('an untouched lookup and a fresh query after an answer can take the current ordinary sources', async () => {
   const { bot } = await setup();
   const q = bot.questions;
