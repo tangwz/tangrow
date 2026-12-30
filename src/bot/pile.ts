@@ -1,4 +1,5 @@
 import type { prepareBackgroundProposal } from '../engine/background-organize';
+import type { DecisionResult, PilePort } from './host';
 import { RECEIPT_KEYS, riskOf } from '../engine/risk';
 import type { Change, CreateNoteChange } from '../engine/types';
 
@@ -26,15 +27,10 @@ export interface Decision {
 export interface PileHost {
   available(proposalId: string): boolean;
   skip?(proposalId: string): Promise<void>;
-  decide(decision: Decision): Promise<{
-    changeSetId: string;
-    summary: { done: string[]; paused: { id: string }[] };
-  } | null>;
+  decide(decision: Decision): Promise<DecisionResult>;
   canUndo(changeSetId: string): boolean;
-  undo(changeSetId: string): Promise<{ undone: string[]; skipped: string[] }>;
+  undo: PilePort['undo'];
 }
-
-export type DecisionResult = Awaited<ReturnType<PileHost['decide']>>;
 
 interface Card { kind: 'card'; proposalId: string; card: CreateNoteChange }
 interface Filing { kind: 'filing'; proposalId: string; rows: FilingRow[] }

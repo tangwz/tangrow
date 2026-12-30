@@ -1,7 +1,7 @@
 import { dayKey, previousDayKey } from '../model';
 import { allowedSource } from './access';
 import { drafts } from './drafts';
-import type { BotHost, BotIndex } from './host';
+import type { BotHost, BotIndex, PendingApproval } from './host';
 import { readGrant } from './gate';
 import type { Authorization } from './store';
 import { changeQueue, readQueue } from './storage/piles';
@@ -48,16 +48,15 @@ export function consume(queue: Queue, task: 'distill-cards' | 'para-file', paths
   queue.items = queue.items.filter(item => item.card || item.filing);
 }
 
-export interface Waiting { id: string; created: number; count: number }
 /** Drafts that still need the user count toward the same backlog. */
-export async function waitingDrafts(host: BotHost): Promise<Waiting[]> {
+export async function waitingDrafts(host: BotHost): Promise<PendingApproval[]> {
   if (!host.assignment) return [];
   return (await drafts(host)).items
     .filter(d => !d.dismissed && (d.state === 'decision' || d.state === 'returned' && !d.opened))
     .map(d => ({ id: d.id, created: d.at, count: 1 }));
 }
 
-export function pressure(pending: Waiting[], now: number) {
+export function pressure(pending: PendingApproval[], now: number) {
   const unique = [...new Map(pending.filter(row => row.count > 0).map(row => [row.id, row])).values()];
   const oldest = unique.sort((a, b) => a.created - b.created)[0];
   const count = unique.reduce((sum, row) => sum + row.count, 0);

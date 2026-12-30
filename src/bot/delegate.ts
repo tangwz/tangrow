@@ -4,7 +4,7 @@ import type { Automatic } from './proactive';
 import type { Reply } from './clarification';
 import { scheduledDraft, available, filedRelay, sameRow, type Relay } from './relay';
 import type { JournalCapture } from './journal-log';
-import { collected, appendPatch, tagged, type AssignmentAction, type AssignmentPatch, type Collect, type Destination, type Row } from '../engine/assignment';
+import { collected, appendPatch, tagged, type AssignmentPatch, type Collect, type Row } from '../engine/assignment';
 import { exclusionReason } from '../engine/context';
 import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
@@ -18,13 +18,6 @@ import { assignmentGrant, route } from './gate';
 import { folderOptions, ordinaryNotes } from './setup';
 import { covers, lookupFolders, validFolder, type Authorization } from './store';
 
-export interface AssignmentPort {
-  retained?(id: string): boolean;
-  destination(tag: string): Destination;
-  overviewSaved?(path: string, expected: string | null): Promise<boolean>;
-  overview(path: string): Promise<string | null>;
-  apply(action: AssignmentAction, destination: Destination, guard: () => boolean): Promise<void>;
-}
 type Stage = NonNullable<Parameters<typeof persist>[4]>;
 const tagKey = 'tangrow-assignment-tag-v1';
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

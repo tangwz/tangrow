@@ -3,41 +3,9 @@ import { previousDayKey } from '../model';
 import { exclusionReason } from '../engine/context';
 import { specialSource } from './access';
 import type { projectRenames } from './project-rename';
-import type { BotHost } from './host';
+import type { BotHost, MemoryReceipt } from './host';
 import { journal } from './journal-log';
 import { memoryContent, plainEntry, rules, sections, template, type MemoryEdit } from '../engine/memory-patch';
-
-export interface MemoryReceipt {
-  id: string;
-  time: string;
-  saved?(): boolean;
-  laterRule?: boolean;
-  edit?: Pick<MemoryEdit, 'section' | 'line' | 'original' | 'replacement'>;
-}
-
-export interface MemoryPort {
-  path(day?: string): string;
-  inspect?(path: string): { file: object | null; note: ReturnType<BotHost['note']> } | undefined;
-  read(path: string, grant: string): Promise<string | null>;
-  log(row: import('../engine/journal').JournalEvent): Promise<void>;
-  batchLimit?: number;
-  submit(path: string, grant: string, edit: MemoryEdit, snapshot: string | null, check?: () => boolean,
-    created?: (file: object) => void): Promise<string>;
-  owned?(grant: string): import('./facts').Owned[];
-  settle?(): Promise<void>;
-  fileVersion?(path: string): string | undefined;
-  identify?(path: string, id: string, valid: () => boolean,
-    remember: (undo: import('../engine/project-note').ProjectIdUndo) => void): Promise<boolean | 'check'>;
-  device?(): string;
-  persistSource?(row: import('../engine/journal').JournalEvent, body: string, valid: () => boolean): Promise<boolean>;
-  sourceStamp?(path: string): string | undefined;
-  source?(row: import('../engine/journal').JournalEvent): Promise<string | undefined>;
-  receipts(grant: string): MemoryReceipt[];
-  failures?(path: string, grant: string, current: string | null): MemoryReceipt[];
-  retry?(id: string, path: string, grant: string, current: string | null, check: () => boolean): Promise<boolean>;
-  undo(id: string): Promise<boolean>;
-  folder(path: string): Promise<void>;
-}
 
 export function sourceDate(title: string, raw: string) {
   if (!rules(title)) return /(?:\u4f60\u8bf4\u7684|\u6211\u770b\u5230\u7684|You said|I noticed)(?:.*[^\d-])?((?:\d{4}-)?\d\d-\d\d)[\uff09)]\s*$/u.exec(raw)?.[1];
