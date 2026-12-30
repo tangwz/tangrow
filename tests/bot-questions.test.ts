@@ -128,6 +128,29 @@ test('Bot renders structured replies as safe Markdown with only verified evidenc
   assert.deepEqual(buttons.map(el => el.text), ['“facts”', path + ' · Read']);
 });
 
+test('both native question entry points render a verified selected excerpt and put a genuine gap first', async () => {
+  for (const thread of ['main', 'chat/A']) {
+    const { bot, host, files } = await setup();
+    const source = '失败的请求都在一秒后重试，出现第二个流量峰值，峰值是平时的 2.4 倍。';
+    const notePath = 'Work/固定间隔压测.md';
+    files.set(notePath, source);
+    host.request = async (_, req, dispatch) => {
+      await dispatch();
+      assert.match(req.messages[0]!.content, /2\.4 倍/u);
+      return { json: { action: 'finish', complete: false, missing: '无法确定另一个方案的峰值',
+        blocks: [{ text: 'N1 | 固定间隔压测\n' + source }] }, usage: { input: 1, output: 1 } };
+    };
+    const q = bot.questions;
+    const selected = [notePath];
+    const planned = await q.prepare({ thread, selected, goal: '只看我指定的笔记，告诉我另一个方案的峰值。' });
+    await q.send(planned);
+    const { root } = await mount(q, thread === 'main' ? undefined : conversation(selected));
+    const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
+    assert.deepEqual(blocks.map(block => block.text), ['无法确定另一个方案的峰值', '《固定间隔压测》：' + source]);
+    assert.ok(root.all().some(el => el.tag === 'button' && el.text === '“' + source + '”'));
+  }
+});
+
 test('an untouched lookup and a fresh query after an answer can take the current ordinary sources', async () => {
   const { bot } = await setup();
   const q = bot.questions;

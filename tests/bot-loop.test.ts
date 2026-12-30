@@ -66,6 +66,64 @@ function fixture() {
   return { files, denied, reads, sent, history, input, scope, run, controller, index };
 }
 
+for (const channel of ['main', 'chat'] as const) {
+  for (const complete of [true, false]) {
+    test(`selected note echo: ${channel} presents the ${complete ? 'known value' : 'gap first'}`, async () => {
+      const f = fixture();
+      const path = '固定间隔压测.md';
+      const fact = '失败的请求都在一秒后重试，出现第二个流量峰值，峰值是平时的 2.4 倍。';
+      const body = fact + '\n\n结论：固定间隔会让重试挤在一起。';
+      const gap = '无法确定另一个方案的峰值';
+      f.files.set(path, body);
+      f.scope.selected = [path];
+      f.scope.channel = channel;
+      f.input.locale = 'zh-CN';
+      f.input.goal = '只看我指定的笔记，告诉我' + (complete ? '固定间隔方案的第二个流量峰值。' : '另一个方案的峰值。');
+      const short = channel === 'chat' && complete;
+      const quote = fact.replace('4 倍', '4倍');
+      const block = { text: 'N1 | 固定间隔压测\n' + (short ? quote : body.replace(fact, quote)),
+        ...(channel === 'main' && complete ? {} : { evidence: [{ note: 'N1', quote }] }) };
+      const result = await f.run(look(search('峰值')), look(search('峰值')), {
+        action: 'finish', complete, blocks: [block], missing: complete ? (short ? '无法确定第二个流量峰值的具体时间' : '') : gap
+      });
+      assert.equal(result.state, 'done');
+      assert.equal(result.requests, 3);
+      assert.equal(result.missing, '');
+      if (!complete) assert.deepEqual(result.blocks[0], { text: gap, evidence: [] });
+      assert.deepEqual(result.blocks.at(-1), { text: '《固定间隔压测》：' + (short ? fact : body),
+        evidence: [{ path, quote: channel === 'main' && complete ? body : quote }] });
+    });
+  }
+}
+
+test('selected note echo: no inferred citations for summaries, wrong headers, edited or oversized passages', async () => {
+  for (const text of ['Plan: 34 days', 'N2 | Agenda\nPlan: 34 days', 'N1 | Other\nPlan: 34 days',
+    'N1 | Agenda\nPlan: 35 days', 'N1 | Agenda\nPlan: 34', 'N1 | Agenda\n' + 'a'.repeat(81)]) {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.files.set(agenda, text.endsWith('a') ? 'a'.repeat(81) : 'Plan: 34 days');
+    const result = await f.run({ action: 'finish', complete: false, missing: 'Other plan unknown', blocks: [{ text }] });
+    assert.deepEqual(result.blocks, [{ text, evidence: [] }]);
+    assert.equal(result.missing, 'Other plan unknown');
+  }
+});
+
+test('selected note echo: only a single fully sent source and an unchallenged excerpt qualify', async () => {
+  const text = 'N1 | Agenda\nPlan: 34 days';
+  for (const mode of ['full', 'partial', 'multiple', 'invalid', 'ordinary']) {
+    const f = fixture();
+    f.scope.selected = mode === 'multiple' ? [agenda, 'Work/Details.md'] : [agenda];
+    f.files.set(agenda, 'Plan: 34 days' + (mode === 'partial' ? '\n\n' + 'x'.repeat(6000) : ''));
+    const evidence = mode === 'invalid' ? [{ note: 'N1', quote: 'wrong' }] : [];
+    const reply = mode === 'ordinary' ? 'The plan takes 34 days.' : text;
+    const result = await f.run({ action: 'finish', complete: true, blocks: [{ text: reply, evidence }] });
+    assert.equal(result.dropped, Number(mode === 'invalid'));
+    assert.deepEqual(result.blocks, mode === 'full'
+      ? [{ text: 'Agenda: Plan: 34 days', evidence: [{ path: agenda, quote: 'Plan: 34 days' }] }]
+      : [{ text: reply, evidence: [] }]);
+  }
+});
+
 test('a late malformed online response cannot start a repair request after waking from sleep', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { input } = fixture();
