@@ -2,7 +2,7 @@
 import { AiModelError, Anthropic, ClaudeReplyError, isUnsupportedParameterError, sendClaudeRequest, type ClaudeReply, type ClaudeRequest } from '../../ai-client';
 import { parseJsonReply } from './json';
 import type { EffortLevel } from './models';
-import { ProviderError, type GenerateRequest, type GenerateResult, type Provider } from './types';
+import { MODEL_TIMEOUT_MESSAGE, ProviderError, type GenerateRequest, type GenerateResult, type Provider } from './types';
 
 export interface AnthropicProviderOptions {
   apiKey: string;
@@ -26,13 +26,16 @@ export function anthropicError(error: unknown): ProviderError {
   }
   if (error instanceof Anthropic.NotFoundError) return new ProviderError('unsupported-model', 'The model was not found. Check the model name in Tangrow settings.');
   if (error instanceof Anthropic.RateLimitError) return new ProviderError('rate-limit', 'The API rate limit was reached. Wait a moment and try again.', true);
+  if (error instanceof Anthropic.APIConnectionTimeoutError || (error instanceof Anthropic.APIError && (error.status === 408 || error.status === 504))) {
+    return new ProviderError('timeout', MODEL_TIMEOUT_MESSAGE, true);
+  }
   if (error instanceof Anthropic.APIConnectionError) return new ProviderError('network', 'Could not reach the Claude API. Check your connection and try again.', true);
   if (isUnsupportedParameterError(error)) return new ProviderError('unsupported-model', new AiModelError('modelParameterUnsupported').message);
   if (error instanceof Anthropic.APIError) {
     const status = typeof error.status === 'number' ? error.status : 0;
-    return new ProviderError('network', `Claude API error ${status || ''}: ${error.message}`.replace(/ +:/, ':'), status >= 500);
+    return new ProviderError('network', `Claude API error ${status || ''}: ${error.message}`.replace(/ +:/, ':'), status >= 500, 'http');
   }
-  return new ProviderError('network', error instanceof Error ? error.message : String(error));
+  return new ProviderError('network', error instanceof Error ? error.message : String(error), false, 'unknown');
 }
 
 export class AnthropicProvider implements Provider {

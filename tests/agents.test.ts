@@ -43,6 +43,7 @@ async function rejectsWith(promise: Promise<unknown>, code: ProviderErrorCode, r
   await assert.rejects(promise, (error: unknown) => {
     assert.ok(error instanceof ProviderError, String(error));
     assert.equal(error.code, code, error.message);
+    if (code === 'network') assert.equal(error.networkSource, 'agent');
     if (retryable !== undefined) assert.equal(error.retryable, retryable);
     return true;
   });

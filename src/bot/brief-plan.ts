@@ -1,16 +1,17 @@
-import { AgentSetupBlocked } from '../engine/providers/types';
+import { AgentSetupBlocked, ProviderError } from '../engine/providers/types';
 import { digest } from '../engine/chat';
 import { dayKey } from '../model';
 import { budget, releaseUnsent, updateBriefRetry } from './budget';
 import { briefAccess, readGrant, running, storedVersion, type BriefScope } from './gate';
-import { localBriefTool } from './brief-access';
+import { localBriefTool, retryDue } from './brief-access';
+import type { Retry } from './storage/budget';
 import type { BotHost } from './host';
 import type { Permit, Schedule } from './scheduler';
 import { windowLock } from './window-lock';
 import { readBriefs } from './storage/briefs';
 import { plan } from './work-plan';
 
-type Clock = Pick<NonNullable<BotHost['automatic']>, 'now' | 'desktop' | 'quiet'>;
+type Clock = Omit<NonNullable<BotHost['automatic']>, 'watch'>;
 export const briefLock = (host: BotHost) => host.pile && windowLock('tangrow:brief:' + host.vaultId());
 
 // Probe inside preparing. The caller must leave it before joining the queue.
@@ -36,12 +37,12 @@ export class BriefPlan {
 
   stop() { this.stopped = true; this.controller?.abort(); }
 
-  async tick<T>(job: 'brief', prepare: (permit: Permit) => Promise<T>, spent?: (pending: boolean) => Promise<void>,
+  async tick<T>(job: 'brief', prepare: (permit: Permit) => Promise<T>, spent?: (pending: boolean, reason?: Retry['reason']) => Promise<void>,
     beginBrief?: () => BriefScope | undefined, save?: (result: T) => Promise<void>): Promise<T | undefined> {
     const { host, clock, settingsNow } = this;
     const day = dayKey(clock.now().getTime());
     const due = (usage?: Awaited<ReturnType<typeof budget>>, delivered = false) => {
-      const now = clock.now().getTime(), retry = usage?.pending?.due;
+      const now = clock.now().getTime(), retry = retryDue(clock, usage?.pending);
       return plan({ now, desktop: clock.desktop(), settings: settingsNow(), quiet: !!usage && clock.quiet(), running: new Set(),
         usage: usage ?? { used: 0, knowledge: 0 },
         records: new Map([[job, { kind: job, day, state: delivered ? 'done' : usage?.brief && !retry ? 'sent' : 'todo', due: retry }]]),
@@ -56,15 +57,17 @@ export class BriefPlan {
     const auth = scope ? undefined : storedVersion(host);
     const exclusions = JSON.stringify(index.exclusions);
     const { signal } = this.controller = new AbortController();
-    const localScope = () => {
+    const retryScope = (reason: Retry['reason']) => {
       const grants = briefAccess(host)?.grants;
-      if (grants?.automaticBrief !== true || !localBriefTool(grants.connection)) return;
+      if (grants?.automaticBrief !== true || (reason === 'local-files' && !localBriefTool(grants.connection))) return;
       // Lookup-only folders are not a grant to read them in the background.
       return digest(JSON.stringify([vault, day, grants.briefConsent, grants.connection, grants.recipient, grants.model,
         grants.folders, grants.memory, grants.log, grants.proactive, initial.epoch, initial.briefEpoch, initial.time, initial.weekends, exclusions]));
     };
     const sameExclusions = () => JSON.stringify(host.index().exclusions) === exclusions;
     let claim: string | undefined, reservation: string | undefined;
+    let retry: Retry | undefined;
+    let dispatchedAt = 0, offline = false;
     let used = 0, granted = false;
     const authorized = () => {
       if (signal.aborted || vault !== host.vaultId()) return false;
@@ -72,7 +75,7 @@ export class BriefPlan {
       return running(settingsNow, initial).brief;
     };
     const valid = () => authorized() && eligible();
-    const active = () => valid() && !clock.quiet() && (!claim || !!localScope());
+    const active = () => valid() && !clock.quiet() && (!retry || retryScope(retry.reason) === retry.scope && !!retryDue(clock, retry));
     const limit = () => settingsNow().limit;
     const dispatch = async (check?: () => void) => {
       if (reservation || !active()) throw new Deferred();
@@ -84,6 +87,8 @@ export class BriefPlan {
       try {
         if (!active() || (claim && (!sameExclusions() || used > limit()))) throw new Deferred();
         check?.();
+        dispatchedAt = clock.now().getTime();
+        offline = clock.online?.() === false;
       } catch (error) {
         granted = false;
         await releaseUnsent(host, day, reservation, vault);
@@ -116,14 +121,27 @@ export class BriefPlan {
       const latest = lock && !usage.brief ? (await readBriefs(host)).brief : undefined;
       const { pending } = usage;
       if (pending) {
-        const scope = localScope();
+        const scope = retryScope(pending.reason);
         const eligible = !!scope && pending.scope === scope && used < limit();
-        if (eligible && !due(usage)) { await spent?.(true); return; }
+        if (eligible && !due(usage)) {
+          if (pending.reason === 'network' && !pending.offline && clock.online?.() === false) {
+            await updateBriefRetry(host, day, { kind: 'offline', from: pending.from }, valid);
+          }
+          await spent?.(true, pending.reason);
+          return;
+        }
         // Claim before reading tasks. Even an interrupted retry is single-use.
         const ticket = eligible ? crypto.randomUUID() : undefined;
-        const won = await updateBriefRetry(host, day, { kind: 'claim', from: pending.from, claim: ticket }, valid);
-        if (!ticket || !won) { await spent?.(false); return; }
+        const won = await updateBriefRetry(host, day, { kind: 'claim', from: pending.from, claim: ticket },
+          () => valid() && (!ticket || pending.reason !== 'network' || !clock.quiet() && !!retryDue(clock, pending)));
+        if (!ticket || !won) {
+          // A lost connection or a quiet period can defer the claim inside the transaction.
+          if (ticket && pending.reason === 'network' && (!retryDue(clock, pending) || clock.quiet())) return;
+          await spent?.(false);
+          return;
+        }
         claim = ticket;
+        retry = pending;
       }
       if (!active()) return;
       const delivered = latest?.day === day && latest.consent === readGrant(host)?.briefConsent && Array.isArray(latest.tasks);
@@ -134,16 +152,19 @@ export class BriefPlan {
       const result = await prepare({ day, signal, dispatch });
       if (granted && valid()) { await save?.(result); return result; }
     } catch (error) {
-      if (error instanceof AgentSetupBlocked && granted && reservation && !claim && valid()) {
-        const due = clock.now().getTime() + 60_000;
-        const scope = localScope();
+      const reason = error instanceof AgentSetupBlocked ? 'local-files'
+        : error instanceof ProviderError && error.code === 'network' && error.networkSource === 'transport' ? 'network' : undefined;
+      if (reason && granted && reservation && !claim && valid()) {
+        const due = reason === 'network' ? dispatchedAt : clock.now().getTime() + 60_000;
+        const scope = retryScope(reason);
         const pending = !!scope && dayKey(due) === day && used < limit()
-          && await updateBriefRetry(host, day, { kind: 'record', from: reservation, scope, due },
-            () => valid() && localScope() === scope && sameExclusions());
-        if (active()) await spent?.(pending);
+          && await updateBriefRetry(host, day, { kind: 'record', reason, from: reservation, scope, due,
+            offline: reason === 'network' && (offline || clock.online?.() === false) ? true : undefined },
+            () => valid() && retryScope(reason) === scope && sameExclusions());
+        if (active()) await spent?.(pending, reason);
         return;
       }
-      if (claim && granted && active()) await spent?.(false);
+      if (claim && granted && valid() && !clock.quiet()) await spent?.(false);
       if (!(error instanceof Deferred) && !signal.aborted) throw error;
     } finally {
       release();

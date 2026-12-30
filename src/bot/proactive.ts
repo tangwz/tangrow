@@ -1,4 +1,5 @@
 import { otherBrief } from './brief-plan';
+import { retryDue } from './brief-access';
 import { tagged, type Row } from '../engine/assignment';
 import { scheduledDraft } from './relay';
 import { suspiciousTask } from './task-safety';
@@ -192,7 +193,7 @@ export class Proactive {
         const usage = missing ? undefined : await budget(this.host, day);
         if (!valid()) return;
         const settings = schedule(this.host), time = clock.now().getTime();
-        const retry = usage?.pending?.due;
+        const retry = retryDue(clock, usage?.pending);
         const job = { id: taskKey(row), kind: 'proactive' as const };
         const select = (brief: boolean) => plan({
           now: time, settings, desktop: clock.desktop(), quiet: clock.quiet(), running: new Set(),

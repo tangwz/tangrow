@@ -8,8 +8,9 @@ export function readyAt(page: BriefPage, t: Translate) {
   return page.day + ' · ' + t('Ready at {time}', { time });
 }
 
-export function unfinishedBrief(retryPending: boolean, t: Translate) {
-  return retryPending
+export function unfinishedBrief(reason: Bot['briefs']['retryReason'], t: Translate) {
+  if (reason === 'network') return t('The connection failed. The brief can retry once if you reconnect today. Preparing it manually cancels the retry.');
+  return reason === 'local-files'
     ? t('The local tool could not start preparing the brief. Nothing was sent. One automatic retry is possible after a minute. Each attempt counts toward the daily limit.')
     : t('Today’s automatic brief has no result yet. It won’t run again today, but you can prepare one now.');
 }

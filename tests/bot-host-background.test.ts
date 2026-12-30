@@ -87,6 +87,27 @@ test('automatic watches share the last input but each owns all five subscription
   }
 });
 
+test('only the brief watcher wakes on connectivity changes and removes both listeners', async t => {
+  const { host, win } = await setup(t);
+  const clock = host.automatic!;
+  const brief = t.mock.fn(), other = t.mock.fn();
+  const stop = clock.watch(brief, true), stopOther = clock.watch(other);
+  Object.assign(win.navigator, { onLine: false });
+  win.dispatchEvent(new Event('offline'));
+  assert.equal(clock.online?.(), false);
+  assert.equal(clock.reconnectedAt?.(), undefined);
+  t.mock.method(Date, 'now', () => 1234);
+  Object.assign(win.navigator, { onLine: true });
+  win.dispatchEvent(new Event('online'));
+  assert.equal(clock.online?.(), true);
+  assert.equal(clock.reconnectedAt?.(), 1234);
+  stop();
+  win.dispatchEvent(new Event('offline'));
+  win.dispatchEvent(new Event('online'));
+  assert.deepEqual([brief.mock.callCount(), other.mock.callCount()], [2, 0]);
+  stopOther();
+});
+
 test('preparation and approval use separate live vault locks, wait their turn and propagate errors', async t => {
   const { app, host, win, mock } = await setup(t);
   const { preparing, exclusive } = host.pile!;

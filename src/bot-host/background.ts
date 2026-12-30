@@ -30,6 +30,7 @@ interface BackgroundInputs {
 
 export function createBackground(input: BackgroundInputs) {
   let lastInput = 0;
+  let reconnectedAt: number | undefined;
   const pile = () => Platform.isDesktopApp && globalThis.navigator?.locks ? {
     prepare: input.prepare(),
     busy: () => input.chatInFlight() || input.engine().generating || input.engine().backgroundBusy,
@@ -49,20 +50,31 @@ export function createBackground(input: BackgroundInputs) {
   } : undefined;
   const automatic = (botIndexReady: () => boolean) => Platform.isDesktopApp ? {
     now: () => new Date(),
+    online: () => globalThis.navigator?.onLine,
+    reconnectedAt: () => reconnectedAt,
     desktop: () => input.alive() && Platform.isDesktopApp && botIndexReady(),
     quiet: () => input.immersiveCapture() || input.noteImmersion() || !!input.focus() && input.focus()!.endsAt !== null
       || Date.now() - Math.max(lastInput, input.lastEditorChange()) < input.quietMs,
-    watch: (tick: () => void) => {
+    watch: (tick: () => void, network = false) => {
       const typing = () => { lastInput = Date.now(); };
+      const reconnect = () => { reconnectedAt = Date.now(); tick(); };
       const timer = window.setInterval(tick, 15000);
       const ready = input.cache().on('resolved', tick);
       window.addEventListener('focus', tick);
+      if (network) {
+        window.addEventListener('offline', tick);
+        window.addEventListener('online', reconnect);
+      }
       document.addEventListener('visibilitychange', tick);
       document.addEventListener('input', typing, true);
       return () => {
         window.clearInterval(timer);
         input.cache().offref(ready);
         window.removeEventListener('focus', tick);
+        if (network) {
+          window.removeEventListener('offline', tick);
+          window.removeEventListener('online', reconnect);
+        }
         document.removeEventListener('visibilitychange', tick);
         document.removeEventListener('input', typing, true);
       };

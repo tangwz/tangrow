@@ -13,7 +13,7 @@ import { briefPage, localBrief, prepareBrief, type Brief, type LocalProject } fr
 import { BriefPlan } from './brief-plan';
 import { schedule, changeSchedule, type Permit, type Schedule } from './scheduler';
 import { approved, automaticChoice, readGrant, running, type BriefScope } from './gate';
-import { localBriefTool } from './brief-access';
+import type { Retry } from './storage/budget';
 import { firstFocusKey } from './focus';
 import { changeCompletion, markBriefRead, readBriefs, replaceBrief, stageBrief } from './storage/briefs';
 import type { SharedTransaction } from './storage/database';
@@ -40,7 +40,7 @@ export class Briefs extends EventTarget {
   private checked = 0;
   private autoDispatched = false;
   private missed?: string;
-  private retryDay?: string;
+  private retry?: Retry['reason'];
   private timeoutDay?: string;
   constructor(private host: BotHost, private consent: () => string | undefined,
     private capture?: () => import('./journal-log').JournalCapture,
@@ -70,7 +70,8 @@ export class Briefs extends EventTarget {
   get held() { return this.approved && !!this.waiting && holds(this.host, this.waiting); }
   /** Today's automatic brief was attempted but no result is available. */
   get unfinished() { return this.approved && !this.busy && !this.current && this.missed === this.host.today(); }
-  get retryPending() { return this.unfinished && this.retryDay === this.host.today(); }
+  get retryReason() { return this.unfinished ? this.retry : undefined; }
+  get retryPending() { return !!this.retryReason; }
   get timedOut() { return this.unfinished && this.timeoutDay === this.host.today(); }
   get settings() { return schedule(this.host); }
   get active() { return this.settings.active; }
@@ -113,7 +114,7 @@ export class Briefs extends EventTarget {
   }
 
   private restart() {
-    this.retryDay = undefined;
+    if (this.retry) this.missed = this.retry = undefined;
     this.unwatch?.();
     this.unwatch = undefined;
     this.driver?.stop();
@@ -124,7 +125,7 @@ export class Briefs extends EventTarget {
     const clock = this.host.automatic;
     if (clock && this.consentChoice && this.active && this.settings.brief) {
       this.driver = new BriefPlan(this.host, clock, () => this.settings);
-      this.unwatch = clock.watch(this.pulse);
+      this.unwatch = clock.watch(this.pulse, true);
     }
     this.pulse();
   }
@@ -202,7 +203,7 @@ export class Briefs extends EventTarget {
           dispatch: async check => {
             if (!valid()) throw new Error('Brief superseded');
             this.autoDispatched = true;
-            this.missed = this.retryDay = undefined;
+            this.missed = this.retry = undefined;
             await permit.dispatch(check);
             this.dispatchEvent(new Event('usage'));
             this.onSend?.();
@@ -210,7 +211,7 @@ export class Briefs extends EventTarget {
           hold: value => { receipt = value; }
         });
         await driver.tick('brief', async permit =>
-          (!this.afterPreparation || await this.afterPreparation(permit)) && valid() ? prepare(permit) : undefined, async pending => {
+          (!this.afterPreparation || await this.afterPreparation(permit)) && valid() ? prepare(permit) : undefined, async (pending, reason) => {
           // Another window may have delivered it since this one last looked.
           if (!this.autoDispatched && valid()) {
             this.loaded = undefined;
@@ -218,10 +219,10 @@ export class Briefs extends EventTarget {
           }
           if (!valid() || this.request) return;
           if (this.waiting) return this.changed();
-          const retryDay = pending ? day : undefined;
-          if (this.current || this.missed !== day || this.retryDay !== retryDay) {
+          const retry = pending ? reason : undefined;
+          if (this.current || this.missed !== day || this.retry !== retry) {
             this.missed = day;
-            this.retryDay = retryDay;
+            this.retry = retry;
             if (!this.busy) this.changed();
           }
         }, () => scope = this.beginBrief?.(() => this.settings), async brief => {
@@ -235,7 +236,7 @@ export class Briefs extends EventTarget {
     } catch (error) {
       if (this.waiting && error instanceof AccessChanged) { await this.discard(this.waiting); return; }
       if (!(error instanceof ProviderError && error.code === 'timeout') || !valid()) throw error;
-      this.retryDay = undefined;
+      this.retry = undefined;
       this.timeoutDay = day;
       // During quiet time leave the missed notification for the next active tick.
       this.missed = this.host.automatic?.quiet() ? undefined : day;
@@ -268,7 +269,7 @@ export class Briefs extends EventTarget {
     this.request?.abort();
     this.request = undefined;
     this.first.clear();
-    this.current = this.waiting = this.loaded = this.missed = this.retryDay = this.timeoutDay = undefined;
+    this.current = this.waiting = this.loaded = this.missed = this.retry = this.timeoutDay = undefined;
     this.restart();
     this.changed();
   }
@@ -365,11 +366,10 @@ export class Briefs extends EventTarget {
       && day === this.host.today() && this.active === active && this.settings.epoch === epoch;
     try {
       this.changed();
-      const grants = readGrant(this.host);
-      if (this.consentChoice && grants && localBriefTool(grants.connection)) {
+      if (this.consentChoice) {
         await updateBriefRetry(this.host, day, { kind: 'manual' }, valid);
         if (!valid()) return;
-        this.retryDay = undefined;
+        this.retry = undefined;
       }
       const log = this.capture?.();
       const result = await prepareBrief(this.host, { day, signal: controller.signal, explicit, scope, sent: this.onSend });

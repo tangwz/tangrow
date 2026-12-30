@@ -53,7 +53,10 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   });
   if (!settings.active) note(daily, t('Paused'));
   else if (!settings.brief) note(daily, t('Manual briefs are still available.'));
-  else if (automatic && localBriefTool(grants?.connection)) note(daily, t('If a local tool cannot prepare its temporary files and sends nothing, the brief may retry once after a minute. Both attempts count toward the daily limit.'));
+  else if (automatic) {
+    if (localBriefTool(grants?.connection)) note(daily, t('If the local tool cannot prepare its temporary files and sends nothing, it can try again after a minute.'));
+    note(daily, t('After a network failure, the brief waits for you to reconnect. Only one retry is allowed that day. Both attempts count toward the daily limit. Preparing it manually cancels the retry.'));
+  }
 
   const resume = settings.active && settings.brief && automatic && briefs.skippedToday
     ? note(daily, t('Automatic briefs resume at the next scheduled time.')) : undefined;

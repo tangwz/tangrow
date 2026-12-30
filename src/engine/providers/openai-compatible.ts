@@ -121,7 +121,7 @@ function statusError(status: number, message: string): ProviderError {
   if (status === 404) return new ProviderError('unsupported-model', 'The model or address was not found. Check the model name and address in Tangrow settings.');
   if (status === 429) return new ProviderError('rate-limit', 'The API rate limit was reached. Wait a moment and try again.', true);
   const detail = message.replace(/\s+/g, ' ').trim().slice(0, 300);
-  return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500);
+  return new ProviderError('network', `Model service error ${status}${detail ? `: ${detail}` : ''}`, status >= 500, 'http');
 }
 
 // Match the five-minute generation limit for local agents unless the request

@@ -132,7 +132,7 @@ function workBuddyNeedsLogin(text: string): boolean {
 
 /** Maps the text of a CLI failure to the shared error codes (16.2 point 5). */
 function agentFailure(label: string, text: string, timedOut = false): ProviderError {
-  if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true);
+  if (timedOut) return new ProviderError('network', `${label} did not finish in time. Try again.`, true, 'agent');
   const lower = text.toLowerCase();
   const workBuddy = label === AGENT_PRESETS.workbuddy.label;
   const doubao = label === AGENT_PRESETS['doubao-cli'].label;
@@ -154,7 +154,7 @@ function agentFailure(label: string, text: string, timedOut = false): ProviderEr
   if (/model .*(not (found|supported|available))|not supported when using|invalid model|unknown model|unsupported model/u.test(lower)) {
     return new ProviderError('unsupported-model', `${label} cannot use this model. Choose another model in Tangrow settings.`);
   }
-  return new ProviderError('network', `${label} stopped with an error. Try again.`, true);
+  return new ProviderError('network', `${label} stopped with an error. Try again.`, true, 'agent');
 }
 
 async function locateOrThrow(host: AgentHost, agent: AgentId, route?: WorkBuddyRoute): Promise<AgentLaunch> {
