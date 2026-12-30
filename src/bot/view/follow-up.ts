@@ -1,6 +1,7 @@
 import { splitCard } from './split';
 import { DATE_INPUT_MAX, dateInputValue } from '../../task-lists';
-import { after, signal, type Follow, type FollowUps } from '../follow-up';
+import { after } from '../day';
+import { signal, type Follow, type FollowUps } from '../follow-up';
 import { button, note } from './controls';
 import type { EmptyProject } from '../project-completion';
 import type { Translate } from './labels';
