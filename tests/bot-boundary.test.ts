@@ -160,8 +160,6 @@ function wiring(source: string): number {
   return lines.size;
 }
 
-// R1. These four already import each other. Do not add files or new groups.
-const KNOWN_CYCLE = ['bot/brief.ts', 'bot/first.ts', 'bot/follow-up.ts', 'bot/relay.ts'];
 // R3. navigator.locks and one yield while searching. Everything else goes through BotHost.
 const BROWSER_USES: Record<string, number> = { 'bot/window-lock.ts': 1, 'bot/tools.ts': 1 };
 // R4. BotHost should describe what the core needs without knowing the core's own modules.
@@ -211,9 +209,8 @@ function audit(files: Map<string, Shape>, wired: number) {
   const listed = (rule: string, file: string, names: string[], allowed: readonly string[]) => {
     for (const name of new Set(names)) if (!allowed.includes(name)) worse.push(`${rule} ${file}: ${name}`);
   };
-  for (const group of cycles(files)) {
-    if (group.split(' ').some(file => !KNOWN_CYCLE.includes(file))) worse.push('R1 import cycle: ' + group);
-  }
+  // R1. No Bot file may import itself back, directly or through others.
+  for (const group of cycles(files)) worse.push('R1 import cycle: ' + group);
   for (const [file, item] of files) {
     capped('R7', file, item.accessChecks, ACCESS_CHECKS);
     listed('R9', file, item.keys.map(key => file + ' ' + key), Object.keys(LOCAL_KEYS));

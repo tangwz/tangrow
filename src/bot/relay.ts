@@ -9,7 +9,7 @@ import type { Delegate } from './delegate';
 import { parseTaskDisplay } from '../task-display';
 import { isLater, taskList } from '../task-lists';
 import { TASK_LINE } from '../task-tools';
-import { after } from './follow-up';
+import { after } from './day';
 
 export type Step = { owner: 'bot' | 'user'; text: string; edited?: true } | { owner: 'done'; text: '' };
 export interface Relay {

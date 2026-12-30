@@ -1,4 +1,5 @@
 import { dayKey } from '../model';
+import { after, date } from './day';
 import { dateInputValue, taskList, type TaskItem, type TaskListId } from '../task-lists';
 import { TASK_LINE } from '../task-tools';
 import type { TaskEdit } from '../task-edit';
@@ -17,8 +18,6 @@ import { changeFollowUps, type Ledger } from './storage/follow-up';
 const interval = 3 * 60 * 60 * 1000;
 type Timing = Pick<Ledger, 'day' | 'count' | 'next'>;
 const dailyCount = (state: Timing, day: string) => state.day < day ? 0 : state.count;
-const date = (value: Date | null) => value?.toISOString().slice(0, 10);
-export const after = (day: string, days: number) => date(new Date(Date.parse(day) + days * 86400000))!;
 
 interface Row {
   path: string;
