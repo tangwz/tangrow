@@ -318,6 +318,34 @@ test('a held Candy says why and is removed from its settings, with nothing else 
   });
 });
 
+test('a removal of a held Candy that failed can be retried in the same session', async t => {
+  const f = device(t);
+  let cut = new Map<string, string>();
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  await damage(f.state.factory!);
+  const written = f.written();
+  await f.open(async ({ bot }) => {
+    const { deleteDatabase } = f.state.factory!;
+    t.mock.method(f.state.factory!, 'deleteDatabase', (name: string) => {
+      if (name.startsWith('tangrow:bot:')) throw new Error('killed');
+      return deleteDatabase.call(f.state.factory, name);
+    }, { times: 1 });
+    bot.start();
+    await assert.rejects(bot.remove(), /killed/);
+    assert.equal(bot.removal, 'retry');
+    assert.equal(bot.briefs.started, false);
+    cut = f.written();
+    await bot.remove(); // Retried without a restart.
+    assert.equal(bot.removal, null);
+    assert.equal(bot.briefs.started, true);
+  });
+  for (const state of [written, cut]) {
+    f.kill(state);
+    await f.open(({ bot }) => { assert.equal(bot.established, false); assert.equal(bot.held, false); });
+  }
+});
+
 test('a removal of a held Candy that is cut short is offered again', async t => {
   const f = device(t);
   await f.approved();
@@ -331,7 +359,6 @@ test('a removal of a held Candy that is cut short is offered again', async t => 
       return deleteDatabase.call(f.state.factory, name);
     }, { times: 1 });
     await assert.rejects(bot.remove(), /killed/);
-    assert.equal(bot.removal, 'retry');
   });
   f.kill(written);
   await f.open(async ({ bot }) => {

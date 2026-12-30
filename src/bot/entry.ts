@@ -41,6 +41,7 @@ function controller(host: BotHost) {
   let pending: { seen: Review; scope: ReviewScope; snapshot: string; version: string } | null = null;
   let removal: 'pending' | 'blocked' | 'retry' | null = initial === 'removing' ? 'retry' : null;
   let stopped = false;
+  let idle = false; // Started while held. Nothing runs until a removal succeeds.
 
   const gate = accessNow(host, {
     vault, get saved() { return saved; }, get removing() { return !!removal; }, get stopped() { return stopped; }
@@ -137,7 +138,7 @@ function controller(host: BotHost) {
   return {
     trial, questions, briefs, proactive, piles, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, briefs.first, () => !!gate.questionGrant(), trial),
-    start() { if (!stopped && !host.accessHold?.held) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
+    start() { if (host.accessHold?.held) idle = true; else if (!stopped) { briefs.start(); piles.start(); proactive.start(); splits.ensure(); void delegate.restore().catch(() => {}); } },
     memory: notes, facts: learned, focus, renames,
     projectDeleted(root: string, path: string, folder: boolean) {
       if (gate.project()) renames.deleted(root, path, folder);
@@ -280,7 +281,6 @@ function controller(host: BotHost) {
     },
     async remove(onBlocked?: () => void) {
       if (stopped || vault !== host.vaultId() || (!active() && !this.held && removal !== 'retry')) return;
-      const { held } = this;
       if (host.accessHold) host.accessHold.held = false; // To be recorded as outdated.
       cancel();
       saved = null;
@@ -293,7 +293,7 @@ function controller(host: BotHost) {
       try {
         await clear(host, () => { removal = 'blocked'; onBlocked?.(); });
         removal = null;
-        if (held) this.start(); // As after any other removal, it can be set up again right away.
+        if (idle) { idle = false; this.start(); } // As after any other removal, it can be set up again right away.
       } catch (error) {
         removal = 'retry';
         throw error;
