@@ -3,7 +3,7 @@ import test from 'node:test';
 import { OpenAiCompatibleProvider } from '../src/engine/providers/openai-compatible';
 import { ProviderError, type GenerateRequest } from '../src/engine/providers/types';
 import { locateQuoteIn } from '../src/engine/chat';
-import { runLoop, type LoopRequest } from '../src/bot/loop';
+import { MAX_STEPS, runLoop, type LoopRequest } from '../src/bot/loop';
 import { SearchCache, type LookupScope } from '../src/bot/tools';
 import { LookupAccess } from '../src/bot/access';
 import type { BotIndex } from '../src/bot/host';
@@ -160,6 +160,63 @@ test('at-mentions send only the selected notes, chunk without splitting emoji an
   assert.equal(result.steps[0]?.sent[0]?.how, 'part');
   assert.equal(result.dropped, 0);
   assert.ok(f.reads.every(p => p === agenda));
+});
+
+test('repeated look replies cannot execute more tools during selected-note recovery', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const executed: number[] = [];
+  f.input.onCalls = (step) => executed.push(step);
+  const result = await f.run(miss, miss, look(read('N1')), look(search('alpha')));
+  assert.deepEqual(executed, [1, 2]);
+  assert.deepEqual(result.steps.map(s => s.calls), [['search'], ['search'], ['refused'], ['refused']]);
+  assert.deepEqual([result.state, result.requests, result.error], ['error', 4, 'invalid-output']);
+});
+
+test('source revocation still blocks the selected-note finish request', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const requestFinish = async (req: GenerateRequest, dispatch: () => Promise<void>) => {
+    if (req.messages.at(-1)?.content.includes('fully read')) f.denied.add(agenda);
+    await dispatch();
+    return { json: miss, usage: { input: 1, output: 1 } };
+  };
+  const result = await runLoop({ ...f.input, request: requestFinish });
+  assert.deepEqual([result.state, result.requests, result.blocks.length], ['excluded', 2, 0]);
+});
+
+test('selected-note recovery near the step limit cannot add another request', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const result = await f.run(...Array.from({ length: MAX_STEPS - 3 }, (_, i) => look(search('absent ' + i))),
+    miss, miss, miss, finish());
+  assert.deepEqual([result.state, result.requests, result.steps.at(-1)?.calls], ['step-limit', MAX_STEPS, ['refused']]);
+});
+
+test('repeated empty searches do not prevent a continuation read or a different folder lookup', async () => {
+  const miss = look(search('absent'));
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'tail');
+  const selected = await f.run(miss, miss, look(read('N1', 6000)), finish({ note: 'N1', quote: 'tail' }));
+  assert.equal(selected.blocks[0]?.evidence[0]?.quote, 'tail');
+  const full = fixture();
+  full.scope.selected = [agenda];
+  full.files.set(agenda, 'alpha');
+  const rephrased = await full.run(miss, look(search('alpha')), (req: GenerateRequest) => {
+    assert.doesNotMatch(req.messages.at(-1)!.content, /fully read/);
+    return finish({ note: 'N1', quote: 'alpha' });
+  });
+  assert.equal(rephrased.blocks[0]?.evidence[0]?.quote, 'alpha');
+  const g = fixture();
+  const folder = await g.run(miss, miss, look(search('beta')), look(read('N1')), finish({ note: 'N1', quote: 'beta' }));
+  assert.equal(folder.blocks[0]?.evidence[0]?.path, 'Work/Details.md');
 });
 
 test('memory is projected, logs are found on demand and dated, chat never auto-attaches them', async () => {

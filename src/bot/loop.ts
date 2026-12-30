@@ -148,6 +148,11 @@ function callsFrom(json: unknown) {
   return calls;
 }
 
+function searchBatchKey(calls: ToolCall[], results: ToolResult[]) {
+  if (!calls.length || calls.some(call => call.tool !== 'search')) return undefined;
+  return JSON.stringify(calls.map((call, i) => JSON.stringify([call.query, call.note.toUpperCase(), results[i]?.text])).sort());
+}
+
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   for (const block of json.blocks) {
@@ -207,11 +212,15 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         : '')
       + (access.scope.historyFolder
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
+    let previousSearchBatch: string | undefined;
+    let recoveryRepliesLeft = 0;
+    const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
     for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
       if (suspicious && (input.background || access.scope.historyFolder)) { outcome.state = 'suspicious'; break; }
       await access.verify();
       const last = step === limit;
+      const recovering = recoveryRepliesLeft > 0;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
       let dispatched = false;
       const dispatch = async () => {
@@ -241,7 +250,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       };
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.taskData, !!input.onDecision),
+        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last || recovering, !!input.taskData, !!input.onDecision),
           maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
         if (!dispatched) throw new AccessChanged();
         onUsage(reply.usage);
@@ -261,14 +270,28 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }
+      if (recovering) {
+        if (calls.length) record.calls = ['refused'];
+        if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
+        pending = [];
+        messages.push({ role: 'assistant', content: '{}' },
+          { role: 'user', content: 'Finish now with a nonempty answer from the selected notes. Use action "finish" and calls: []. Explain any gaps.' });
+        continue;
+      }
       input.onCalls?.(step, calls);
       pending = [];
       for (const call of calls) pending.push(await tools.run(call));
+      const batch = selected?.every(path => outcome.read.some(part => part.path === path && part.how === 'full'))
+        ? searchBatchKey(calls, pending) : undefined;
+      if (batch !== undefined && batch === previousSearchBatch) recoveryRepliesLeft = 2;
+      previousSearchBatch = batch;
       const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
       messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
       messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
-        : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + footer });
+        : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + (recoveryRepliesLeft
+        ? 'The selected notes have been fully read and the same search gave no new results. Finish now from the text above: use action "finish" and calls: []. If the notes do not answer the question, say what is missing.'
+        : footer) });
     }
   } catch (error) {
     if (input.signal.aborted || (error instanceof ProviderError && error.code === 'aborted')) outcome.state = 'stopped';
