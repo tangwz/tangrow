@@ -10,7 +10,7 @@ import { initialSelection, reviewItems, selectionScale, toggleSelection, type Re
 import type { StoredProposal } from './engine/runs';
 import { REPORT_SECTION_LABELS, reportMarkdown, type RunReport } from './engine/run-report';
 import type { ChatTurn } from './chat-conversation';
-import { matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSession, type RunSpec } from './chat-sessions';
+import { chatSourceLabels, matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSession, type RunSpec } from './chat-sessions';
 import type { ChatAnchor } from './chat-store';
 import { changeDetail, type ChatRun, type RunChangeLine, type RunChangeSet, type RunResult } from './chat-runs';
 import { commandAction, filterCommands, findCommand, suggestCommand, suggestedActions, TEXT_TASKS, type PanelCommand } from './ai-commands';
@@ -1211,10 +1211,14 @@ export class AiPanel {
       scope.textContent = this.t('A source is now excluded from AI. Start a new conversation to keep asking.');
       return;
     }
+    const labels = chatSourceLabels(conversation.sources);
     for (const source of conversation.sources) {
       const passage = source.focus !== undefined || !!source.excerpt;
-      const label = passage ? this.t('{name} · selection', { name: source.name }) : source.name;
-      const chip = chips.createSpan({ cls: 'tangrow-ai-chip', text: label, attr: { title: source.focus ?? (source.excerpt ? `${source.excerpt.head}…${source.excerpt.tail}` : source.path) } });
+      const name = labels.get(source.path) ?? source.name;
+      const label = passage ? this.t('{name} · selection', { name }) : name;
+      const chip = chips.createSpan({ cls: 'tangrow-ai-chip', attr: { title: source.focus ?? (source.excerpt ? `${source.excerpt.head}…${source.excerpt.tail}` : source.path) } });
+      chip.addClass('tangrow-ai-source-chip');
+      chip.createSpan({ cls: 'tangrow-ai-chip-label', text: label });
       this.ui.button(chip, 'Remove', () => { conversation.removeSource(source.path); this.sessions.changed(conversation); }, { level: 'text', icon: 'x', cls: 'tangrow-ai-chip-remove' })
         .setAttribute('aria-label', this.t('Remove {name}', { name: label }));
     }
@@ -1248,7 +1252,10 @@ export class AiPanel {
     const withoutSources = !conversation.sources.length && history.length > 0;
     if (withoutSources || conversation.followUpWithoutPreview(this.host.chatServiceLabel(this.modelBar?.choice() ?? null))) {
       const tokens = (withoutSources ? 0 : conversation.sourceTokens) + estimateTokens(history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
-      const parts = conversation.sources.map((source) => source.focus !== undefined || source.excerpt ? this.t('{name} selection', { name: source.name }) : this.t('{name} full text', { name: source.name }));
+      const parts = conversation.sources.map((source) => {
+        const name = labels.get(source.path) ?? source.name;
+        return this.t(source.focus !== undefined || source.excerpt ? '{name} selection' : '{name} full text', { name });
+      });
       if (history.length) parts.push(this.t('earlier turns'));
       scope.textContent = this.t('Will send: {list} · about {tokens}', { list: parts.join(this.t(', ')), tokens: compactTokens(tokens) });
     }
