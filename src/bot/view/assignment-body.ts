@@ -10,6 +10,7 @@ export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, dra
   const result = draft.outcome;
   if (!result) return;
   const timedOut = draft.state === 'decision' && draft.lastAttemptTimedOut === true;
+  const requestFailed = draft.state === 'decision' && result.state === 'error';
   const paragraphs: HTMLElement[] = [];
   for (const block of result.blocks) {
     const paragraph = parent.createEl('p', { text: block.text });
@@ -19,6 +20,10 @@ export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, dra
   }
   if (draft.state === 'returned' || draft.state === 'filed') whenSeen(paragraphs, trial, { kind: 'openDraft', id: draft.id, returnedAt: draft.returnedAt, revisions: draft.changes.length });
   if (timedOut) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
+  if (requestFailed) note(parent, t(timedOut
+    ? 'To retry, review access and start again.'
+    : 'The model request failed. Check the connection, then review access and start again to retry.'
+  )).setAttribute('role', 'status');
   if (result.state === 'step-limit') {
     note(parent, t('Stopped after {steps} steps. Notes read: {count}.', {
       steps: result.requests, count: new Set(result.read.map(part => part.path)).size
@@ -28,7 +33,9 @@ export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, dra
       : 'No draft was returned. Review the scope before another round.'));
   }
   if (result.missing) note(parent, result.missing);
-  disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + s.calls.join(', ')), t('No results yet.'));
+  disclosure(parent, t('Steps'), result.steps.map(s => s.step + ' · ' + (s.calls.length
+    ? s.calls.join(', ')
+    : t(result.state === 'error' ? 'Request failed' : 'No action recorded'))), t('No results yet.'));
   const sources = new Map(result.read.map(part => [part.path, part.how]));
   if (sources.size) parent.createEl('h4', { text: t('Related sources · {count}', { count: sources.size }) });
   for (const [path, how] of sources) {
