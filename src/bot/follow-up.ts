@@ -38,8 +38,11 @@ export interface Follow extends Row {
   since: string;
   moves: number;
   asked?: string;
+  questionId?: string;
   reminder?: string;
+  reminderQuestion?: string;
   previous?: string;
+  previousQuestion?: string;
   ignored?: boolean;
   history: Update[];
 }
@@ -187,8 +190,7 @@ export class FollowUps extends EventTarget {
   private check?: () => ReturnType<typeof localCheck>;
   private release?: () => void;
   private records = new Map<string, Follow>();
-  private latest?: string;
-  private project?: string;
+  private last?: Pick<Ledger, 'latest' | 'project' | 'questionId'>;
   private empty: EmptyProject[] = [];
   private timing?: Timing;
   private pending = false;
@@ -199,7 +201,7 @@ export class FollowUps extends EventTarget {
   private moves: [string, string][] = [];
 
   constructor(private host: BotHost, private briefs: Briefs, readonly splits: import('./split').Splits,
-    private capture?: () => import('./journal-log').JournalCapture) {
+    private capture?: () => import('./journal-log').JournalCapture, readonly trial?: import('./trial').Trial) {
     super();
     briefs.addEventListener('change', () => this.sync());
   }
@@ -320,10 +322,10 @@ export class FollowUps extends EventTarget {
       const next = stored && state.day !== day ? stored.next : state.next;
       const ledger = { ...state, next, rows: state.rows.concat(pending) };
       if (JSON.stringify(ledger) !== before) {
-        const shared = save(ledger);
+        const shared = save(ledger, action?.row);
         journal?.stage(shared, 'ignored');
       }
-      saved = state;
+      saved = { ...state, questionId: ledger.questionId };
     });
     if (!saved || !live()) return false;
     this.deferred = !action && !permit.canAsk();
@@ -335,8 +337,7 @@ export class FollowUps extends EventTarget {
       const retry = clock.now().getTime() + 60000;
       this.timing.next = !rows.length ? retry : Math.min(saved.next || retry, retry);
     }
-    this.latest = saved.latest;
-    this.project = saved.project;
+    this.last = { latest: saved.latest, project: saved.project, questionId: saved.questionId };
     this.empty = snapshot.projects;
     this.records = new Map(saved.rows.map(row => [taskKey(row), row]));
     this.dispatchEvent(new Event('change'));
@@ -348,21 +349,22 @@ export class FollowUps extends EventTarget {
   get today() { return this.host.today(); }
   get visible() { return !this.dirty && !!this.check?.().valid() && this.briefs.approved; }
   private get asking() { return this.visible && !this.deferred && this.briefs.settings.questions !== false; }
+  get questionId() { return this.last?.questionId; }
   get question() {
     if (!this.asking) return;
-    return [...this.records.values()].find(row => row.id === this.latest && !row.ignored
+    return [...this.records.values()].find(row => row.id === this.last?.latest && !row.ignored
       && !!signal(row, this.today) && (!row.reminder || row.reminder > this.today));
   }
   get projects() { return this.visible ? this.empty : []; }
   get projectQuestion() {
     if (!this.asking) return;
-    return this.empty.find(project => project.path === this.project);
+    return this.empty.find(project => project.path === this.last?.project);
   }
   get tasks() { return this.host.tasks; }
-  async completeProject(project: EmptyProject) {
+  async completeProject(project: EmptyProject, questionId?: string) {
     const tasks = this.tasks;
     if (!this.visible || !this.session || !project.target || !this.empty.some(p => p.path === project.path && p.target === project.target) || !tasks?.completeProject) return false;
-    await tasks.completeProject(project.target, this.session);
+    await tasks.completeProject(project.target, this.session, questionId ? id => this.trial?.link(questionId, id) : undefined);
     return true;
   }
   get highlights() {
@@ -388,11 +390,11 @@ export class FollowUps extends EventTarget {
     return !!clock && this.lookup(row)?.raw === row.raw
       && !!scan(this.host, clock.now())?.rows.some(r => taskKey(r) === taskKey(row) && r.raw === row.raw && r.list === row.list);
   }
-  review(row: Follow, edit: TaskEdit) { return reviewTask(this.tasks, row, edit, () => this.current(row)); }
+  review(row: Follow, edit: TaskEdit) { return reviewTask(this.tasks, row, edit, () => this.current(row), this.trial); }
   readonly actions = new FollowActions();
   tomorrow(row: Follow, day: string) {
     const permit = this.check?.(), version = this.version;
     return this.actions.capture(this.host, this.tasks, row, day, () => !!permit?.valid() && this.version === version
-      && this.current(row) && signal(this.lookup(row)!, this.today) === 'today', () => this.dispatchEvent(new Event('change')));
+      && this.current(row) && signal(this.lookup(row)!, this.today) === 'today', () => this.dispatchEvent(new Event('change')), this.trial);
   }
 }

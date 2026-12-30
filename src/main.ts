@@ -376,9 +376,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   declare private botIndexRevision?: number;
   /** Organizing engine host over the vault and open editors; also answers validation lookups. */
   readonly engineHost = new ObsidianEngineHost(this.app, (record) => {
-    ownerBot: if (record.taskId === 'edit-task' && (record.state === 'applied' || record.state === 'undone')) {
+    ownerBot: if ((record.taskId === 'edit-task' || record.taskId === 'complete-project') && (record.state === 'applied' || record.state === 'undone')) {
       const { taskChangeSaved }: typeof import('./bot-host/engine-hooks') = require('./bot-host/engine-hooks');
-      return this.engine.saveRecord(record).then(() => taskChangeSaved(this.bot));
+      return this.engine.saveRecord(record).then(() => taskChangeSaved(this.bot, record, this.engine.changeSet(record.id)?.proposalId));
     }
     return this.engine.saveRecord(record);
   });

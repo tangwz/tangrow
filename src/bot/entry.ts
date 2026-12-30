@@ -90,7 +90,8 @@ function controller(host: BotHost) {
   }, () => notes.logs.capture(), (row): boolean => !!splits.group(row));
   const proactive = new Proactive(host, briefs, delegate, piles);
   const splits = new Splits(host, delegate, gate.questionGrant);
-  const followUps = new FollowUps(host, briefs, splits, () => notes.logs.capture());
+  const trial = trialCounts(host, () => !!active());
+  const followUps = new FollowUps(host, briefs, splits, () => notes.logs.capture(), trial);
   const renames = projectRenames(host);
   const notes = memory(host, access, gate.readLog, renames);
   const learned = facts(host, gate.factConsent, () => access(false), () => notes.logs.capture());
@@ -134,7 +135,6 @@ function controller(host: BotHost) {
   };
   if (saved?.journalGrant && host.memory) void notes.logs.flush().catch(() => {});
 
-  const trial = trialCounts(host, () => !!active());
   return {
     trial, questions, briefs, proactive, piles, followUps, delegate, splits,
     relays: new Relays(host, delegate, splits, briefs.first, () => !!gate.questionGrant(), trial),

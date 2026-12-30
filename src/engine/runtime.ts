@@ -118,11 +118,11 @@ export class EngineRuntime {
       };
     }
     ownerBot: this.deps.host.taskNow = () => this.deps.now();
-    ownerBot: this.planTomorrow = async (request, valid, saved) => {
+    ownerBot: this.planTomorrow = async (request, valid, saved, staged) => {
       const input = clone(request);
       const readable = () => this.history?.readable !== false;
       if (!readable()) return 'history';
-      const result = await this.gated(() => planTomorrow(this.deps, this.runs, input, () => readable() && valid(), saved))
+      const result = await this.gated(() => planTomorrow(this.deps, this.runs, input, () => readable() && valid(), saved, staged))
         .catch(() => this.deps.canUse() ? 'unverified' as const : 'unchanged' as const);
       return readable() ? result : 'history';
     };

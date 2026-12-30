@@ -7,6 +7,12 @@ import type { BotHost } from '../src/bot/host';
 import { budget } from '../src/bot/budget';
 import { parseTaskDisplay } from '../src/task-display';
 import { dayKey } from '../src/model';
+import { taskChangeSaved } from '../src/bot-host/engine-hooks';
+import { once } from 'node:events';
+import { followCard, followQuestions } from '../src/bot/view/follow-up';
+import { registerLabels, translator } from '../src/bot/view/labels';
+import { trialSettings } from '../src/bot/view/trial';
+import { ViewElement } from './fixtures/bot-view';
 import { app } from './fixtures/bot-app';
 
 async function until(test: () => boolean) {
@@ -17,7 +23,7 @@ async function until(test: () => boolean) {
   assert.fail('check-in not received');
 }
 
-async function fixture(count = 8, optIn = true) {
+async function fixture(count = 8, optIn = true, ownerTrial?: true) {
   const store = new Map<string, unknown>();
   const db = new IDBFactory();
   const watchers = new Set<() => void>();
@@ -26,7 +32,7 @@ async function fixture(count = 8, optIn = true) {
     path: 'Inbox/Test.md', line, text: 'Task ' + line + ' 📅 2026-12-01', done: false
   }));
   const host: BotHost = {
-    today: () => dayKey(state.time.getTime()), databases: () => db, vaultId: () => 'synthetic',
+    ownerTrial, today: () => dayKey(state.time.getTime()), databases: () => db, vaultId: () => 'synthetic',
     loadLocal: k => structuredClone(store.get(k)), saveLocal: (k, v) => store.set(k, structuredClone(v)),
     connections: () => [{ id: 'custom', recipient: 'sample', model: 'fake', label: 'fake', isDefault: true }],
     note: path => {
@@ -369,8 +375,6 @@ test('ignore logs a single fixed fact across competing answers and restart, snoo
 
 test('today and idle shortcuts only open a first-step preview or submit a single date for approval', async () => {
   const { host, f, tasks, tick, bot } = await fixture(2);
-  const { ViewElement } = await import('./fixtures/bot-view');
-  const { followCard } = await import('../src/bot/view/follow-up');
   const proposals: unknown[] = [];
   const previews: unknown[] = [];
   Object.assign(host, app({ tasks: { async submit(request: unknown) { proposals.push(request); } } } as unknown as BotHost['ui']));
@@ -398,4 +402,160 @@ test('today and idle shortcuts only open a first-step preview or submit a single
   stale('Plan for today');
   assert.equal(proposals.length, 2);
   bot.stop();
+});
+
+// Scripted intersections exercise the actual main-thread rendering and visibility guard.
+function questionView(bot: NonNullable<ReturnType<typeof createBot>>, main = true) {
+  const visible: (() => void)[] = [];
+  class Observer {
+    constructor(private notify: (entries: object[]) => void) {}
+    observe(target: ViewElement) {
+      visible.push(() => this.notify([{ target, isIntersecting: true, intersectionRect: { width: 120, height: 10 } }]));
+    }
+    disconnect() {}
+  }
+  const doc = Object.assign(new EventTarget(), { hidden: true, defaultView: { IntersectionObserver: Observer } });
+  class Element extends ViewElement {
+    ownerDocument = doc;
+    isConnected = true;
+    getClientRects() { return [1]; }
+    override createEl(tag: string, options?: ConstructorParameters<typeof ViewElement>[1]) {
+      const child = new Element(tag, options);
+      child.parent = this;
+      this.children.push(child);
+      return child;
+    }
+  }
+  const root = new Element() as unknown as HTMLElement;
+  const service = bot.followUps;
+  if (main) followQuestions(root, service, translator(() => 'en'));
+  else followCard(root, service, service.question!, translator(() => 'en'));
+  for (const display of visible) display();
+  return { observed: visible.length, show() {
+    assert.equal(visible.length, 1);
+    const saved = once(bot.trial!.changes, 'change');
+    doc.hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    return saved;
+  } };
+}
+
+test('proactive questions count only foreground main-thread displays, once across panes and restart', async t => {
+  const { host, bot, f, tick } = await fixture(1, true, true);
+  t.after(() => bot.stop());
+  const other = createBot(host)!;
+  other.start();
+  t.after(() => other.stop());
+  await until(() => other.followUps.visible);
+  const stats = () => bot.trial!.read().then(s => s?.questions);
+  assert.equal(f.questionId, other.followUps.questionId);
+  assert.equal(questionView(bot, false).observed, 0);
+  const first = questionView(bot), second = questionView(other);
+  assert.equal(await stats(), undefined);
+  await Promise.all([first.show(), second.show()]);
+  await questionView(bot).show();
+  assert.deepEqual(await stats(), [1, 0, 0, 0, 1]);
+  const original = f.question!;
+  const decisions = await Promise.all([f.respond(original, 'snooze', '2026-12-30'),
+    other.followUps.respond(other.followUps.question!, 'snooze', '2026-12-30')]);
+  assert.equal(decisions.filter(Boolean).length, 1);
+  assert.deepEqual(await stats(), [1, 0, 1, 0, 0]);
+  other.stop();
+  await tick(24);
+  const restored = createBot(host)!;
+  restored.start();
+  t.after(() => restored.stop());
+  await until(() => restored.followUps.visible);
+  await questionView(restored).show();
+  const service = restored.followUps;
+  assert.equal(service.questionId, original.questionId);
+  assert.ok(await service.respond(service.question!, 'snooze', '2026-12-31'));
+  assert.ok(await service.respond(service.question!, 'undo'));
+  assert.deepEqual(await stats(), [1, 0, 1, 0, 0]);
+  assert.ok(await service.respond(service.question!, 'undo'));
+  assert.deepEqual(await stats(), [1, 0, 0, 0, 1]);
+  await tick(48);
+  assert.equal(f.question?.id, original.id);
+  assert.notEqual(f.questionId, original.questionId);
+  await questionView(bot).show();
+  assert.ok(await f.respond(f.question!, 'ignore'));
+  assert.deepEqual(await stats(), [2, 0, 0, 1, 1]);
+  assert.equal((await budget(host, host.today())).used, 0);
+});
+
+test('a successful reviewed answer counts once, undo restores the prior outcome, and the settings row is bilingual', async t => {
+  const { bot, f, host } = await fixture(1, true, true);
+  t.after(() => bot.stop());
+  const stats = () => bot.trial!.read().then(s => s?.questions);
+  await questionView(bot).show();
+  const proposalId = crypto.randomUUID();
+  const record = { id: crypto.randomUUID(), taskId: 'edit-task', changes: [{ id: 'one' }], state: 'applied',
+    items: { one: { status: 'paused', undo: '' } } };
+  const saved = () => taskChangeSaved(bot, record as unknown as Parameters<typeof taskChangeSaved>[1], proposalId);
+  Object.assign(host, { tasks: { submit: async (_: unknown, cb: (id: string) => void) => cb(proposalId) } });
+  const linked = once(bot.trial!.changes, 'change');
+  assert.ok(await f.review(f.question!, { kind: 'status', done: true }));
+  await linked;
+  await saved();
+  assert.deepEqual(await stats(), [1, 0, 0, 0, 1]);
+  record.items.one.status = 'done';
+  await saved();
+  await saved();
+  assert.deepEqual(await stats(), [1, 1, 0, 0, 0]);
+  record.state = 'undone';
+  record.items.one.undo = 'skipped';
+  await saved();
+  assert.deepEqual(await stats(), [1, 1, 0, 0, 0]);
+  record.items.one.undo = 'done';
+  await saved();
+  assert.deepEqual(await stats(), [1, 0, 0, 0, 1]);
+  registerLabels();
+  for (const locale of ['zh-CN', 'en'] as const) {
+    const body = new ViewElement();
+    const release = trialSettings(body as unknown as HTMLElement, bot, translator(() => locale), {
+      reload: assert.fail, failure: assert.fail, consent: assert.fail, memory: assert.fail
+    });
+    t.after(release);
+    const expected = locale === 'en' ? 'Proactive questions · 1 shown, 0 handled, 0 snoozed, 0 ignored, 1 unanswered'
+      : '主动提问 · 显示 1 个，处理 0 个，推迟 0 个，忽略 0 个，未回应 1 个';
+    await until(() => body.all().some(el => el.textContent === expected));
+  }
+});
+
+test('an empty project takes a question slot, and an unshown task cannot inflate the total', async t => {
+  const { bot, f, host, tasks, tick } = await fixture(1, true, true);
+  t.after(() => bot.stop());
+  const index = host.index;
+  host.index = () => ({ ...index(), projects: [{ path: 'Work/Project', name: 'Project', notePath: null,
+    tasks: [], notes: [], status: 'open' }] });
+  tasks[0]!.done = true;
+  await tick(3);
+  assert.ok(f.projectQuestion);
+  assert.equal(await bot.trial!.read(), undefined);
+  await questionView(bot).show();
+  await tick(3);
+  await questionView(bot).show();
+  assert.deepEqual((await bot.trial!.read())?.questions, [1, 0, 0, 0, 1]);
+});
+
+for (const kind of ['ignore', 'snooze'] as const) test('an older pane answers its own question after a repeat · ' + kind, async t => {
+  const { host, bot, tick } = await fixture(1, true, true);
+  t.after(() => bot.stop());
+  const old = createBot(host)!;
+  old.start();
+  t.after(() => old.stop());
+  const f = old.followUps;
+  await until(() => f.visible);
+  const first = f.question!;
+  await questionView(old).show();
+  await tick(72);
+  await questionView(bot).show();
+  assert.equal(first.id, bot.followUps.question!.id);
+  assert.notEqual(first.questionId, bot.followUps.questionId);
+  assert.ok(await f.respond(first, kind, '2026-12-31'));
+  assert.deepEqual((await bot.trial!.read())?.questions, kind === 'ignore' ? [2, 0, 0, 1, 1] : [2, 0, 1, 0, 1]);
+  if (kind === 'snooze') {
+    assert.ok(await f.respond(f.question!, 'undo'));
+    assert.deepEqual((await bot.trial!.read())?.questions, [2, 0, 0, 0, 2]);
+  }
 });

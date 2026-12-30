@@ -3,7 +3,7 @@ import type { ContextExclusions, exclusionReason } from '../engine/context';
 import type { LocalHistory } from '../engine/local-history';
 import type { ObsidianEngineHost } from '../engine/obsidian-host';
 import type { EngineRuntime } from '../engine/runtime';
-import type { EngineHost } from '../engine/types';
+import type { ChangeSetRecord, EngineHost } from '../engine/types';
 import type { Settings } from '../types';
 
 type Hook<K extends keyof EngineHost> = NonNullable<EngineHost[K]>;
@@ -90,11 +90,21 @@ export function taskChangeSaved(bot: {
   splits: { restore(): Promise<unknown> };
   delegate: { syncSchedules(): Promise<unknown> };
   briefs: { first: { restore(): Promise<unknown> } };
-} | null) {
+  trial?: { taskSaved(id: string, proposalId: string | undefined, undone: boolean): Promise<void> };
+} | null, record: ChangeSetRecord, proposalId?: string) {
   if (!bot?.taskAccess()) return;
-  void bot.splits.restore().catch(() => {});
-  void bot.delegate.syncSchedules().catch(() => {});
-  void bot.briefs.first.restore().catch(() => {});
+  if (record.taskId === 'edit-task') {
+    void bot.splits.restore().catch(() => {});
+    void bot.delegate.syncSchedules().catch(() => {});
+    void bot.briefs.first.restore().catch(() => {});
+  }
+  // A follow-up submits one edit. Persist its outcome now, before the shorter
+  // undo history expires, even if the user never opens settings this week.
+  if (!bot.trial || !record.id || record.changes.length !== 1) return;
+  const item = record.items[record.changes[0]!.id];
+  const undone = record.state === 'undone';
+  if (item?.status === 'done' && (!undone || item.undo === 'done'))
+    return bot.trial.taskSaved(record.id, proposalId, undone).catch(() => {});
 }
 
 /** Task changes left unfinished by the last session continue once their notes are ready. */

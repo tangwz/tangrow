@@ -42,8 +42,8 @@ export type TaskEditRequest = import('../task-edit').TaskLineRef & {
 
 export interface TaskCards {
   planTomorrow?: import('../task-tomorrow').PlanTomorrow;
-  /** Returns a stored proposal id. No approval or write is implied. */
-  completeProject?(target: string, consent: string): Promise<void>;
+  /** Reports the saved proposal id before opening review. No write is implied. */
+  completeProject?(target: string, consent: string, saved?: (id: string) => void): Promise<void>;
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
   /** Every task line in readable notes, finished ones included, to spot identical lines before submitting. */
   taskLines?(): Array<{ path: string; line: number; original: string }>;
@@ -56,7 +56,8 @@ export interface TaskCards {
   conflict(id: string, changeId: string): Promise<import('../engine/task-review').PlanConflict | undefined>;
   conflictReader?(): import('../engine/task-review').ConflictReader;
   retry(id: string): Promise<void>;
-  submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit }): Promise<void>;
+  submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit },
+    saved?: (id: string) => void): Promise<void>;
   review(id: string): Promise<void>;
   apply(id: string, selected: Set<string>): Promise<unknown>;
   dismiss(id: string): Promise<void>;
