@@ -599,7 +599,18 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         memoryWrites: scope => memoryWrites(this.engine, this.engineHost, scope)
       });
       this.memoryEdited = memory.memoryEdited;
-      let lastInput = 0;
+      const { createBackground }: typeof import('./bot-host/background') = require('./bot-host/background');
+      const background = createBackground({
+        engine: () => this.engine, reader: () => this.engineHost, cache: () => this.app.metadataCache,
+        prepare: () => prepareBackgroundProposal, history: () => pileHistory(this.engine), chatInFlight: () => this.chatInFlight,
+        exclusions: () => this.engineExclusions(), vaultFingerprint: () => this.vaultFingerprint(),
+        settings: () => ({ cardFolder: this.settings.cardFolder, inboxFolder: this.settings.inboxFolder,
+          taskOverviewPath: this.settings.taskOverviewPath }),
+        destinations: () => this.paraDestinations(), avoidNames: folder => filedNoteNamesToAvoid(this.settings, folder),
+        language: () => this.settings.language, alive: () => this.alive,
+        immersiveCapture: () => !!this.immersiveCapture, noteImmersion: () => !!this.noteImmersion,
+        focus: () => this.focus, lastEditorChange: () => this.lastEditorChange, quietMs: EDITING_QUIET_MS
+      });
       const { createNotes }: typeof import('./bot-host/notes') = require('./bot-host/notes');
       const { botIndexReady, inspectNote, notes } = createNotes({
         vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
@@ -624,46 +635,9 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.engine.taskScope = tasks.review;
       botHost = {
         ownerTrial: true,
-        pile: Platform.isDesktopApp && globalThis.navigator?.locks ? {
-          prepare: prepareBackgroundProposal,
-          busy: () => this.chatInFlight || this.engine.generating || this.engine.backgroundBusy,
-          waiting: () => this.engine.proposals().flatMap(entry => entry.proposal.source === 'bot' && !this.engine.expired(entry)
-            ? [{ id: entry.proposal.id, count: 1, created: Date.parse(entry.proposal.createdAt) }] : []),
-          exclusions: () => this.engineExclusions(),
-          preparing: async work => await navigator.locks.request('tangrow:prepare:' + this.vaultFingerprint(), work),
-          exclusive: async work => await navigator.locks.request('tangrow:pile:' + this.vaultFingerprint(), work),
-          settings: () => ({ cardFolder: this.settings.cardFolder, inboxFolder: this.settings.inboxFolder,
-            taskOverviewPath: this.settings.taskOverviewPath }),
-          destinations: () => this.paraDestinations(),
-          avoidNames: folder => filedNoteNamesToAvoid(this.settings, folder),
-          exists: path => this.engineHost.exists(path),
-          resolveLink: (link, from) => this.engineHost.resolveLink(link, from),
-          language: () => this.settings.language,
-          apply: input => this.engine.applyPile(input),
-          ...pileHistory(this.engine)
-        } : undefined,
+        pile: background.pile(),
         ...tasks.host(),
-        automatic: Platform.isDesktopApp ? {
-          now: () => new Date(),
-          desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
-          quiet: () => !!this.immersiveCapture || !!this.noteImmersion || !!this.focus && this.focus.endsAt !== null
-            || Date.now() - Math.max(lastInput, this.lastEditorChange) < EDITING_QUIET_MS,
-          watch: tick => {
-            const typing = () => { lastInput = Date.now(); };
-            const timer = window.setInterval(tick, 15000);
-            const ready = this.app.metadataCache.on('resolved', tick);
-            window.addEventListener('focus', tick);
-            document.addEventListener('visibilitychange', tick);
-            document.addEventListener('input', typing, true);
-            return () => {
-              window.clearInterval(timer);
-              this.app.metadataCache.offref(ready);
-              window.removeEventListener('focus', tick);
-              document.removeEventListener('visibilitychange', tick);
-              document.removeEventListener('input', typing, true);
-            };
-          }
-        } : undefined,
+        automatic: background.automatic(botIndexReady),
         memory: memory.port(inspectNote, tasks.settle),
         chats: {
           has: id => !!this.chatSessions.get(id),
