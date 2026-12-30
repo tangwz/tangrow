@@ -6,6 +6,7 @@ import { changeSchedule } from '../src/bot/scheduler';
 import { results } from '../src/bot/view/brief';
 import { registerLabels, translator } from '../src/bot/view/labels';
 import { trialSettings } from '../src/bot/view/trial';
+import { ClaudeCodeProvider, CodexProvider, type AgentHost, type AgentRunResult } from '../src/engine/providers/agents';
 import { AgentSetupBlocked, ProviderError } from '../src/engine/providers/types';
 import { dayKey } from '../src/model';
 import { accessFixture, accessKey, idlePile, settle } from './fixtures/bot-access-brief';
@@ -218,11 +219,96 @@ for (const action of ['pause', 'disable', 'revoke', 'reconfirm', 'change model',
   });
 }
 
-test('reconnection cannot replay other provider errors, HTTP responses, local exits or a lookalike error', async t => {
+// Let the real adapters classify the first CLI result. A retry uses the usual successful brief fixture.
+async function localBrief(t: TestContext, id: 'codex' | 'claude-code', reply: AgentRunResult,
+  atDispatch: boolean | undefined, atExit: boolean | undefined) {
+  const f = await fixture(t, []);
+  f.connection.id = id;
+  await f.confirm({ connection: id });
+  f.network.online = atDispatch;
+  const host: AgentHost = {
+    locate: async () => ({ command: id }),
+    workspace: async () => ({ path: 'work', write: async name => name, dispose: async () => {} }),
+    run: async () => { f.network.online = atExit; return reply; }
+  };
+  const Provider = id === 'codex' ? CodexProvider : ClaudeCodeProvider;
+  const request = f.host.request!;
+  let failure: unknown;
+  f.host.request = async (...args) => {
+    f.host.request = request;
+    await request(...args);
+    try { return await new Provider({ host, model: '' }).generate(args[1]); }
+    catch (error) { failure = error; throw error; }
+  };
+  await f.start();
+  assert.ok(failure instanceof ProviderError);
+  return { ...f, failure };
+}
+
+const exit = { code: 1, stdout: '', stderr: 'process exited' };
+const timeout = { code: null, stdout: '', stderr: '', timedOut: true };
+for (const [id, reply, atDispatch, atExit] of [
+  ['codex', exit, false, false], ['codex', exit, false, true], ['codex', exit, true, false],
+  ['claude-code', timeout, false, false]
+] as const) {
+  test(`offline ${id} ${reply === timeout ? 'timeout' : 'exit'} retries once · online ${atDispatch} to ${atExit}`, async t => {
+    const f = await localBrief(t, id, reply, atDispatch, atExit);
+    assert.equal(f.failure.networkSource, 'agent');
+    assert.equal(f.bot.briefs.retryReason, 'network');
+    assert.equal((await f.usage()).pending?.offline, true);
+    if (!atExit) {
+      f.advance(3_600_000);
+      await f.tick();
+      assert.deepEqual([f.sent.length, (await f.usage()).used], [1, 1]);
+    }
+    f.network.online = true;
+    await f.tick();
+    await f.tick();
+    assert.ok(f.bot.briefs.page(true));
+    assert.deepEqual([f.sent.length, (await f.usage()).used, (await f.usage()).pending], [2, 2, undefined]);
+  });
+}
+
+test('local exits and timeouts without confirmed offline status cannot use a later reconnect', async t => {
+  for (const [id, reply, online] of [['codex', exit, true], ['claude-code', timeout, true], ['codex', exit, undefined]] as const) {
+    const f = await localBrief(t, id, reply, online, online);
+    assert.equal(f.failure.networkSource, 'agent');
+    assert.equal((await f.usage()).pending, undefined);
+    f.network.online = false;
+    await f.tick();
+    f.network.online = true;
+    f.network.restored = f.advance();
+    await f.tick();
+    assert.deepEqual([f.sent.length, (await f.usage()).used], [1, 1]);
+    f.bot.stop();
+  }
+});
+
+test('offline local login, rate limit and invalid output failures never retry', async t => {
+  for (const [id, reply, code] of [
+    ['codex', { ...exit, stderr: 'Not logged in' }, 'auth'],
+    ['codex', { ...exit, stderr: 'Usage limit reached' }, 'rate-limit'],
+    ['codex', { code: 0, stdout: '', stderr: '' }, 'invalid-output'],
+    ['claude-code', { code: 0, stdout: '', stderr: '' }, 'invalid-output'],
+    ['claude-code', { code: 0, stdout: '  \n', stderr: '' }, 'invalid-output'],
+    ['claude-code', { code: 0, stdout: 'broken JSON', stderr: '' }, 'invalid-output']
+  ] as const) {
+    const f = await localBrief(t, id, reply, false, false);
+    assert.equal(f.failure.code, code);
+    assert.equal((await f.usage()).pending, undefined);
+    f.network.online = true;
+    f.network.restored = f.advance();
+    await f.tick();
+    assert.deepEqual([f.sent.length, (await f.usage()).used], [1, 1]);
+    f.bot.stop();
+  }
+});
+
+test('reconnection cannot replay other provider errors, HTTP responses or a lookalike error', async t => {
   const codes = ['auth', 'rate-limit', 'timeout', 'aborted', 'invalid-output', 'missing-key', 'agent-missing',
     'unsupported-model', 'invalid-endpoint'] as const;
   for (const error of [...codes.map(code => new ProviderError(code, 'offline', true)),
-    new ProviderError('network', 'offline', true, 'agent'), new ProviderError('network', 'offline', true, 'http'),
+    new ProviderError('network', 'offline', true, 'http'),
     new ProviderError('network', 'offline', false, 'unknown'), Object.assign(Error('offline'), { code: 'network' })]) {
     const f = await fixture(t, [error]);
     await f.start();
@@ -235,10 +321,10 @@ test('reconnection cannot replay other provider errors, HTTP responses, local ex
   }
 });
 
-test('Results and settings explain the network retry and manual cancellation in both languages', async t => {
+for (const local of [false, true]) test('Results and settings explain the network retry and manual cancellation in both languages · local ' + local, async t => {
   registerLabels();
-  const f = await fixture(t);
-  await f.start();
+  const f = local ? await localBrief(t, 'claude-code', timeout, false, false) : await fixture(t);
+  if (!local) await f.start();
   for (const locale of ['en', 'zh-CN'] as const) {
     const translate = translator(() => locale);
     const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
@@ -253,7 +339,12 @@ test('Results and settings explain the network retry and manual cancellation in 
       await settle();
       assert.match(root.text, locale === 'en' ? /reconnect today.*manually cancels/ : /今天恢复联网.*手动准备会取消/);
       assert.doesNotMatch(root.text, /won’t run again|今天不会再自动准备|Nothing was sent|没有发送内容/);
-      assert.match(settings.text, locale === 'en' ? /reconnect.*one retry.*daily limit/ : /联网后再试.*重试一次.*每日上限/);
+      assert.match(settings.text, locale === 'en' ? /reconnect.*one retry.*daily limit/is : /联网后再试.*重试一次.*每日上限/s);
+      if (local) {
+        assert.match(root.text, locale === 'en' ? /device was offline/ : /设备处于离线状态/);
+        assert.match(settings.text, locale === 'en' ? /times out.*offline.*started or failed/ : /超时.*请求发出或失败时确认设备离线/);
+        assert.match(settings.text, locale === 'en' ? /Sign-in errors.*never trigger/ : /登录失效.*不会自动重试/);
+      } else assert.doesNotMatch(settings.text, /local tool|本地工具/);
     } finally { view.destroy(); close(); }
   }
 });

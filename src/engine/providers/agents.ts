@@ -222,9 +222,13 @@ export class ClaudeCodeProvider implements Provider {
       // The process may have printed its final usage before closing in response to a stop.
       if (req.signal.aborted) throw aborted();
       if (failed) {
-        throw agentFailure(label, `${typeof reply?.result === 'string' ? reply.result : ''}\n${result.stderr}\n${reply ? '' : result.stdout}`, result.timedOut);
+        const error = agentFailure(label, `${typeof reply?.result === 'string' ? reply.result : ''}\n${result.stderr}\n${reply ? '' : result.stdout}`, result.timedOut);
+        // Empty or malformed output from a successful process is a bad reply, even offline.
+        // Preserve explicit diagnostics such as a login prompt or usage limit.
+        const malformed = !reply && result.code === 0 && !result.timedOut;
+        if (!malformed || error.code !== 'network') throw error;
       }
-      if (reply.structured_output === undefined || reply.structured_output === null) {
+      if (reply?.structured_output === undefined || reply.structured_output === null) {
         throw new ProviderError('invalid-output', `${label} answered without the expected structured result. Update it, or choose another model.`);
       }
       return { json: reply.structured_output, usage };

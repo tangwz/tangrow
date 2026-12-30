@@ -67,7 +67,7 @@ export class BriefPlan {
     const sameExclusions = () => JSON.stringify(host.index().exclusions) === exclusions;
     let claim: string | undefined, reservation: string | undefined;
     let retry: Retry | undefined;
-    let dispatchedAt = 0, offline = false;
+    let dispatchedAt = 0, offlineAtDispatch = false;
     let used = 0, granted = false;
     const authorized = () => {
       if (signal.aborted || vault !== host.vaultId()) return false;
@@ -88,7 +88,7 @@ export class BriefPlan {
         if (!active() || (claim && (!sameExclusions() || used > limit()))) throw new Deferred();
         check?.();
         dispatchedAt = clock.now().getTime();
-        offline = clock.online?.() === false;
+        offlineAtDispatch = clock.online?.() === false;
       } catch (error) {
         granted = false;
         await releaseUnsent(host, day, reservation, vault);
@@ -152,14 +152,18 @@ export class BriefPlan {
       const result = await prepare({ day, signal, dispatch });
       if (granted && valid()) { await save?.(result); return result; }
     } catch (error) {
+      // Local exits (including CLI timeouts) are ambiguous. A later outage
+      // cannot turn an online tool failure into a network retry.
+      const network = error instanceof ProviderError && error.code === 'network';
+      const offline = network && (offlineAtDispatch || clock.online?.() === false);
       const reason = error instanceof AgentSetupBlocked ? 'local-files'
-        : error instanceof ProviderError && error.code === 'network' && error.networkSource === 'transport' ? 'network' : undefined;
+        : network && (error.networkSource === 'transport' || (error.networkSource === 'agent' && offline)) ? 'network' : undefined;
       if (reason && granted && reservation && !claim && valid()) {
         const due = reason === 'network' ? dispatchedAt : clock.now().getTime() + 60_000;
         const scope = retryScope(reason);
         const pending = !!scope && dayKey(due) === day && used < limit()
           && await updateBriefRetry(host, day, { kind: 'record', reason, from: reservation, scope, due,
-            offline: reason === 'network' && (offline || clock.online?.() === false) ? true : undefined },
+            offline: offline || undefined },
             () => valid() && retryScope(reason) === scope && sameExclusions());
         if (active()) await spent?.(pending, reason);
         return;

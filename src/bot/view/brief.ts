@@ -299,7 +299,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     } else if (feedback === 'empty') {
       note(parent, t('No eligible tasks planned by tomorrow or due within three days. Nothing was sent.')).setAttribute('role', 'status');
     } else if (unfinished && !feedback) {
-      note(parent, unfinishedBrief(briefs.retryReason, t)).setAttribute('role', 'status');
+      note(parent, unfinishedBrief(briefs.retryReason, t, bot.grants?.connection)).setAttribute('role', 'status');
     } else if (showEmpty) note(parent, t('No results yet.'));
     if (priorities.length || notes.length) {
       const list = parent.createEl('details', { cls: 'tangrow-bot-details' });
