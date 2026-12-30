@@ -213,6 +213,54 @@ test('source revocation still blocks the selected-note finish request', async ()
   assert.deepEqual([result.state, result.requests, result.blocks.length], ['excluded', 2, 0]);
 });
 
+test('recovery keeps dispatched continuation text and does not log withheld search results as sent', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+  const hit = look(search('Agenda'));
+  const result = await f.run(look(read('N1', 6000)), hit, hit, { action: 'finish', complete: false,
+    blocks: [{ text: 'Answer', evidence: [{ note: 'N1', quote: 'invented' }] }] }, finish({ note: 'N1', quote: 'TAIL42' }));
+  assert.match(f.history[3]!, /TAIL42/);
+  assert.match(f.history[4]!, /TAIL42/);
+  assert.doesNotMatch(f.history[3]!, /1970-01-01/);
+  assert.deepEqual(result.steps.map(s => s.sent.map(p => p.how)), [['part'], ['part'], ['title'], [], []]);
+  assert.equal(result.blocks[0]?.evidence[0]?.quote, 'TAIL42');
+});
+
+test('recovery accepts a search status only when the matching text is quoted from the note', async () => {
+  const miss = look(search('absent'));
+  const reply = (quote: string) => ({ action: 'finish', complete: true, blocks: [
+    { text: 'Nothing found.', evidence: [{ note: 'N1', quote }] }
+  ] });
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'Nothing found.');
+  const result = await f.run(miss, miss, reply('Nothing found.'), reply('Nothing found.'));
+  assert.deepEqual([result.state, result.requests, result.blocks[0]?.evidence],
+    ['done', 3, [{ path: agenda, quote: 'Nothing found.' }]]);
+  const g = fixture();
+  g.scope.selected = [agenda];
+  g.files.set(agenda, 'alpha');
+  const unrelated = await g.run(miss, miss, reply('alpha'), reply('alpha'));
+  assert.deepEqual([unrelated.error, unrelated.blocks], ['invalid-output', []]);
+});
+
+test('recovery cannot resend the continuation after selected source revocation', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+  const miss = look(search('absent'));
+  const replies = [look(read('N1', 6000)), miss, miss];
+  let dispatched = 0;
+  const result = await runLoop({ ...f.input, request: async (_, dispatch) => {
+    if (dispatched === 3) f.denied.add(agenda);
+    await dispatch();
+    dispatched++;
+    return { json: replies.shift(), usage: { input: 1, output: 1 } };
+  } });
+  assert.deepEqual([result.state, dispatched, result.requests, result.blocks.length], ['excluded', 3, 3, 0]);
+});
+
 test('selected-note recovery near the step limit cannot add another request', async () => {
   const f = fixture();
   f.scope.selected = [agenda];

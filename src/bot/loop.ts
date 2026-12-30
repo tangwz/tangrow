@@ -216,6 +216,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     let recoveryRepliesLeft = 0;
     const searchOutputLines = new Set<string>();
     const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
+    const continuations: ToolResult[] = [];
     for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
       if (suspicious && (input.background || access.scope.historyFolder)) { outcome.state = 'suspicious'; break; }
@@ -266,7 +267,8 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
       if (answered && recovering && (outcome.dropped > rejectedBefore
         && outcome.blocks.every(block => !block.evidence.length)
-        || outcome.blocks.some(block => searchOutputLines.has(block.text)))) {
+        || outcome.blocks.some(block => searchOutputLines.has(block.text)
+          && !block.evidence.some(source => source.quote.includes(block.text))))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
@@ -287,19 +289,30 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       }
       input.onCalls?.(step, calls);
       pending = [];
-      for (const call of calls) pending.push(await tools.run(call));
+      for (const call of calls) {
+        const result = await tools.run(call);
+        pending.push(result);
+        if (selected && call.tool === 'read' && result.fragments.length) continuations.push(result);
+      }
       const batch = selected?.every(path => outcome.read.some(part => part.path === path && part.how === 'full'))
         ? searchBatchKey(calls, pending) : undefined;
       if (batch !== undefined && batch === previousSearchBatch) recoveryRepliesLeft = 2;
-      if (batch !== undefined) for (const result of pending) for (const line of result.text.split('\n')) searchOutputLines.add(line.trim());
+      if (batch !== undefined) {
+        for (const result of pending) for (const line of result.text.split('\n')) searchOutputLines.add(line.trim());
+      }
       previousSearchBatch = batch;
       const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
       if (recoveryRepliesLeft) {
+        pending = [];
         messages.splice(1);
+        if (continuations.length) {
+          const first = messages[0]!;
+          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale) };
+        }
         messages.push({ role: 'user', content: input.locale === 'zh-CN'
-          ? '指定笔记已完整提供在最初的数据块中。重复查找没有增加资料；查找结果的标题或“没有找到”不代表笔记内容。请只依据最初的笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
-          : 'The selected notes are fully provided in the first data block. Repeating the search added no source material; search titles and “Nothing found” are not note content. Answer using only the original note text with action="finish", calls=[]. If the requested fact is absent, say so first and identify the gap in missing. Quotes must be verbatim note text.' });
+          ? '指定笔记已完整提供。请只依据上面各段笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
+          : 'The selected notes are fully provided. Answer using only the note text in all excerpts above with action="finish", calls=[]. If the requested fact is absent, say so first and identify the gap in missing. Quotes must be verbatim note text.' });
       } else {
         messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
         messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
