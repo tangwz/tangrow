@@ -14,7 +14,8 @@ interface Plugin {
   savedData: Saved | null;
   saveFailures: number;
   bot: { established: boolean } | null;
-  engine: { changeSets(): StoredChangeSet[]; recover(): Promise<unknown[]>; undoable(entry: StoredChangeSet): boolean };
+  engineDevice(): string;
+  engine: { load(runs: StoredRuns): void; changeSets(): StoredChangeSet[]; recover(): Promise<unknown[]>; undoable(entry: StoredChangeSet): boolean };
   onload(): Promise<void>;
   saveData(data: unknown): Promise<void>;
   onunload(): void;
@@ -23,7 +24,7 @@ interface Plugin {
   persistEngine(target?: 'bot' | 'both'): Promise<void>;
   writes: Promise<void>;
 }
-interface App { vault: { seedFile(path: string, content: string): { content: string } }; workspace: { emitLayoutReady(): void } }
+interface App { appId?: string; vault: { seedFile(path: string, content: string): { content: string } }; workspace: { emitLayoutReady(): void } }
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundled = await build({
   absWorkingDir: root,
@@ -98,7 +99,15 @@ function device(engine: StoredRuns, name = 'here') {
       }
     }
   }
-  return { state, app, open, rename: (id: string) => { values.setItem('tangrow:engine-device:v1', id); } };
+  // Killed before the browser wrote localStorage out: strict IndexedDB commits and plugin data are kept,
+  // but the device identity made in this session is gone, and nothing is flushed on the way out.
+  async function kill(run: (plugin: Plugin) => Promise<void>) {
+    let left: Saved | undefined;
+    await open(async plugin => { await run(plugin); left = structuredClone(state.data); });
+    state.data = left!;
+    values.removeItem('tangrow:engine-device:v1');
+  }
+  return { state, app, open, kill, values, rename: (id: string) => { values.setItem('tangrow:engine-device:v1', id); } };
 }
 
 test('records from another device pause only Candy: ordinary features load and the records stay in plugin data', async t => {
@@ -272,4 +281,193 @@ test('a copy left by a previous device identity never replaces the records in pl
     await plugin.setLanguage('zh-CN');
   });
   assert.deepEqual(f.state.data.engine.proposals, proposals);
+});
+
+const identity = 'tangrow:engine-device:v1';
+const candyWork = async (plugin: Plugin, device: string, ...records: StoredChangeSet[]) => {
+  plugin.engine.load(mixed(...records));
+  await plugin.persistEngine('bot');
+  assert.ok(records.every(item => item.device === device));
+};
+// A device that never needed an identity makes one for its first Candy change.
+function newDevice(engine: StoredRuns = emptyRuns()) {
+  const f = device(engine);
+  f.values.removeItem(identity);
+  return f;
+}
+
+test('Candy still starts and can undo when the app was killed right after its first change', async t => {
+  quiet(t);
+  const f = newDevice();
+  let id = '';
+  for (let kills = 0; kills < 2; kills++) {
+    await f.kill(async plugin => {
+      if (kills) assert.ok(plugin.bot);
+      id ||= plugin.engineDevice();
+      assert.equal(f.values.getItem(identity), id);
+      await candyWork(plugin, id, entry('first', id));
+    });
+    assert.equal(f.values.getItem(identity), null);
+  }
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    assert.deepEqual(notices, []);
+    assert.equal(plugin.engineDevice(), id);
+    assert.equal(f.values.getItem(identity), id);
+    assert.deepEqual(plugin.engine.changeSets().map(item => [item.record.id, plugin.engine.undoable(item)]), [['first', true]]);
+  });
+});
+
+test('a kill in the middle of the first Candy change only checks it on the next start', async t => {
+  quiet(t);
+  const f = newDevice();
+  const file = f.app.vault.seedFile('A.md', 'Untouched');
+  await f.kill(async plugin => {
+    const id = plugin.engineDevice();
+    const work = entry('first', id, true, 'applying');
+    work.record.taskId = 'daily-review';
+    work.record.changes = [{ id: 'first', kind: 'append-section', target: 'A.md', heading: 'Added', text: 'By Candy', sources: [], reason: '', confidence: 'high' }];
+    work.record.chain = { 'A.md': revisionOfParts(null, '', 'Untouched') };
+    await candyWork(plugin, id, work);
+  });
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    await plugin.engine.recover();
+    assert.equal(plugin.engine.changeSets()[0]?.record.state, 'applied');
+  });
+  assert.equal(file.content, 'Untouched');
+});
+
+test('another vault opened first after the kill does not take a new identity', async t => {
+  quiet(t);
+  const f = newDevice();
+  let id = '';
+  await f.kill(async plugin => { id = plugin.engineDevice(); await candyWork(plugin, id, entry('first', id)); });
+  const first = f.state.data;
+  f.app.appId = 'second-vault';
+  f.state.data = { ...structuredClone(first), engine: emptyRuns() };
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    assert.equal(plugin.engineDevice(), id);
+    assert.deepEqual(plugin.engine.changeSets(), []);
+  });
+  f.app.appId = 'synthetic-vault';
+  f.state.data = first;
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    assert.deepEqual(plugin.engine.changeSets().map(item => item.record.id), ['first']);
+  });
+});
+
+test('a lost identity is taken from this vault first and never guessed between other vaults', async t => {
+  quiet(t);
+  const f = newDevice();
+  const engine = f.state.data.engine;
+  for (const [vault, id] of [['one', 'device-one'], ['two', 'device-two']] as const) {
+    f.app.appId = vault;
+    f.state.data = { ...f.state.data, engine: structuredClone(engine), isolatedHistory: undefined };
+    f.rename(id);
+    await f.kill(async plugin => { assert.ok(plugin.bot); await candyWork(plugin, id, entry(vault, id)); });
+  }
+  f.app.appId = 'three';
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    assert.equal(f.values.getItem(identity), null);
+    assert.doesNotMatch(plugin.engineDevice(), /^device-/);
+  });
+  f.values.removeItem(identity);
+  f.app.appId = 'one';
+  await f.open(async plugin => { assert.ok(plugin.bot); assert.equal(plugin.engineDevice(), 'device-one'); });
+  f.app.appId = 'two'; // The identity is known again, so a different one still pauses Candy.
+  await f.open(async plugin => { assert.equal(plugin.bot, null); assert.equal(notices.length, 1); });
+  assert.equal(f.values.getItem(identity), 'device-one');
+});
+
+test('a lost identity never makes synced records of another device ours', async t => {
+  quiet(t);
+  const foreign = entry('foreign', 'elsewhere');
+  const f = newDevice(mixed(foreign));
+  await f.open(async plugin => {
+    assert.equal(plugin.bot, null);
+    assert.notEqual(plugin.engineDevice(), 'elsewhere');
+    await plugin.setLanguage('zh-CN');
+  });
+  assert.deepEqual(f.state.data.engine.changeSets, [foreign]);
+  // The same next to records that are ours.
+  const g = newDevice();
+  let id = '';
+  await g.kill(async plugin => { id = plugin.engineDevice(); await candyWork(plugin, id, entry('first', id)); });
+  g.state.data.engine.changeSets.push(foreign);
+  await g.open(async plugin => { assert.equal(plugin.bot, null); await plugin.setLanguage('zh-CN'); });
+  assert.deepEqual(g.state.data.engine.changeSets, [foreign]);
+  assert.equal(g.values.getItem(identity), id);
+});
+
+test('a cleanup cut short together with the identity is finished on the next start', async t => {
+  quiet(t);
+  const f = device(mixed(entry('ordinary', 'here', false), entry('own', 'here')));
+  const mock = t.mock.method(TangrowPlugin.prototype, 'saveData', async () => { mock.mock.restore(); throw new Error('disk'); });
+  const before = structuredClone(f.state.data);
+  await f.kill(async plugin => { assert.equal(plugin.bot, null); });
+  f.state.data = before; // Killed after the local copy was made and before plugin data was cleaned.
+  await f.open(async plugin => {
+    assert.ok(plugin.bot);
+    assert.deepEqual(ids({ changeSets: plugin.engine.changeSets() }), ['ordinary', 'own']);
+  });
+  assert.deepEqual(ids(f.state.data.engine), ['ordinary']);
+});
+
+test('an empty copy of a third vault does not hide the identity the others recorded', async t => {
+  quiet(t);
+  const f = newDevice();
+  let id = '';
+  await f.kill(async plugin => { id = plugin.engineDevice(); await candyWork(plugin, id, entry('first', id)); });
+  await new Promise<void>((resolve, reject) => {
+    const request = f.state.factory!.open('tangrow:history:v1:empty', 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore('local'); };
+    request.onsuccess = () => { request.result.close(); resolve(); };
+    request.onerror = () => reject(request.error);
+  });
+  f.app.appId = 'second-vault';
+  await f.open(async plugin => { assert.equal(plugin.engineDevice(), id); });
+});
+
+test('an identity another window makes meanwhile is not replaced', async t => {
+  quiet(t);
+  const f = newDevice();
+  await f.kill(async plugin => { const id = plugin.engineDevice(); await candyWork(plugin, id, entry('first', id)); });
+  const { databases } = IDBFactory.prototype;
+  let renamed = false;
+  t.mock.method(f.state.factory!, 'databases', async () => {
+    if (!renamed) { renamed = true; f.rename('meanwhile'); }
+    return databases.call(f.state.factory);
+  });
+  await f.open(async plugin => {
+    assert.equal(plugin.bot, null);
+    assert.equal(plugin.engineDevice(), 'meanwhile');
+  });
+});
+
+test('a device that knows its identity opens only its own history', async t => {
+  const f = device(mixed(entry('own', 'here')));
+  await f.open(async plugin => { assert.ok(plugin.bot); });
+  f.app.appId = 'second-vault';
+  f.state.data = { ...f.state.data, engine: mixed(entry('other', 'here')), isolatedHistory: undefined };
+  const opened = t.mock.method(f.state.factory!, 'open');
+  await f.open(async plugin => { assert.ok(plugin.bot); });
+  const names = opened.mock.calls.map(call => call.arguments[0]).filter(name => name.startsWith('tangrow:history:'));
+  assert.equal(new Set(names).size, 1);
+});
+
+for (const broken of ['getItem', 'setItem'] as const) test('Candy stays paused while the identity cannot be kept: ' + broken, async t => {
+  quiet(t);
+  const f = newDevice();
+  await f.kill(async plugin => { const id = plugin.engineDevice(); await candyWork(plugin, id, entry('first', id)); });
+  const mock = t.mock.method(f.values, broken, () => { throw new Error('blocked'); });
+  await f.open(async plugin => {
+    assert.equal(plugin.bot, null);
+    assert.equal(plugin.engineDevice(), 'local');
+  });
+  mock.mock.restore();
+  await f.open(async plugin => { assert.ok(plugin.bot); });
 });
