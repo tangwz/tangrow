@@ -7,7 +7,7 @@ import { DraftComposition, tracksComposition } from './draft-composition';
 import { prepareBackgroundProposal } from './engine/background-organize';
 import { openOwnerHistory, protectUnreadableEntries, readableRuns, UnreadableHistory, type LocalHistory } from './engine/local-history';
 import { pileHistory } from './engine/pile-approval';
-import { createBot, manualTaskRows, removalPending } from './bot/entry';
+import { accessRecord, createBot, manualTaskRows, removalPending, settleAccess } from './bot/entry';
 import { DEV_TASKS, OWNER_BUILD } from './build-flags';
 import { accessCoordination } from './access-coordination';
 import { TangrowSettings } from './settings/tab';
@@ -455,8 +455,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const restored = await openOwnerHistory(stored, coordinator, {
         storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
         vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
-        read: () => this.loadData(), write: clean => this.saveData(clean),
-        removing: () => removalPending(key => this.app.loadLocalStorage(key)),
+        read: () => this.loadData(), write: clean => this.saveData(clean), removing: () => removalPending(key => this.app.loadLocalStorage(key)),
+        settle: () => settleAccess(this.app, globalThis.indexedDB, this.vaultFingerprint()),
         failed: readable => new Notice(this.t(readable
           ? 'Bot is paused because its undo history could not be verified on this device. Everything else works, and the records are kept. Back up your vault and reload Tangrow. If you used Bot on another device, open the latest Tangrow there first.'
           : 'Tangrow could not read your organizing history. Organizing and Bot are paused. Your records are preserved. Reload Tangrow after syncing or updating the plugin.'), 0)
@@ -563,8 +563,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         back: () => this.openSidebar({ reveal: true }), openNote: path => this.openNote(path),
         revealQuote: (path, quote, line) => this.revealChatQuote(path, quote, null, line),
         Notice, dayKey, inFolder, exclusionReason, isAgentConfig, isAgentId, isProviderPresetId, fingerprint: flomoFingerprint,
-        projectNoteWithId, projectIdUndo, memoryWrites, pileHistory, prepareBackgroundProposal, manualTaskRows,
-        taskReview, taskSubmissions, observeStatusBar
+        projectNoteWithId, projectIdUndo, memoryWrites, pileHistory, prepareBackgroundProposal, manualTaskRows, taskReview,
+        taskSubmissions, observeStatusBar, accessRecord
       });
     }
     this.bot = createBot(botHost);

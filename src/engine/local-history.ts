@@ -329,6 +329,8 @@ interface HistoryOwner<T> {
   device(): string;
   read(): Promise<unknown>;
   write(clean: T): Promise<void>;
+  /** Settles anything the last session was killed too early to write out. Rejecting pauses Candy. */
+  settle?(): Promise<void>;
   removing(): boolean;
   failed(history: LocalHistory): void;
 }
@@ -362,7 +364,8 @@ export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
   const vault = owner.vault();
   const active = () => owner.alive() && queue.owner === owner.instance && vault === owner.vault();
   const history = new LocalHistory(owner.storage, vault, active, owner.device);
-  const restoring = recallDevice(owner.storage, vault).then(() => history.restore(saved, owner.read, owner.write, owner.removing));
+  const restoring = recallDevice(owner.storage, vault).then(() => owner.settle?.())
+    .then(() => history.restore(saved, owner.read, owner.write, owner.removing));
   queue.tail = restoring.then(() => undefined, () => undefined);
   try {
     const engine = await restoring;

@@ -18,11 +18,12 @@ import { matchesSelection } from './connections';
 import { consentReview, permitted, preview, previewVersion, taskKey, visibleReview, type Review, type ReviewScope, type Source } from './setup';
 import { calibration, saveFocus } from './focus';
 import { rules } from '../engine/memory-patch';
-import { clear, covers, load, lookupFolders, save, saveLookup, type Grants } from './store';
+import { clear, covers, load, lookupFolders, save, saveLookup, verifiable, type Grants } from './store';
 import { planToday, type BriefTaskRow } from './task-approval';
 import { currentSuggestion, type BriefStart } from './brief';
 
-export { removalPending } from './store';
+export { removalPending, settleAccess } from './store';
+export { accessRecord } from './storage/access';
 export { manualTaskRows } from './task-approval';
 
 export function createBot(input: BotHost | null) {
@@ -34,7 +35,7 @@ export function createBot(input: BotHost | null) {
 function controller(host: BotHost) {
   const vault = host.vaultId();
   const initial = load(host);
-  let saved = initial === 'removing' ? null : initial;
+  let saved = initial === 'removing' || !verifiable(host) ? null : initial;
   let generation = 0;
   const previews = new WeakMap<Review, () => boolean>();
   let pending: { seen: Review; scope: ReviewScope; snapshot: string; version: string } | null = null;

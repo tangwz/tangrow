@@ -2,7 +2,7 @@ import { dayKey } from '../model';
 import type { Limit } from './budget';
 import { readGrant } from './gate';
 import type { BotHost } from './host';
-import { load, SCHEDULE_KEY } from './store';
+import { load, SCHEDULE_KEY, storeSchedule } from './store';
 
 export interface Schedule {
   setting?: import('./brief-settings').SettingReceipt;
@@ -78,6 +78,7 @@ export function changeSchedule(host: BotHost, patch: Partial<Schedule>,
   next.briefEpoch = brief !== next.brief || time !== next.time || weekends !== next.weekends ? crypto.randomUUID() : briefEpoch;
   if (confirmed?.record && next.briefEpoch) next.setting = { ...confirmed.record, epoch: next.briefEpoch };
   else if (!confirmed && setting && setting.epoch === next.briefEpoch && next[setting.key] === setting.after) next.setting = setting;
-  host.saveLocal(SCHEDULE_KEY, next);
+  // Turning work off outlives a kill. Its time and limit are saved as before.
+  storeSchedule(host, next, active && !next.active || brief && !next.brief || questions !== false && next.questions === false);
   return next;
 }

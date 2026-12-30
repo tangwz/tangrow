@@ -1,6 +1,7 @@
 import { matchesRoute } from './connections';
 import { previousDayKey } from '../model';
 import type { BotHost, Connection } from './host';
+import { supersededAccess } from './storage/access';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
@@ -97,6 +98,37 @@ export function validScope<T extends Partial<FolderScope>>(value: T): value is T
 
 export const rawGrant = (host: BotHost) => host.loadLocal(KEY);
 
+/** Every review replaces the whole permission. Only an added folder leaves the one before it valid, for undo. */
+function store(host: BotHost, next: unknown, tighter = true) {
+  const before = host.accessRecord && rawGrant(host);
+  host.saveLocal(KEY, next);
+  host.accessRecord?.keep(KEY, before, next, tighter);
+}
+export function storeSchedule(host: BotHost, next: unknown, tighter: boolean) {
+  const before = host.accessRecord && host.loadLocal(SCHEDULE_KEY);
+  host.saveLocal(SCHEDULE_KEY, next);
+  host.accessRecord?.keep(SCHEDULE_KEY, before, next, tighter);
+}
+
+/** Without a database nobody can tell whether the stored permission still holds. It is kept, but not used. */
+export const verifiable = (host: BotHost) => !host.accessRecord || !!host.databases();
+
+/**
+ * Corrects a permission or pause that the app was killed too early to write out. Runs before anything reads them.
+ * Never restores access that is absent or being removed, and rejects when it cannot tell whether access still holds.
+ */
+export async function settleAccess(app: { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void },
+  factory: IDBFactory | undefined, vault: string) {
+  if (!factory) return; // See verifiable().
+  const live = () => app.loadLocalStorage(KEY) != null && !removalPending(key => app.loadLocalStorage(key));
+  try {
+    const latest = await supersededAccess(factory, vault, () => ({
+      ...(live() && { [KEY]: app.loadLocalStorage(KEY) }), [SCHEDULE_KEY]: app.loadLocalStorage(SCHEDULE_KEY)
+    }));
+    for (const [key, value] of latest) app.saveLocalStorage(key, value);
+  } catch (error) { if (live()) throw error; }
+}
+
 export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
   try {
     const value = rawGrant(host) as (Partial<Authorization> & LegacySettings & { removing?: boolean }) | null;
@@ -139,7 +171,7 @@ export function load(host: BotHost, strict = false): Authorization | 'removing' 
         pileFrom, pileConsent, pileFolders].some(field => field !== undefined)) {
         // Persist the downgrade before any watcher starts. Storage errors fail
         // closed via the outer catch. Never erase manual access or user notes.
-        host.saveLocal(KEY, manual);
+        store(host, manual);
       }
       return manual as Authorization;
     }
@@ -187,7 +219,7 @@ export function saveLookup(host: BotHost, prior: Authorization, added: string[],
       next.pileFrom = previousDayKey(host.today());
     }
   }
-  host.saveLocal(KEY, next);
+  store(host, next, !change);
   return next;
 }
 
@@ -225,15 +257,18 @@ export function save(host: BotHost, connection: Connection, choice: Grants, revi
     folders, ...(!subset(choice.folders, folders) ? { lookupFolders: distinctFolders(choice.folders) } : {}),
     memory: choice.memory, log: choice.log
   };
-  host.saveLocal(KEY, data);
+  store(host, data);
   return data;
 }
 
 export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   const vault = host.vaultId();
-  host.saveLocal(KEY, { version: 1, removing: true });
+  store(host, { version: 1, removing: true });
   // Leave the removal marker durable until both stores have been cleared.
   await host.tasks?.discardPending();
+  if (vault !== host.vaultId()) throw new Error('Vault changed');
+  // Without this a kill could bring the permission back after its records are gone.
+  if (host.accessRecord) await host.accessRecord.kept();
   if (vault !== host.vaultId()) throw new Error('Vault changed');
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
@@ -245,6 +280,8 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   });
   if (vault !== host.vaultId()) throw new Error('Vault changed');
   host.saveLocal('tangrow-pause-override', null);
-  host.saveLocal(SCHEDULE_KEY, null);
-  host.saveLocal(KEY, null);
+  storeSchedule(host, null, false);
+  store(host, null);
+  // If this fails, the record still says that Candy is being removed.
+  if (host.accessRecord) await host.accessRecord.kept().catch(() => {});
 }
