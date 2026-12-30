@@ -607,20 +607,6 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         catch { generationFailed = true; }
       };
       let lastInput = 0;
-      const settle = async () => {
-        for (let i = 0; i < 60 && this.alive && !botHost?.index().ready; i++) {
-          await new Promise(resolve => window.setTimeout(resolve, 50));
-        }
-      };
-      const canReadTask = (path: string, consent?: string) => {
-        if (!this.alive || !this.bot?.taskAccess(consent)) return false;
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (!(file instanceof TFile) || file.path !== path) return false;
-        const cached = this.app.metadataCache.getFileCache(file);
-        if (!cached || exclusionReason(path, cached.frontmatter, this.engineExclusions())) return false;
-        return this.app.workspace.getLeavesOfType('markdown').every(({ view }) => !(view instanceof MarkdownView)
-          || view.file !== file || !!this.engineHost.allowTaskEdit?.(path, view.getViewData()));
-      };
       const { createNotes }: typeof import('./bot-host/notes') = require('./bot-host/notes');
       const { botIndexReady, inspectNote, notes } = createNotes({
         vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
@@ -628,11 +614,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         externalLinksReady: () => this.externalLinksReady, indexRevision: () => this.botIndexRevision,
         questionRevision: path => this.bot?.questions.revision(path), established: () => this.bot?.established,
         tasks: () => this.snapshot().tasks, projects: () => this.workbenchProjects(), labels: () => this.taskLabels,
-        currentTaskRead: (read, file) => this.currentTaskRead(read, file), canReadTask, inFolder
+        currentTaskRead: (read, file) => this.currentTaskRead(read, file), canReadTask: (path): boolean => tasks.canReadTask(path), inFolder
       });
-      const review = taskReview(this.engine, this.engineHost, canReadTask,
-        (previous, next, change) => this.bot?.linkReplan(previous, next, change));
-      this.engine.taskScope = review;
+      const { createTasks }: typeof import('./bot-host/tasks') = require('./bot-host/tasks');
+      const tasks = createTasks({
+        vault: () => this.app.vault, cache: () => this.app.metadataCache, workspace: () => this.app.workspace,
+        engine: () => this.engine, reader: () => this.engineHost, settings: () => this.settings,
+        alive: () => this.alive, bot: () => this.bot, botHost: () => botHost, botIndexReady,
+        engineExclusions: () => this.engineExclusions(), exclusionReason, manualTaskRows,
+        taskItems: () => this.taskViewData().items, labels: () => this.taskLabels,
+        indexTaskLabels: file => this.indexTaskLabels(file), currentTaskRead: (read, file) => this.currentTaskRead(read, file),
+        taskReview: (canRead, link) => taskReview(this.engine, this.engineHost, canRead, link),
+        taskSubmissions: (open, t, brief) => taskSubmissions(this.engine, Notice, open, t, brief),
+        t: key => this.t(key), openEngineReview: id => this.openEngineReview(id)
+      });
+      this.engine.taskScope = tasks.review;
       botHost = {
         ownerTrial: true,
         pile: Platform.isDesktopApp && globalThis.navigator?.locks ? {
@@ -653,41 +649,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           apply: input => this.engine.applyPile(input),
           ...pileHistory(this.engine)
         } : undefined,
-        taskItems: () => this.taskViewData().items,
-        handoffPreview: async (row, kind) => { await this.bot?.tab?.delegateTask(row, kind); },
-        splitPreview: async row => { await this.bot?.tab?.delegateTask(row); },
-        assignment: {
-          retained: id => this.engine.hasAssignment(id),
-          destination: tag => ({ overview: this.settings.taskOverviewPath, inbox: this.settings.inboxFolder, tag }),
-          overviewSaved: async (path, expected) => {
-            if (path !== this.settings.taskOverviewPath) return false;
-            const state = await this.engineHost.readForWrite(path);
-            return !state.fromEditor && state.content === expected;
-          },
-          overview: async path => {
-            if (path !== this.settings.taskOverviewPath) throw new Error('Task overview changed');
-            const current = await this.engineHost.read(path);
-            if (!this.engineHost.allowTaskEdit?.(path, current ?? '')) throw new Error('Access changed');
-            return current;
-          },
-          apply: async (action, dest, guard) => {
-            await this.engine.assignment(action, dest, guard, settle);
-            if (action.kind !== 'verify') await settle();
-          }
-        },
-        checkedChild: (path, line) => {
-          if (!this.alive || !this.bot?.taskAccess() || !botIndexReady()) return;
-          if (path !== this.settings.taskOverviewPath && !this.bot.delegate.list.some(d =>
-            d.patch.path === path && d.patch.line === line && (d.state === 'returned' || d.state === 'filed'))) return;
-          const file = this.app.vault.getAbstractFileByPath(path);
-          if (!(file instanceof TFile)) return;
-          const cache = this.app.metadataCache.getFileCache(file);
-          if (exclusionReason(path, cache?.frontmatter, this.engineExclusions())
-            || !cache?.listItems?.some(i => i.position.start.line === line && (i.task === 'x' || i.task === 'X'))) return;
-          this.indexTaskLabels(file);
-          const labels = this.taskLabels.get(path);
-          return labels && this.currentTaskRead(labels, file) ? labels.lines.get(line) : undefined;
-        },
+        ...tasks.host(),
         automatic: Platform.isDesktopApp ? {
           now: () => new Date(),
           desktop: () => this.alive && Platform.isDesktopApp && botIndexReady(),
@@ -749,7 +711,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
             }
             return 'check';
           },
-          settle,
+          settle: tasks.settle,
           fileVersion: this.engineHost.factVersion,
           device: () => this.engineDevice(),
           persistSource: async (row, body, valid) => {
@@ -839,21 +801,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
           chat: (view, extras) => new AiPanel(this, view, extras),
           language: () => this.settings.language,
           subscribe: listener => this.subscribe(listener),
-          tasks: {
-            ...review,
-            planTomorrow: this.engine.planTomorrow,
-            ...taskSubmissions(this.engine, Notice, () => this.bot?.tab?.openTasks(), key => this.t(key), () => this.bot?.briefs.unreadItem),
-            manualRows: () => this.bot?.taskAccess() ? manualTaskRows(botHost?.index()) : [],
-            taskLines: () => {
-              const index = botHost?.index();
-              if (!index?.ready || !this.bot?.taskAccess()) return [];
-              const allowed = new Set(index.notes.filter(n => !exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));
-              // The open-task snapshot omits completed rows that can collide with a new result.
-              return [...new Set(index.tasks.map(task => task.path))].flatMap(path => allowed.has(path)
-                ? [...this.taskLabels.get(path)?.lines ?? []].map(([line, original]) => ({ path, line, original })) : []);
-            },
-            review: id => this.openEngineReview(id)
-          },
+          tasks: tasks.cards(),
           openSettings: () => this.action('settings'),
           back: () => this.openSidebar({ reveal: true }),
           revealSource: async (path, quote, line) => {
