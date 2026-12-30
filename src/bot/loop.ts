@@ -214,6 +214,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
     let previousSearchBatch: string | undefined;
     let recoveryRepliesLeft = 0;
+    const searchOutputLines = new Set<string>();
     const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
     for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
@@ -260,7 +261,16 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
       }
       access.verifyNow();
-      if (answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en')) {
+      const rejectedBefore = outcome.dropped;
+      const answered = (!recovering || object(json) && typeof json.complete === 'boolean')
+        && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
+      if (answered && recovering && (outcome.dropped > rejectedBefore
+        && outcome.blocks.every(block => !block.evidence.length)
+        || outcome.blocks.some(block => searchOutputLines.has(block.text)))) {
+        outcome.blocks = [];
+        outcome.missing = '';
+        outcome.state = 'step-limit';
+      } else if (answered) {
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
@@ -273,9 +283,6 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       if (recovering) {
         if (calls.length) record.calls = ['refused'];
         if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
-        pending = [];
-        messages.push({ role: 'assistant', content: '{}' },
-          { role: 'user', content: 'Finish now with a nonempty answer from the selected notes. Use action "finish" and calls: []. Explain any gaps.' });
         continue;
       }
       input.onCalls?.(step, calls);
@@ -284,14 +291,20 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const batch = selected?.every(path => outcome.read.some(part => part.path === path && part.how === 'full'))
         ? searchBatchKey(calls, pending) : undefined;
       if (batch !== undefined && batch === previousSearchBatch) recoveryRepliesLeft = 2;
+      if (batch !== undefined) for (const result of pending) for (const line of result.text.split('\n')) searchOutputLines.add(line.trim());
       previousSearchBatch = batch;
       const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
-      messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
-      messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
-        : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + (recoveryRepliesLeft
-        ? 'The selected notes have been fully read and the same search gave no new results. Finish now from the text above: use action "finish" and calls: []. If the notes do not answer the question, say what is missing.'
-        : footer) });
+      if (recoveryRepliesLeft) {
+        messages.splice(1);
+        messages.push({ role: 'user', content: input.locale === 'zh-CN'
+          ? '指定笔记已完整提供在最初的数据块中。重复查找没有增加资料；查找结果的标题或“没有找到”不代表笔记内容。请只依据最初的笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
+          : 'The selected notes are fully provided in the first data block. Repeating the search added no source material; search titles and “Nothing found” are not note content. Answer using only the original note text with action="finish", calls=[]. If the requested fact is absent, say so first and identify the gap in missing. Quotes must be verbatim note text.' });
+      } else {
+        messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
+        messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
+          : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + footer });
+      }
     }
   } catch (error) {
     if (input.signal.aborted || (error instanceof ProviderError && error.code === 'aborted')) outcome.state = 'stopped';

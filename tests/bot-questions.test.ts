@@ -77,7 +77,12 @@ for (const thread of ['main', 'chat/A']) {
           assert.deepEqual(payload.response_format, { type: 'json_object' });
           assert.doesNotMatch(body, /1\.3 倍|Other\.md/);
           const finishOnly = payload.messages[0].content.includes('"enum":["finish"]');
-          const recovery = payload.messages.at(-1).content.includes('fully read');
+          const recovery = payload.messages.at(-1).content.includes('完整提供');
+          if (recovery) {
+            assert.equal(payload.messages.length, 3);
+            assert.doesNotMatch(payload.messages.at(-1).content, /1970-01-01|Nothing found/);
+            assert.match(payload.messages[1].content, /2\.4 倍/);
+          }
           const content = JSON.stringify(finishOnly && recovery
             ? { action: 'finish', calls: [], blocks: [{ text, evidence: known ? [{ note: 'N1', quote }] : [] }], complete: known, missing }
             : { action: 'look', calls: [call], blocks: [], complete: false, missing: '' });

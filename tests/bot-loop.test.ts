@@ -175,13 +175,37 @@ test('repeated look replies cannot execute more tools during selected-note recov
   assert.deepEqual([result.state, result.requests, result.error], ['error', 4, 'invalid-output']);
 });
 
+test('recovery rejects a model echo of search results and unsupported quotes', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, '第二个流量峰值是平时的 2.4 倍。');
+  const miss = look(search('absent'));
+  const echo = { action: 'finish', complete: false, blocks: [
+    { text: 'Nothing found.', evidence: [{ note: 'N1', quote: 'Nothing found.' }] }
+  ], missing: 'Cannot answer.' };
+  const result = await f.run(miss, miss, echo, { ...finish({ note: 'N1', quote: '2.4 倍' }), missing: '' });
+  assert.deepEqual([result.state, result.requests, result.dropped], ['done', 4, 1]);
+  assert.deepEqual(result.blocks, [{ text: 'Answer', evidence: [{ path: agenda, quote: '2.4 倍' }] }]);
+  const g = fixture();
+  g.scope.selected = [agenda];
+  g.files.set(agenda, 'alpha');
+  const invalid = await g.run(miss, miss, echo, echo);
+  assert.deepEqual([invalid.state, invalid.requests, invalid.blocks, invalid.error], ['error', 4, [], 'invalid-output']);
+  const h = fixture();
+  h.scope.selected = [agenda];
+  h.files.set(agenda, 'alpha');
+  const uncitedEcho = { action: 'finish', complete: false, blocks: [{ text: 'Nothing found.', evidence: [] }], missing: 'Cannot answer.' };
+  const noClaim = await h.run(miss, miss, uncitedEcho, uncitedEcho);
+  assert.deepEqual([noClaim.state, noClaim.blocks, noClaim.error], ['error', [], 'invalid-output']);
+});
+
 test('source revocation still blocks the selected-note finish request', async () => {
   const f = fixture();
   f.scope.selected = [agenda];
   f.files.set(agenda, 'alpha');
   const miss = look(search('absent'));
   const requestFinish = async (req: GenerateRequest, dispatch: () => Promise<void>) => {
-    if (req.messages.at(-1)?.content.includes('fully read')) f.denied.add(agenda);
+    if (req.messages.at(-1)?.content.includes('fully provided')) f.denied.add(agenda);
     await dispatch();
     return { json: miss, usage: { input: 1, output: 1 } };
   };
