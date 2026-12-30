@@ -11,7 +11,8 @@ import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
-  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string, showMain?: () => void) {
+  seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string, showMain?: () => void,
+  showContent?: (visible: boolean) => void) {
   parent.addClass('tangrow-bot-assignments');
   const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
@@ -19,8 +20,10 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let revision = 0;
   let indicators: (() => void)[] = [];
   let listing = false;
+  const relaySlots: HTMLElement[] = [];
+  const reportContent = () => showContent?.(!listing || relaySlots.some(slot => slot.childElementCount > 0));
   let waiting: { id: string; refresh: (item: Draft) => void } | undefined;
-  const reset = () => { indicators = []; waiting = undefined; listing = false; parent.empty(); return ++revision; };
+  const reset = () => { indicators = []; relaySlots.length = 0; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   function input(value: string) {
     const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': t('What should I prepare?') } });
@@ -151,6 +154,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   function liveRelay(item: Draft, detail: boolean) {
     const slot = parent.createDiv();
+    if (!detail) relaySlots.push(slot);
     let previous = '';
     const refresh = () => {
       const current = bot.relays.list.find(d => d.id === item.id);
@@ -207,6 +211,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   function detail(item: Draft) {
     reset();
+    reportContent();
     button(parent, listTitle, list);
     folderReceipt(parent, bot, t, () => detail(item));
     const refresh = indicator(parent.createEl('h4'), item);
@@ -318,6 +323,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     if (showResults) for (const item of service.list) {
       if (item.relay) liveRelay(item, false);
     }
+    reportContent();
     const order = { decision: 0, working: 1, returned: 2, filed: 2 };
     const items = service.list.filter(item => !showResults || item.state === 'returned')
       .sort((a, b) => order[a.state] - order[b.state] || a.at - b.at);
@@ -369,5 +375,10 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
   };
   service.addEventListener('change', changed);
-  return Object.assign(() => { revision++; service.removeEventListener('change', changed); }, { refresh: () => { for (const update of indicators) update(); } });
+  return Object.assign(() => { revision++; service.removeEventListener('change', changed); }, {
+    refresh() {
+      for (const update of indicators) update();
+      reportContent();
+    }
+  });
 }
