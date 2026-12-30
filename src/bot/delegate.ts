@@ -10,7 +10,7 @@ import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
-import { drafts, copySchedules, markOpened, needsReview, persist, stageCommit, unsaved, type Draft, type DraftCommit } from './drafts';
+import { drafts, copySchedules, markOpened, needsReview, persist, questionStart, stageCommit, unsaved, type Draft, type DraftCommit } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop, type LoopRequest } from './loop';
 import { requestWithUsage } from './budget';
@@ -398,7 +398,7 @@ export class Delegate extends EventTarget {
         state: 'working', ...(auto && { sent: false }), reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
         starting: !resume && !auto, goal: instructionText, outcome: resume?.outcome, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
       const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))],
-        { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition });
+        { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {
         const prior = this.items;
         if (auto) this.version = await persist(host, this.version, [item, ...prior], valid);

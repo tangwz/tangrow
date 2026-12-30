@@ -4,7 +4,8 @@ import { parseTaskDate, TASK_LINE } from './task-tools';
 
 export interface TomorrowRequest { path: string; line: number; original: string; day: string; revision: string }
 export type TomorrowResult = 'applied' | 'unchanged' | 'unverified' | 'history';
-export type PlanTomorrow = (request: TomorrowRequest, valid: () => boolean, saved?: (id: string) => void) => Promise<TomorrowResult>;
+export type PlanTomorrow = (request: TomorrowRequest, valid: () => boolean, saved?: (id: string) => void,
+  staged?: (id: string) => void) => Promise<TomorrowResult>;
 
 // The button and the engine must agree on what a single unambiguous date edit looks like.
 export function tomorrowLine(original: string, day: string) {

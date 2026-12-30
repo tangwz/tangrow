@@ -1,3 +1,5 @@
+import { questionAssignments } from '../drafts';
+import { whenSeen } from './trial-visible';
 import { splitCard } from './split';
 import { DATE_INPUT_MAX, dateInputValue } from '../../task-lists';
 import { after } from '../day';
@@ -18,9 +20,10 @@ function reason(t: Translate, kind: ReturnType<typeof signal>, moves: number) {
   }
 }
 
-export function projectCard(parent: HTMLElement, service: FollowUps, project: EmptyProject, t: Translate) {
+export function projectCard(parent: HTMLElement, service: FollowUps, project: EmptyProject, t: Translate, questionId?: string) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
-  card.createEl('strong', { text: t('No open tasks in {name}', { name: project.name }) });
+  const title = card.createEl('strong', { text: t('No open tasks in {name}', { name: project.name }) });
+  if (questionId) whenSeen(title, service.trial, { kind: 'showQuestion', id: questionId });
   if (!project.target) {
     note(card, t(project.blocked === 'access' ? 'Review folder access to prepare a project change.'
       : project.blocked === 'status' ? 'Check the project status fields in the note.' : 'No unique project note to update.'));
@@ -30,7 +33,7 @@ export function projectCard(parent: HTMLElement, service: FollowUps, project: Em
   const action = button(card, t('This project is complete'), async () => {
     if (action.disabled) return;
     action.disabled = true;
-    try { if (await service.completeProject(project)) return; }
+    try { if (await service.completeProject(project, questionId)) return; }
     catch { /* Offer a new review after an index or permission change. */ }
     action.disabled = false;
     note(card, t('Project or access changed.')).setAttribute('role', 'alert');
@@ -44,12 +47,12 @@ export function followQuestions(parent: HTMLElement, service: FollowUps, t: Tran
   lastAnswer(parent, service, t, receipt);
   const row = service.question;
   if (row && !(receipt?.state === 'applied' && receipt.tomorrow === 'confirmed' && service.actions.last?.row === row.id))
-    followCard(parent, service, row, t, false, first);
+    followCard(parent, service, row, t, false, first, service.questionId);
   const project = service.projectQuestion;
-  if (project) projectCard(parent, service, project, t);
+  if (project) projectCard(parent, service, project, t, service.questionId);
 }
 
-export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction) {
+export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction, questionId?: string) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   function render(item: Follow) {
     card.empty();
@@ -58,7 +61,10 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
     const overdue = item.due && item.due < today ? ' · ' + t('Still overdue') : '';
     const kind = signal(item, today);
     card.createEl('strong', { text: reason(t, kind, item.moves) });
-    if (!detail) card.createEl('p', { text: item.title });
+    if (!detail) {
+      const title = card.createEl('p', { text: item.title });
+      if (questionId && item.questionId === questionId) whenSeen(title, service.trial, { kind: 'showQuestion', id: questionId });
+    }
     note(card, t('Plan {plan} · Deadline {due}', { plan: item.plan ?? t('Unscheduled'), due }) + overdue);
     const error = note(card, '');
     error.setAttribute('role', 'alert');
@@ -141,12 +147,14 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
           const label = t('Help me take the first step');
           button(actions, label, () => run(async () => {
             if (today !== service.today || !service.current(item)) return false;
-            first({ path: item.path, line: item.line, original: item.raw }, label + ' · ' + item.title);
+            const target = { path: item.path, line: item.line, original: item.raw };
+            if (questionId && service.trial) questionAssignments.set(target, questionId);
+            first(target, label + ' · ' + item.title);
             return true;
           }));
         }
       }
-      if (kind === 'moved') splitCard(actions, service.splits, { path: item.path, line: item.line, original: item.raw }, t);
+      if (kind === 'moved') splitCard(actions, service.splits, { path: item.path, line: item.line, original: item.raw }, t, undefined, undefined, questionId);
       if (kind === 'overdue') button(actions, t('Mark complete'), () => run(() => service.review(item, { kind: 'status', done: true })));
       else if (service.later) button(actions, t('Move to Later'), () => run(() =>
         service.review(item, { kind: 'tag', tag: service.later, present: true })));

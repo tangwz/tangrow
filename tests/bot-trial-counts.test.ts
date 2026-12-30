@@ -9,7 +9,7 @@ import { readTrial, recordTrial, stageTrial } from '../src/bot/storage/trial-cou
 import { stageBrief } from '../src/bot/storage/briefs';
 import type { Brief } from '../src/bot/brief';
 import { replaceDrafts, stageEdition, viewDraft } from '../src/bot/storage/drafts';
-import { stageCommit, type Draft } from '../src/bot/drafts';
+import { questionAssignments, questionStart, stageCommit, type Draft } from '../src/bot/drafts';
 import { changeSplits } from '../src/bot/storage/splits';
 import type { Group } from '../src/bot/split';
 
@@ -49,7 +49,7 @@ test('different windows, replay and undo preserve delivery-day counts and opaque
   ])));
   f.day('2027-01-01');
   await f.record({ kind: 'openBrief', day }, { kind: 'openDraft', id }, { kind: 'file', id }, { kind: 'file', id });
-  assert.deepEqual(await f.read(), { briefs: [1, 1], drafts: [1, 1, 1], steps: [0, 0, 0, 0] });
+  assert.deepEqual(await f.read(), { questions: [0, 0, 0, 0, 0], briefs: [1, 1], drafts: [1, 1, 1], steps: [0, 0, 0, 0] });
   await f.record({ kind: 'unfile', id }, { kind: 'unfile', id });
   assert.deepEqual((await f.read())?.drafts, [1, 1, 0]);
   await f.record({ kind: 'file', id });
@@ -106,7 +106,7 @@ test('one transaction may deliver a brief and its first step without either even
     stageTrial(shared, day, [{ kind: 'offer', id }]);
   });
   await f.record({ kind: 'show', id });
-  assert.deepEqual(await f.read(), { briefs: [1, 0], drafts: [0, 0, 0], steps: [1, 0, 0, 0] });
+  assert.deepEqual(await f.read(), { questions: [0, 0, 0, 0, 0], briefs: [1, 0], drafts: [0, 0, 0], steps: [1, 0, 0, 0] });
 });
 
 test('only a committed brief delivery counts, not waiting or ordinary storage', async () => {
@@ -221,10 +221,10 @@ test('a stale window cannot mark a new edition or a replaced relay visible', asy
   await f.record({ kind: 'draft', id }, { kind: 'offer', id });
   await viewDraft(f.host, () => true, { kind: 'openDraft', id, returnedAt: 10, revisions: 0 });
   await viewDraft(f.host, () => true, { kind: 'showRelay', id, version: crypto.randomUUID() });
-  assert.deepEqual(await f.read(), { drafts: [1, 0, 0], steps: [0, 0, 0, 0], briefs: [0, 0] });
+  assert.deepEqual(await f.read(), { questions: [0, 0, 0, 0, 0], drafts: [1, 0, 0], steps: [0, 0, 0, 0], briefs: [0, 0] });
   await viewDraft(f.host, () => true, { kind: 'openDraft', id, returnedAt: 10, revisions: 1 });
   await viewDraft(f.host, () => true, { kind: 'showRelay', id, version });
-  assert.deepEqual(await f.read(), { drafts: [1, 1, 0], steps: [1, 0, 0, 0], briefs: [0, 0] });
+  assert.deepEqual(await f.read(), { questions: [0, 0, 0, 0, 0], drafts: [1, 1, 0], steps: [1, 0, 0, 0], briefs: [0, 0] });
 });
 
 test('revising an unaccepted partial cannot retroactively count it as a delivery', async () => {
@@ -249,4 +249,66 @@ test('failure of a statistics request cannot reject a successful delivery', asyn
     stageBrief(store, brief, () => undefined);
   });
   assert.deepEqual(await f.raw(), [brief]);
+});
+
+test('question display starts the 14 local days, later replies and stale windows never extend them', async () => {
+  const f = fixture(), id = crypto.randomUUID();
+  const observed = { kind: 'showQuestion' as const, id };
+  await f.record({ kind: 'ask', id }, { kind: 'reply', id, answer: 'ignored' });
+  assert.equal(await f.read(), undefined);
+  f.day('2027-01-01');
+  await f.record(observed, observed);
+  f.day('2027-01-14');
+  await f.record(observed, { kind: 'reply', id, answer: 'snoozed' });
+  assert.deepEqual((await f.read())?.questions, [1, 0, 1, 0, 0]);
+  assert.deepEqual(await f.raw(), [[{ kind: 'question', id, shown: true, day: '2027-01-01', answer: 'snoozed', receipts: [] }]]);
+  f.day('2027-01-15');
+  await f.record(observed, { kind: 'reply', id, answer: 'ignored' }, { kind: 'linkAnswer', id, receipt: crypto.randomUUID() });
+  assert.equal(await f.read(), undefined);
+  assert.deepEqual(await f.raw(), []);
+});
+
+test('questions coexist with the old three rows and cannot persist text, paths or unknown formats', async () => {
+  const f = fixture(), id = crypto.randomUUID(), day = f.host.today();
+  const seed = (rows: unknown) => withStore(f.host, 'readwrite', store => { store.put(rows, ['trial-counts', 'v1']); });
+  const old = [{ kind: 'brief', day, opened: true }, { kind: 'draft', day, id, opened: true, filed: true },
+    { kind: 'step', day, id, shown: true, choice: 'accept' }];
+  await seed(old);
+  const event = { kind: 'ask' as const, id, title: 'Secret task', path: 'Private.md', text: 'Note content' };
+  await f.record(event, { kind: 'ask', id: event.path }, { kind: 'showQuestion', id },
+    { kind: 'linkAnswer', id, receipt: event.path });
+  assert.deepEqual(await f.read(), { briefs: [1, 1], drafts: [1, 1, 1], steps: [1, 1, 0, 0], questions: [1, 0, 0, 0, 1] });
+  const question = { kind: 'question', day, id, shown: true, answer: 'none', receipts: [] };
+  assert.deepEqual(await f.raw(), [[...old, question]]);
+  for (const invalid of [{ answer: 'other' }, { receipts: [{ id: event.path, handled: true }] }, { version: 2 }]) {
+    const unknown = [...old, { ...question, ...invalid }];
+    await seed(unknown);
+    await assert.rejects(f.record({ kind: 'showQuestion', id }));
+    await withStore(f.host, 'readwrite', shared => stageTrial(shared, day, [{ kind: 'ask', id: crypto.randomUUID() }]));
+    await assert.rejects(f.read());
+    assert.deepEqual(await f.raw(), [unknown]);
+  }
+});
+
+test('only completed splits and assignments handle a question, and undo uses their exact receipts', async () => {
+  const f = fixture(), id = crypto.randomUUID();
+  const group = { id: crypto.randomUUID(), first: false } as Group;
+  const draft = { id: crypto.randomUUID(), state: 'working' } as Draft;
+  const stats = async () => (await f.read())?.questions;
+  await f.record({ kind: 'ask', id }, { kind: 'showQuestion', id }, { kind: 'reply', id, answer: 'snoozed' });
+  await changeSplits(f.host, () => [{ ...group, phase: 'adding' }], id);
+  assert.deepEqual(await stats(), [1, 0, 1, 0, 0]);
+  await changeSplits(f.host, () => [group]);
+  assert.deepEqual(await stats(), [1, 1, 0, 0, 0]);
+  const row = { path: 'secret.md', line: 12, original: 'Private' };
+  questionAssignments.set(row, id);
+  const draftStart = { ...draft, starting: true };
+  const pending = await replaceDrafts(f.host, '', [draftStart], () => true, () => {}, questionStart(f.host, row, draftStart));
+  const started = await replaceDrafts(f.host, pending, [draft], () => true, () => {});
+  await changeSplits(f.host, () => [{ ...group, phase: 'undoing' }]);
+  await changeSplits(f.host, () => []);
+  assert.deepEqual(await stats(), [1, 1, 0, 0, 0]);
+  const version = await replaceDrafts(f.host, started, [{ ...draft, undoing: true }], () => true, () => {});
+  await replaceDrafts(f.host, version, [], () => true, () => {});
+  assert.deepEqual(await stats(), [1, 0, 1, 0, 0]);
 });

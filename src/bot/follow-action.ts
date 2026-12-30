@@ -1,15 +1,16 @@
 import type { TaskEdit } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
 import { tomorrowLine, type TomorrowResult } from '../task-tomorrow';
+import type { Trial } from './trial';
 import type { Follow } from './follow-up';
 import type { BotHost, TaskCards } from './host';
 
 /** Every other quick answer still waits for approval. */
-export async function reviewTask(tasks: TaskCards | undefined, { path, line, raw: original }: Follow, edit: TaskEdit, current: () => boolean) {
+export async function reviewTask(tasks: TaskCards | undefined, { path, line, raw: original, questionId }: Follow, edit: TaskEdit, current: () => boolean, trial?: Trial) {
   if (!tasks || !current()) return false;
   const match = TASK_LINE.exec(original)!;
   const request = { path, line, original, status: match[2]!, label: match[4]!, edit };
-  await tasks.submit(request);
+  await tasks.submit(request, questionId ? id => trial?.link(questionId, id) : undefined);
   return true;
 }
 
@@ -23,7 +24,7 @@ export class FollowActions {
   }
 
   // A rerender can replace the button while a click is waiting for the engine.
-  capture(host: BotHost, tasks: TaskCards | undefined, row: Follow, day: string, current: () => boolean, refresh: () => void) {
+  capture(host: BotHost, tasks: TaskCards | undefined, row: Follow, day: string, current: () => boolean, refresh: () => void, trial?: Trial) {
     const { path, line, raw: original } = row;
     const send = tasks?.planTomorrow;
     if (!send || !tomorrowLine(original, day)) return;
@@ -42,7 +43,11 @@ export class FollowActions {
       let result: TomorrowResult = 'unchanged';
       let id: string | undefined;
       try {
-        if (shown && valid()) result = await send({ path, line, original, day, revision: shown.revision }, valid, saved => { id = saved; });
+        if (shown && valid()) {
+          const question = row.questionId;
+          result = await send({ path, line, original, day, revision: shown.revision }, valid, saved => { id = saved; },
+            question ? staged => trial?.link(question, staged) : undefined);
+        }
         if (!id && (result === 'applied' || result === 'unchanged')) {
           id = tasks.list().reverse().find(card => card.tomorrow === (result === 'applied' ? 'confirmed' : 'unchanged') && card.state === 'applied'
             && card.edits.some(({ change, paused }) => paused === (result !== 'applied') && change.target === path && change.line === line

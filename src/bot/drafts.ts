@@ -100,6 +100,15 @@ export async function markOpened(host: BotHost, item: Draft, valid: () => boolea
   return opened;
 }
 
+// Keep the source off the task row itself. Only the exact preview opened by
+// this question can link the new assignment to its receipt.
+export const questionAssignments = new WeakMap<object, string>();
+export function questionStart(host: BotHost, row: object | undefined, draft: Draft) {
+  const id = draft.starting && row && questionAssignments.get(row);
+  if (id) return (store: SharedTransaction) => stageTrial(store, host.today(),
+    [{ kind: 'linkAnswer', id, receipt: draft.id }]);
+}
+
 export interface DraftCommit {
   log?: import('./journal-log').JournalCapture;
   event?: 'returned' | 'collected' | 'assignmentUndo';

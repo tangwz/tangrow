@@ -345,7 +345,7 @@ export class Splits {
         await verify();
         if (await port.overview(overview) !== snapshot) return fail();
         const pending = { ...group, phase: 'adding' as const };
-        await this.save(undefined, pending, valid, first ? suggestionId : undefined);
+        await this.save(undefined, pending, valid, suggestionId);
         try {
           await access?.verify();
           await port.apply({ kind: 'split', overview, receipt: group.id, patch, snapshot, lines }, destination, valid);

@@ -9,11 +9,17 @@ type Choice = 'none' | 'accept' | 'edit' | 'reject';
 type Brief = { kind: 'brief'; day: string; opened: boolean };
 type Draft = { kind: 'draft'; day: string; id: string; opened: boolean; filed: boolean; partial?: true };
 type Step = { kind: 'step'; day: string; id: string; shown: boolean; choice: Choice; previous?: Choice; receipt?: string };
-type Row = Brief | Draft | Step;
+type Answer = 'none' | 'snoozed' | 'ignored';
+type Question = { kind: 'question'; day: string; id: string; shown: boolean; answer: Answer;
+  receipts: { id: string; handled: boolean }[] };
+type Row = Brief | Draft | Step | Question;
 
 export type TrialEvent =
   | { kind: 'brief' | 'openBrief'; day: string }
   | { kind: 'supersede' | 'draft' | 'partial' | 'confirmDraft' | 'openDraft' | 'file' | 'unfile' | 'offer' | 'show' | 'edit' | 'reject' | 'restore' | 'keep'; id: string }
+  | { kind: 'ask' | 'showQuestion'; id: string }
+  | { kind: 'reply'; id: string; answer: Answer }
+  | { kind: 'linkAnswer'; id: string; receipt: string }
   | { kind: 'accept'; id: string; receipt?: string }
   | { kind: 'adding'; id: string; receipt: string }
   | { kind: 'undoAccept' | 'added'; receipt: string }
@@ -23,7 +29,10 @@ export interface TrialSummary {
   briefs: [number, number];
   drafts: [number, number, number];
   steps: [number, number, number, number];
+  questions: [shown: number, handled: number, snoozed: number, ignored: number, unanswered: number];
 }
+
+const answer = (value: Answer) => ['none', 'snoozed', 'ignored'].includes(value);
 
 function valid(row: Row) {
   if (!row || typeof row.day !== 'string' || !dateInputValue(row.day)) return false;
@@ -32,6 +41,9 @@ function valid(row: Row) {
   if (!uuid(row.id)) return false;
   if (row.kind === 'draft') return only('id', 'partial', 'opened', 'filed')
     && (row.partial === undefined || row.partial === true) && typeof row.opened === 'boolean' && typeof row.filed === 'boolean';
+  if (row.kind === 'question') return only('id', 'shown', 'answer', 'receipts')
+    && typeof row.shown === 'boolean' && answer(row.answer) && Array.isArray(row.receipts)
+    && row.receipts.every(r => r && uuid(r.id) && typeof r.handled === 'boolean' && Object.keys(r).length === 2);
   const choice = (value: Choice) => ['none', 'accept', 'edit', 'reject'].includes(value);
   return row.kind === 'step' && only('id', 'shown', 'choice', 'previous', 'receipt')
     && typeof row.shown === 'boolean' && choice(row.choice)
@@ -47,6 +59,12 @@ function apply(rows: Row[], today: string, event: TrialEvent) {
   }
   if (!('id' in event)) {
     if (!uuid(event.receipt)) return;
+    for (const question of rows) if (question.kind === 'question') {
+      const link = question.receipts.find(r => r.id === event.receipt);
+      if (!link) continue;
+      if (event.kind === 'added') link.handled = true;
+      else question.receipts.splice(question.receipts.indexOf(link), 1);
+    }
     const step = rows.find(r => r.kind === 'step' && r.receipt === event.receipt);
     if (step?.kind === 'step') {
       if (event.kind === 'added') step.choice = 'accept';
@@ -58,10 +76,24 @@ function apply(rows: Row[], today: string, event: TrialEvent) {
     return;
   }
   if (!uuid(event.id)) return;
+  if (event.kind === 'ask' || event.kind === 'showQuestion' || event.kind === 'reply' || event.kind === 'linkAnswer') {
+    const row = rows.find(r => r.kind === 'question' && r.id === event.id);
+    if (row?.kind !== 'question') {
+      // Late visibility and reply callbacks cannot restore an expired or removed question.
+      if (event.kind === 'ask') rows.push({ kind: 'question', day: today, id: event.id, shown: false, answer: 'none', receipts: [] });
+      return;
+    }
+    if (event.kind === 'showQuestion' && !row.shown) { row.day = today; row.shown = true; }
+    if (!row.shown) return;
+    if (event.kind === 'reply' && answer(event.answer)) row.answer = event.answer;
+    if (event.kind === 'linkAnswer' && uuid(event.receipt) && !row.receipts.some(r => r.id === event.receipt))
+      row.receipts.push({ id: event.receipt, handled: false });
+    return;
+  }
   if (event.kind === 'supersede') {
     // Only the latest edition retains the existing random assignment ID. Earlier
     // deliveries keep their own day and totals, with no link to the next edition.
-    for (const row of rows) if (row.kind !== 'brief' && row.id === event.id) row.id = crypto.randomUUID();
+    for (const row of rows) if ((row.kind === 'draft' || row.kind === 'step') && row.id === event.id) row.id = crypto.randomUUID();
     return;
   }
   const draftEvent = ['draft', 'partial', 'confirmDraft', 'openDraft', 'file', 'unfile'].includes(event.kind);
@@ -101,12 +133,21 @@ function total(rows: Row[]): TrialSummary | undefined {
   const briefs = rows.filter(r => r.kind === 'brief');
   const drafts = rows.filter(r => r.kind === 'draft').filter(d => !d.partial);
   const steps = rows.filter(r => r.kind === 'step').filter(r => r.shown);
-  if (!briefs.length && !drafts.length && !steps.length) return;
+  const questions: TrialSummary['questions'] = [0, 0, 0, 0, 0];
+  for (const row of rows) if (row.kind === 'question' && row.shown) {
+    questions[0]++;
+    if (row.answer === 'ignored') questions[3]++;
+    else if (row.receipts.some(r => r.handled)) questions[1]++;
+    else if (row.answer === 'snoozed') questions[2]++;
+    else questions[4]++;
+  }
+  if (!briefs.length && !drafts.length && !steps.length && !questions[0]) return;
   return {
     briefs: [briefs.length, briefs.filter(b => b.opened).length],
     drafts: [drafts.length, drafts.filter(d => d.opened).length, drafts.filter(d => d.filed).length],
     steps: [steps.length, steps.filter(s => s.choice === 'accept').length, steps.filter(s => s.choice === 'edit').length,
-      steps.filter(s => s.choice === 'reject').length]
+      steps.filter(s => s.choice === 'reject').length],
+    questions
   };
 }
 

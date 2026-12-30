@@ -144,6 +144,7 @@
   "No activity recorded yet.": "暂无记录",
   "Briefs · {ready} days prepared, {viewed} days opened": "简报 · 有简报 {ready} 天，打开 {viewed} 天",
   "Drafts · {made} ready, {opened} opened, {saved} saved": "草稿 · 备好 {made} 份，打开 {opened} 份，收进 {saved} 份",
+  "Proactive questions · {asked} shown, {handled} handled, {snoozed} snoozed, {ignored} ignored, {unanswered} unanswered": "主动提问 · 显示 {asked} 个，处理 {handled} 个，推迟 {snoozed} 个，忽略 {ignored} 个，未回应 {unanswered} 个",
   "Next steps · {shown} shown, {accepted} accepted, {edited} changed, {rejected} declined": "下一步 · 提出 {shown} 条，接受 {accepted} 条，改掉 {edited} 条，拒绝 {rejected} 条",
   "Daily usage": "每日用量",
   "Daily background request limit": "每日后台请求上限",

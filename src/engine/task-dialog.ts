@@ -22,8 +22,9 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
     }
   }
   type Requests = Parameters<EngineRuntime['submitBot']>[0];
-  async function save(requests: Requests, consent?: string, planId?: string) {
+  async function save(requests: Requests, consent?: string, planId?: string, saved?: (id: string) => void) {
     const stored = await engine.submitBot(requests, consent, planId);
+    saved?.(stored.proposal.id);
     // Keep the submitting card busy until review opens or the retry notice is ready.
     await show();
     return stored.proposal.id;
@@ -80,9 +81,10 @@ export function taskSubmissions(engine: EngineRuntime, Notice: typeof import('ob
     dismiss: (id: string) => engine.dismiss(id),
     discardPending: () => engine.discardBotProposals({ removeLocalHistory: true }),
     async manualBatch(requests: Requests) { await submitBatch(requests); },
-    async submit(request: Requests[number]) { await submitBatch([request]); },
-    async completeProject(target: string, consent: string) {
-      await engine.submitProjectCompletion(target, consent);
+    async submit(request: Requests[number], saved?: (id: string) => void) { await save([request], undefined, undefined, saved); },
+    async completeProject(target: string, consent: string, saved?: (id: string) => void) {
+      const stored = await engine.submitProjectCompletion(target, consent);
+      saved?.(stored.proposal.id);
       void show();
     }
   };

@@ -431,3 +431,20 @@ test('legacy timestamps are accepted only as input, and completed receipts canno
   assert.equal(await verifyTomorrow(entry, host), false);
   assert.equal((await undo()).undone.length, 1);
 });
+
+test('the saved intent and recovered result have the same opaque receipt without announcing early success', async () => {
+  const { engine, state, reload, card } = setup();
+  let receipt = '';
+  state.lost = true;
+  assert.equal(await engine.planTomorrow(request, () => true, () => assert.fail('unverified write'), staged => {
+    assert.equal(state.saves, 1);
+    assert.equal(state.writes, 0);
+    receipt = staged;
+  }), 'unverified');
+  assert.ok(receipt);
+  reload();
+  await engine.recover();
+  assert.equal(card().id, receipt);
+  assert.equal(card().state, 'applied');
+  assert.equal(state.writes, 1);
+});

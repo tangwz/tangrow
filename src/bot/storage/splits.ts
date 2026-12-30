@@ -23,11 +23,12 @@ export function changeSplits(host: BotHost, change: (all: Group[]) => Group[] | 
       if (!host.ownerTrial) return;
       const events: TrialEvent[] = [];
       if (suggestionId) {
-        const pending = next.find(g => g.phase === 'adding' && g.first && !previous.some(old => old.id === g.id));
-        if (pending) events.push({ kind: 'adding', id: suggestionId, receipt: pending.id });
+        const pending = next.find(g => g.phase === 'adding' && !previous.some(old => old.id === g.id));
+        if (pending) events.push(pending.first ? { kind: 'adding', id: suggestionId, receipt: pending.id }
+          : { kind: 'linkAnswer', id: suggestionId, receipt: pending.id });
       }
       for (const old of previous) {
-        if (!old.first || !old.phase) continue;
+        if (!old.phase) continue;
         const saved = next.find(group => group.id === old.id);
         if (old.phase === 'adding' && saved && !saved.phase) events.push({ kind: 'added', receipt: old.id });
         if (!saved) events.push({ kind: 'undoAccept', receipt: old.id });

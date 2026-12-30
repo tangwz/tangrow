@@ -118,6 +118,9 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     note(panel, t('Drafts · {made} ready, {opened} opened, {saved} saved', { made, opened, saved }));
     note(panel, t('Next steps · {shown} shown, {accepted} accepted, {edited} changed, {rejected} declined',
       { shown, accepted, edited, rejected }));
+    const [asked, handled, snoozed, ignored, unanswered] = summary.questions;
+    note(panel, t('Proactive questions · {asked} shown, {handled} handled, {snoozed} snoozed, {ignored} ignored, {unanswered} unanswered',
+      { asked, handled, snoozed, ignored, unanswered }));
   }
   // A late read must never replace a newer count or reset the user's other fields.
   let revision = 0;
@@ -162,8 +165,8 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
   win?.addEventListener('focus', checkDay);
   doc?.addEventListener('visibilitychange', checkDay);
   checkDay();
-  const services = [briefs, bot.piles, bot.delegate];
-  for (const service of services) service?.addEventListener('change', refreshUsage);
+  const services = [briefs, bot.piles, bot.delegate, bot.followUps];
+  for (const service of services) service?.addEventListener?.('change', refreshUsage);
   briefs.addEventListener('usage', refreshUsage);
   void refreshUsage();
   note(body, t('Try “Move the brief to 09:00” or “Skip weekend briefs” in the main thread.'));
@@ -174,7 +177,7 @@ export function trialSettings(body: HTMLElement, bot: Bot, t: Translate, actions
     win?.clearTimeout(midnight);
     win?.removeEventListener('focus', checkDay);
     doc?.removeEventListener('visibilitychange', checkDay);
-    for (const service of services) service?.removeEventListener('change', refreshUsage);
+    for (const service of services) service?.removeEventListener?.('change', refreshUsage);
     briefs.removeEventListener('usage', refreshUsage);
   };
 }

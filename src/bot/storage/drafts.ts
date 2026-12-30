@@ -78,12 +78,13 @@ function deliveries(before: Draft[], after: Draft[]) {
     if (draft.state === 'returned' && old?.state === 'filed') {
       events.push({ kind: 'unfile', id: draft.id });
     }
-    if (old?.starting && !draft.starting && draft.relayParent) {
-      events.push({ kind: 'accept', id: draft.relayParent, receipt: draft.id });
+    if (old?.starting && !draft.starting) {
+      if (draft.relayParent) events.push({ kind: 'accept', id: draft.relayParent, receipt: draft.id });
+      else events.push({ kind: 'added', receipt: draft.id });
     }
   }
   for (const draft of before) {
-    if (draft.undoing && draft.relayParent && !after.some(d => d.id === draft.id)) {
+    if ((draft.undoing || draft.starting) && !after.some(d => d.id === draft.id)) {
       events.push({ kind: 'undoAccept', receipt: draft.id });
     }
   }

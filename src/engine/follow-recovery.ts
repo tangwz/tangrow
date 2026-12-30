@@ -50,7 +50,7 @@ async function replace(host: EngineHost, change: EditTaskChange, before: string,
 }
 
 export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, request: TomorrowRequest,
-  live: () => boolean, saved?: (id: string) => void): Promise<TomorrowResult> {
+  live: () => boolean, saved?: (id: string) => void, staged?: (id: string) => void): Promise<TomorrowResult> {
   const { host } = deps, { path, line, original, revision, day } = request;
   const valid = () => deps.canUse() && live() && quickPlanDays(new Date(deps.now())).tomorrow === day;
   if (!valid() || !safeNotePath(path) || /[\\\r\n]/u.test(path) || !host.saveTask) return 'unchanged';
@@ -83,6 +83,8 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
     runs.changeSets.splice(runs.changeSets.indexOf(entry), 1);
     return 'unchanged';
   }
+  // This ID can be verified after restart. Only the final checkpoint proves success.
+  staged?.(record.id);
   try {
     const written = await replace(host, change, before, next, () => sameFile() && file.stat.ctime === created && valid());
     if (written && !await confirmed(host, path, next, sameFile)) return 'unverified';
