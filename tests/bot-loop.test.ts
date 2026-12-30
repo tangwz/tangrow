@@ -1451,10 +1451,12 @@ test('instruction guard: the initial task is checked before the first background
   assert.equal((await f.run(finish())).requests, 1);
 });
 
-test('concept comparisons ask for primary definitions only during ordinary scoped lookup', async () => {
-  for (const mode of ['ordinary', 'background', 'selected', 'assignment', 'preparation']) {
+test('comparisons distinguish ordinary lookup from explicitly selected sources', async () => {
+  for (const mode of ['ordinary', 'background', 'selected', 'selected-chat', 'assignment', 'preparation']) {
     const f = fixture();
-    if (mode === 'selected') f.scope.selected = [agenda];
+    const selected = mode === 'selected' || mode === 'selected-chat';
+    if (selected) f.scope.selected = [agenda];
+    if (mode === 'selected-chat') f.scope.channel = 'chat';
     if (mode === 'background') f.input.background = true;
     if (mode === 'assignment') f.input.taskData = 'Explain the difference';
     if (mode === 'preparation') f.input.preparation = true;
@@ -1462,6 +1464,8 @@ test('concept comparisons ask for primary definitions only during ordinary scope
     await f.run((req: GenerateRequest) => { prompt = req.system; return finish(); });
     assert.match(prompt, /only in the notes the user allowed/);
     assert.equal(prompt.includes('defining each concept'), mode === 'ordinary', mode);
+    assert.equal(prompt.includes('Match the subject, metric and conditions'), selected, mode);
+    assert.equal(prompt.includes('another route'), selected, mode);
     assert.doesNotMatch(prompt, /重试预算|打散时间/);
   }
 });

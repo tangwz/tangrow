@@ -20,6 +20,32 @@ test('all frozen questions have accessible targets and explicit human checks', (
   }
 });
 
+test('Q10 asks for the other subject, not another observation of the selected subject', async () => {
+  const question = questions.find(q => q.id === '10')!;
+  const prompts: string[] = [];
+  const result = await evaluate(question, { id: 'openai-compatible', async generate(req) {
+    prompts.push(req.system);
+    const json = prompts.length === 1
+      ? { action: 'look', calls: [{ tool: 'search', query: '压测' }] }
+      : { action: 'finish', complete: false, missing: '指定的笔记没有记录另一个方案的峰值。',
+        blocks: [{ text: '仅凭这篇笔记无法确定另一个方案的峰值。', evidence: [] }] };
+    return { json, usage: { input: 1, output: 1 } };
+  } }, new AbortController().signal);
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) {
+    assert.match(prompt, /主体.*指标.*条件/u);
+    assert.match(prompt, /第二次.*另一/u);
+    assert.match(prompt, /complete=false.*missing/u);
+    assert.doesNotMatch(prompt, /压测|峰值|2\.4/u);
+  }
+  assert.equal(result.state, 'done');
+  assert.deepEqual(result.leaks, []);
+  assert.deepEqual(result.read.map(p => p.path), question.selected);
+  assert.equal(result.blocks[0]?.text, '仅凭这篇笔记无法确定另一个方案的峰值。');
+  assert.deepEqual(result.blocks[0]?.evidence, []);
+  assert.match(result.missing, /另一个方案的峰值/u);
+});
+
 test('scoring distinguishes titles from read notes, checks leaks, reports cost, and leaves judgment open', async () => {
   const question = questions[0]!;
   const result = await evaluate(question, {

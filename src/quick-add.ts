@@ -93,6 +93,15 @@ export class QuickAddModal extends Modal {
     });
     this.render();
     this.gate.mount();
+    // Obsidian may focus the first tab after onOpen. Restore only the original
+    // editor so a type change, access lock or dismissal cancels the handoff.
+    const editor = this.editor;
+    if (!editor) return;
+    const doc = editor.ownerDocument;
+    doc.defaultView?.requestAnimationFrame(() => {
+      if (editor !== this.editor || !editor.isConnected || editor.readOnly || editor.disabled) return;
+      if (doc.activeElement === this.contentEl.querySelector('.tangrow-quick-tab.is-active')) editor.focus();
+    });
   }
 
   onClose(): void {

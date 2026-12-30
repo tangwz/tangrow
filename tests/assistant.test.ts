@@ -3956,28 +3956,76 @@ test('a new conversation whose default connection needs attention names it and s
   } finally { panel.destroy(); }
 });
 
-test('answers carry the two fixed organizing actions; an answer that rests on no material offers to pick one and sends nothing (docs/AI-WORKSPACE.md 4.5)', async () => {
-  const { host, calls, setAsk } = panelHost();
-  // The evidence is a card: not Wiki material, and already a card, so neither action has an object.
-  (host as unknown as { wikiMaterialCheck(path: string): string | null }).wikiMaterialCheck = (path) => path.startsWith('Cards/') ? 'card' : null;
-  setAsk(async () => ({
-    state: 'answered', sent: [{ letter: 'A', path: 'Cards/Load.md', title: 'Load', passage: false }], approval: null, sourceTokens: 10,
-    answer: { title: null, dropped: 0, blocks: [{ text: 'Retries add load.', evidence: [{ source: 'S1', letter: 'A', path: 'Cards/Load.md', title: 'Load', quote: 'load', section: null }] }] }
+test('answers citing only cards explain why distillation is blocked, including a selection reopened from history', async () => {
+  const store = memoryChatStore();
+  const first = panelHost({ store });
+  const card = { path: 'Cards/Load.md', name: 'Load' };
+  const wikiMaterialCheck = (path: string) => path === card.path ? 'card' : null;
+  first.setAsk(async (request) => ({
+    state: 'answered', sent: [{ letter: 'A', path: card.path, title: card.name, passage: !!request.sources[0]?.focus }], approval: null, sourceTokens: 10,
+    answer: { title: request.sources[0]?.focus ? 'Selection' : 'Retries', dropped: 0, blocks: [{ text: 'Retries add load.', evidence: [{ source: 'S1', letter: 'A', path: card.path, title: card.name, quote: 'load', section: null }] }] }
   }));
+  const checkDistill = async (root: Element, calls: unknown[][]) => {
+    await click(root, 'Distill into cards');
+    assert.ok(texts(root).includes('This answer cites only existing cards. Cards cannot be distilled again.'));
+    assert.ok(!byLabel(root, 'Write /file'));
+    assert.equal(calls.some((call) => call[0] === 'organize' || call[0] === 'capture'), false);
+  };
+  const { root, panel } = mountPanel({ ...first.host, wikiMaterialCheck });
+  try {
+    panel.startConversation([card]);
+    await ask(root, 'Why?');
+    await click(root, 'Compile into the Wiki');
+    assert.ok(texts(root).includes('This answer rests on no Wiki material. Pick a material to compile; nothing else is added.'));
+    assert.ok(texts(root).includes('Not material: Load (card)'));
+    assert.ok(byLabel(root, 'Pick a material…'));
+    assert.equal(root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Compile into the Wiki').length, 1);
+    await checkDistill(root, first.calls);
+    panel.startConversation([{ ...card, focus: 'Retries add load.' }]);
+    await ask(root, 'Why this passage?');
+    await checkDistill(root, first.calls);
+    await first.host.chatSessions.flush();
+  } finally { panel.destroy(); }
+
+  const later = panelHost({ store, note: null });
+  await later.host.chatSessions.load();
+  const reopened = mountPanel({ ...later.host, settings: { ...later.host.settings, language: 'zh-CN' }, wikiMaterialCheck });
+  try {
+    await click(reopened.root, '继续 · Selection');
+    await click(reopened.root, '提炼卡片');
+    assert.ok(texts(reopened.root).includes('这条回答的依据都是已有卡片，不能再次提炼。'));
+    assert.ok(!byLabel(reopened.root, '写 /归位'));
+    assert.deepEqual(later.calls, []);
+  } finally { reopened.panel.destroy(); }
+});
+
+test('distilling from unavailable evidence explains the missing note instead of offering /file', async () => {
+  const { host, calls, setAsk } = panelHost();
+  setAsk(async () => ({
+    state: 'answered', sent: [{ letter: 'A', path: 'Notes/Gone.md', title: 'Gone', passage: false }], approval: null, sourceTokens: 10,
+    answer: { title: null, dropped: 0, blocks: [{ text: 'Old answer.', evidence: [{ source: 'S1', letter: 'A', path: 'Notes/Gone.md', title: 'Gone', quote: 'Old', section: null }] }] }
+  }));
+  const { root, panel } = mountPanel({ ...host, wikiMaterialCheck: () => 'missing' });
+  try {
+    await ask(root, 'Why?');
+    await click(root, 'Distill into cards');
+    assert.ok(texts(root).includes('Cannot distill these sources: Gone (no longer exists)'));
+    assert.ok(!byLabel(root, 'Write /file'));
+    assert.equal(calls.some((call) => call[0] === 'organize'), false);
+  } finally { panel.destroy(); }
+});
+
+test('an answer without evidence offers /file and starts no organizing task', async () => {
+  const { host, calls } = panelHost();
   const { root, panel } = mountPanel(host);
-  await ask(root, 'Why?');
-  await click(root, 'Compile into the Wiki');
-  assert.ok(texts(root).includes('This answer rests on no Wiki material. Pick a material to compile; nothing else is added.'));
-  assert.ok(texts(root).includes('Not material: Load (card)'));
-  assert.ok(byLabel(root, 'Pick a material…'));
-  await click(root, 'Distill into cards');
-  assert.ok(texts(root).includes('This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.'));
-  assert.equal(calls.some((call) => call[0] === 'organize'), false, 'nothing was sent');
-  // One answer, one pair of actions.
-  assert.equal(root.querySelectorAll('button').filter((button) => button.getAttribute('aria-label') === 'Compile into the Wiki').length, 1);
-  await click(root, 'Write /file');
-  assert.equal(root.querySelectorAll('textarea')[0]!.value.startsWith('/file'), true);
-  panel.destroy();
+  try {
+    await ask(root, 'Why?');
+    await click(root, 'Distill into cards');
+    assert.ok(texts(root).includes('This answer has no source to trace back to. Save the text as a capture with /file first, then distill it.'));
+    assert.equal(calls.some((call) => call[0] === 'organize'), false);
+    await click(root, 'Write /file');
+    assert.equal(root.querySelectorAll('textarea')[0]!.value.startsWith('/file'), true);
+  } finally { panel.destroy(); }
 });
 
 test('a conversation asks with its own working model while the default connection that organizing uses needs a key', async () => {

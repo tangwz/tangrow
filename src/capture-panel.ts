@@ -92,6 +92,7 @@ export class CapturePanel {
 
   showPending(): void {
     this.selectedDay = null;
+    this.tagFilter = null;
     this.setCaptureFilter('pending');
   }
 

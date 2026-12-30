@@ -58,16 +58,22 @@ export interface DistillSource {
  * The notes (or passages) an answer can be distilled from: its evidence. A note the turn sent as a selected passage
  * is offered as that passage, so the cards stay with what was asked about.
  */
-export function distillSources(turn: Pick<ChatTurn, 'state' | 'answer' | 'passages'>, judge: (path: string) => NotMaterial | null): DistillSource[] {
-  return evidenceNotes(turn).flatMap(({ path, title }) => {
+export function distillScope(turn: Pick<ChatTurn, 'state' | 'answer' | 'passages'>, judge: (path: string) => NotMaterial | null) {
+  const sources: DistillSource[] = [];
+  const excluded: WikiScope['excluded'] = [];
+  for (const { path, title } of evidenceNotes(turn)) {
     const reason = judge(path);
     // A card is distilled already and a note excluded or gone cannot be sent; topic pages and hubs may be distilled.
-    if (reason === 'card' || reason === 'excluded' || reason === 'missing') return [];
+    if (reason === 'card' || reason === 'excluded' || reason === 'missing') {
+      excluded.push({ path, reason });
+      continue;
+    }
     // The passage this turn sent, never whatever the conversation holds now; once it is lost (after a restart) the
     // source is the whole note, which the scope dialog then names before anything goes.
     const passage = turn.passages?.find((entry) => entry.path === path);
-    return [{ path, title, ...(passage ? { focus: passage.focus, ...(passage.section ? { section: passage.section } : {}) } : {}) }];
-  });
+    sources.push({ path, title, ...(passage ? { focus: passage.focus, ...(passage.section ? { section: passage.section } : {}) } : {}) });
+  }
+  return { sources, excluded };
 }
 
 /** Something an organizing action would send that this conversation has not sent yet (docs/AI-WORKSPACE.md 4.1). */
