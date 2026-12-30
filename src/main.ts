@@ -410,6 +410,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private lastContractPaths?: string;
   private engineDeviceId?: string;
   declare private localHistory?: LocalHistory | UnreadableHistory;
+  declare private accessDamaged?: boolean;
   declare private protectEntries?: ReturnType<typeof protectUnreadableEntries>;
   /** Queryable knowledge index for context selection, rebuilt lazily from the metadata cache. */
   readonly knowledge = new ObsidianKnowledgeIndex(this.app);
@@ -456,7 +457,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         storage: globalThis.indexedDB, instance: this.persistenceOwner, alive: () => this.alive,
         vault: () => this.vaultFingerprint(), device: () => this.engineDevice(),
         read: () => this.loadData(), write: clean => this.saveData(clean), removing: () => removalPending(key => this.app.loadLocalStorage(key)),
-        settle: () => settleAccess(this.app, globalThis.indexedDB, this.vaultFingerprint()),
+        settle: async () => this.accessDamaged = await settleAccess(this.app, globalThis.indexedDB, this.vaultFingerprint()),
         failed: readable => new Notice(this.t(readable
           ? 'Bot is paused because its undo history could not be verified on this device. Everything else works, and the records are kept. Back up your vault and reload Tangrow. If you used Bot on another device, open the latest Tangrow there first.'
           : 'Tangrow could not read your organizing history. Organizing and Bot are paused. Your records are preserved. Reload Tangrow after syncing or updating the plugin.'), 0)
@@ -564,7 +565,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         revealQuote: (path, quote, line) => this.revealChatQuote(path, quote, null, line),
         Notice, dayKey, inFolder, exclusionReason, isAgentConfig, isAgentId, isProviderPresetId, fingerprint: flomoFingerprint,
         projectNoteWithId, projectIdUndo, memoryWrites, pileHistory, prepareBackgroundProposal, manualTaskRows, taskReview,
-        taskSubmissions, observeStatusBar, accessRecord
+        taskSubmissions, observeStatusBar, accessRecord, accessDamaged: !!this.accessDamaged
       });
     }
     this.bot = createBot(botHost);

@@ -329,8 +329,9 @@ interface HistoryOwner<T> {
   device(): string;
   read(): Promise<unknown>;
   write(clean: T): Promise<void>;
-  /** Settles anything the last session was killed too early to write out. Rejecting pauses Candy. */
-  settle?(): Promise<void>;
+  /** Settles anything the last session was killed too early to write out. Rejecting pauses Candy, and so does
+   * resolving to true, which leaves the undo history usable for a removal. */
+  settle?(): Promise<boolean>;
   removing(): boolean;
   failed(history: LocalHistory): void;
 }
@@ -380,8 +381,12 @@ export async function restoreOwnerHistory<T extends Snapshot>(saved: T | null,
 export async function openOwnerHistory<T extends Snapshot>(saved: T | null, queue: { owner?: symbol; tail: Promise<void> },
   owner: Omit<HistoryOwner<T>, 'failed'> & { failed(readable: boolean): void }) {
   let failed: LocalHistory | undefined;
+  let paused = false;
   try {
-    return await restoreOwnerHistory(saved, queue, { ...owner, failed: history => { failed = history; } });
+    const restored = await restoreOwnerHistory(saved, queue, { ...owner, failed: history => { failed = history; },
+      settle: async () => paused = !!await owner.settle?.() });
+    if (paused && restored.active()) owner.failed(true);
+    return restored;
   } catch (error) {
     if (!failed) throw error;
     console.error('Tangrow could not verify local undo history', error);

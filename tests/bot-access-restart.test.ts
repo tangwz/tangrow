@@ -8,9 +8,11 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { accessRecord, settleAccess, type createBot } from '../src/bot/entry';
 import type { BotHost, Connection } from '../src/bot/host';
 import { changeSchedule, schedule } from '../src/bot/scheduler';
+import { BotPanel } from '../src/bot/view/panel';
 import { clear, save, saveLookup, type Authorization } from '../src/bot/store';
 import type TangrowPlugin from '../src/main';
 import { emptyRuns } from '../src/engine/runs';
+import { ViewElement } from './fixtures/bot-view';
 
 // Changing what Candy may do has to survive a kill, although the browser writes localStorage out seconds later.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -184,7 +186,8 @@ for (const cause of ['damaged', 'newer'] as const) test('Candy neither reads nor
     };
   });
   await f.open(async ({ plugin, bot }) => {
-    assert.equal(bot, null);
+    if (cause === 'newer') assert.equal(bot, null);
+    else assert.ok(!bot.established && !bot.authorized() && !bot.briefs.approved && !bot.taskAccess()); // Only there to be removed.
     assert.equal(mock.notices.length, 1);
     await plugin.setLanguage('zh-CN'); // Everything else works.
   });
@@ -231,6 +234,187 @@ test('an existing installation keeps its permission, and gets no record before i
   assert.deepEqual(f.written(), before);
   // The setup above writes the first permission through the host, not through Candy, so nothing is recorded yet.
   assert.deepEqual((await f.state.factory!.databases()).filter(db => db.name!.includes('access')), []);
+});
+
+/** Replaces a row with something no release has written. */
+async function damage(factory: IDBFactory, key = GRANT, row: unknown = { gone: 'x' }) {
+  const { name } = (await factory.databases()).find(db => db.name!.startsWith('tangrow:bot-access:'))!;
+  await new Promise<void>((resolve, reject) => {
+    const request = factory.open(name!, 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result, tx = db.transaction('local', 'readwrite');
+      tx.objectStore('local').put(row, key);
+      tx.oncomplete = () => { db.close(); resolve(); };
+    };
+  });
+}
+
+for (const key of [GRANT, SCHEDULE]) test('Candy can be removed and set up again although its record is damaged: ' + key, async t => {
+  const f = device(t);
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  await damage(f.state.factory!, key);
+  const written = f.written();
+  await f.open(async ({ bot, host }) => {
+    assert.equal(bot.held, true);
+    const index = t.mock.method(host, 'index');
+    assert.equal((await bot.review()).loading, true); // Not a way around the pause.
+    assert.equal(index.mock.callCount(), 0);
+    bot.start();
+    assert.equal(bot.briefs.started, false);
+    assert.deepEqual(f.written(), written);
+    await bot.remove();
+    assert.equal(bot.held, false);
+    assert.equal(bot.removal, null);
+    assert.equal(bot.established, false);
+    assert.equal(bot.briefs.started, true); // Setting it up again needs no restart.
+    assert.deepEqual((await f.state.factory!.databases()).filter(db => db.name!.startsWith('tangrow:bot:')), []);
+  });
+  assert.equal(f.get(GRANT), null);
+  assert.equal(f.get(SCHEDULE), null);
+  f.kill(written); // The old permission does not come back either.
+  await f.open(({ bot }) => { assert.equal(bot.established, false); assert.equal(bot.held, false); });
+  await f.approved({ briefConsent: 'second', trialConsent: 'owner-v2:second', folders: ['Work'] });
+  await f.open(({ bot }) => { assert.deepEqual(bot.grants?.folders, ['Work']); });
+});
+
+test('a held Candy says why and is removed from its settings, with nothing else to press', async t => {
+  const f = device(t);
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  await damage(f.state.factory!);
+  await f.open(async ({ bot }) => {
+    const root: ViewElement = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null }, contains: () => false, removeClass() {},
+      querySelector: (selector: string) => root.querySelectorAll(selector)[0] ?? null });
+    const ui = { language: () => 'en', subscribe: () => () => {}, observeStatusBar: () => undefined, setIcon() {}, openSettings() {},
+      chat: (_: unknown, actions: { sessions(box: ViewElement): void }) => ({ mount(body: ViewElement) { body.createEl('p', { text: 'Ordinary chat' }); actions.sessions(body); }, destroy() {}, refresh() {}, showConversations() {} }) };
+    const panel = new BotPanel({ contentEl: root } as unknown as ConstructorParameters<typeof BotPanel>[0],
+      ui as unknown as ConstructorParameters<typeof BotPanel>[1], bot, new EventTarget());
+    const label = (el: ViewElement) => el.attributes['aria-label'] ?? el.textContent;
+    const buttons = () => root.querySelectorAll('button').filter(el => !(el as { hidden?: boolean }).hidden).map(label);
+    const press = async (name: string) => {
+      const found = root.querySelectorAll('button').filter(el => label(el) === name);
+      assert.ok(found.length, name + ' in ' + buttons());
+      found.at(-1)!.click();
+      for (let i = 0; i < 40; i++) await new Promise(resolve => setTimeout(resolve, 1));
+    };
+    panel.mount();
+    assert.match(root.text, /Bot is paused/);
+    assert.match(root.text, /Ordinary chat/);
+    assert.deepEqual(buttons(), ['Conversations', 'Bot settings']); // Neither set up again nor used.
+    await press('Bot settings');
+    assert.match(root.text, /Bot is paused/);
+    assert.deepEqual(buttons(), ['Back', 'Close', 'Remove Bot']);
+    await press('Remove Bot');
+    await press('Cancel');
+    assert.equal(bot.held, true);
+    await press('Remove Bot');
+    await press('Remove Bot');
+    assert.equal(f.get(GRANT), null);
+    assert.doesNotMatch(root.text, /Bot is paused/);
+    assert.ok(buttons().includes('Set up Bot'));
+    panel.destroy();
+  });
+});
+
+test('a removal of a held Candy that failed can be retried in the same session', async t => {
+  const f = device(t);
+  let cut = new Map<string, string>();
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  await damage(f.state.factory!);
+  const written = f.written();
+  await f.open(async ({ bot }) => {
+    const { deleteDatabase } = f.state.factory!;
+    t.mock.method(f.state.factory!, 'deleteDatabase', (name: string) => {
+      if (name.startsWith('tangrow:bot:')) throw new Error('killed');
+      return deleteDatabase.call(f.state.factory, name);
+    }, { times: 1 });
+    bot.start();
+    await assert.rejects(bot.remove(), /killed/);
+    assert.equal(bot.removal, 'retry');
+    assert.equal(bot.briefs.started, false);
+    cut = f.written();
+    await bot.remove(); // Retried without a restart.
+    assert.equal(bot.removal, null);
+    assert.equal(bot.briefs.started, true);
+  });
+  for (const state of [written, cut]) {
+    f.kill(state);
+    await f.open(({ bot }) => { assert.equal(bot.established, false); assert.equal(bot.held, false); });
+  }
+});
+
+test('a removal of a held Candy that is cut short is offered again', async t => {
+  const f = device(t);
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  await damage(f.state.factory!);
+  const written = f.written();
+  await f.open(async ({ bot }) => {
+    const { deleteDatabase } = f.state.factory!;
+    t.mock.method(f.state.factory!, 'deleteDatabase', (name: string) => {
+      if (name.startsWith('tangrow:bot:')) throw new Error('killed');
+      return deleteDatabase.call(f.state.factory, name);
+    }, { times: 1 });
+    await assert.rejects(bot.remove(), /killed/);
+  });
+  f.kill(written);
+  await f.open(async ({ bot }) => {
+    assert.equal(bot.removal, 'retry');
+    await bot.remove();
+    assert.equal(bot.removal, null);
+  });
+});
+
+test('retrying a removal also replaces a damaged record, so the next setup is not paused by it', async t => {
+  const f = device(t);
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  for (const key of [GRANT, SCHEDULE]) await damage(f.state.factory!, key);
+  f.set(GRANT, { version: 1, removing: true });
+  await f.open(async ({ bot }) => {
+    assert.equal(bot.held, false);
+    assert.equal(bot.removal, 'retry');
+    await bot.remove();
+  });
+  await f.approved({ briefConsent: 'second', trialConsent: 'owner-v2:second' });
+});
+
+test('a held Candy keeps its undo history out of use but intact, until it is removed', async t => {
+  const f = device(t);
+  await f.approved();
+  await f.open(async run => { run.bot.briefs.configure({ brief: false }); await settled(run); });
+  let deviceId = '';
+  const change = (id: string, bot: boolean) => ({ ...(bot ? { source: 'bot' } : {}), device: deviceId, proposalId: 'p-' + id,
+    record: { version: 1, id, taskId: 'distill-cards', taskVersion: 1, state: 'applied', appliedAt: new Date().toISOString(),
+      changes: [{ id, kind: 'add-task', text: 'Test', target: 'A.md', sources: [], reason: '', confidence: 'high' }],
+      items: { [id]: { status: 'done' } }, chain: { 'A.md': 'revision' }, broken: [], sources: {} } });
+  await f.open(({ plugin }) => { deviceId = (plugin as unknown as { engineDevice(): string }).engineDevice(); });
+  Object.assign(f.state.data as object, { engine: { ...emptyRuns(), changeSets: [change('ordinary', false), change('private', true)] } });
+  await f.open(() => {}); // Moved to this device's own history.
+  const history = async () => {
+    const { name } = (await f.state.factory!.databases()).find(db => db.name!.startsWith('tangrow:history:'))!;
+    const db = await new Promise<IDBDatabase>(resolve => { const r = f.state.factory!.open(name!); r.onsuccess = () => resolve(r.result); });
+    const value = await new Promise<{ history: { changeSets: { record: { id: string } }[] } }>(resolve => {
+      const r = db.transaction('local').objectStore('local').get('current'); r.onsuccess = () => resolve(r.result); });
+    db.close();
+    return value.history;
+  };
+  const kept = await history();
+  assert.deepEqual(kept.changeSets.map(entry => entry.record.id), ['private']);
+  await damage(f.state.factory!);
+  const written = f.written();
+  for (let i = 0; i < 2; i++) await f.open(async ({ plugin, bot }) => {
+    assert.equal(bot.held, true);
+    await plugin.setLanguage(i ? 'en' : 'zh-CN'); // An ordinary save.
+  });
+  assert.deepEqual(await history(), kept);
+  assert.deepEqual(f.written(), written);
+  await f.open(({ bot }) => bot.remove());
+  assert.deepEqual((await history()).changeSets, []);
+  assert.deepEqual((f.state.data as { engine: { changeSets: { record: { id: string } }[] } }).engine.changeSets.map(entry => entry.record.id), ['ordinary']);
 });
 
 // The rest of the rules do not need the plugin.
@@ -466,4 +650,65 @@ test('after a removal the record holds digests only', async () => {
   f.kill(before);
   await f.settle();
   assert.equal(f.grant(), null);
+});
+
+for (const row of [{ gone: 'x' }, { gone: [], past: 1 }, 'text', null, { gone: [7], past: [] }]) {
+  test('a removal replaces a damaged row, no other change does: ' + JSON.stringify(row), async t => {
+    t.mock.method(console, 'error', () => {});
+    const f = rules(), host = f.window();
+    review(host, ['A', 'B']);
+    const first = f.written();
+    review(host, ['A']);
+    await host.accessRecord!.kept();
+    const second = f.written();
+    await damage(f.state.factory!, GRANT, row);
+    assert.equal(await f.settle(), true);
+    changeSchedule(host, { active: false });
+    review(host, ['B']);
+    await assert.rejects(host.accessRecord!.kept());
+    assert.equal(await f.settle(), true);
+    const third = f.written();
+    await clear(host, () => assert.fail());
+    for (const state of [first, second, third]) {
+      f.kill(state);
+      assert.equal(await f.settle(), false);
+      assert.equal(f.grant(), null);
+    }
+    review(host, ['C']);
+    await host.accessRecord!.kept();
+    assert.equal(await f.settle(), false);
+    assert.deepEqual(f.grant()?.folders, ['C']);
+  });
+}
+
+test('what a damaged row still says stays outdated after a removal', async () => {
+  const f = rules();
+  const before = f.window();
+  review(before, ['A', 'B']);
+  const wide = f.written();
+  review(before, ['A']);
+  await before.accessRecord!.kept();
+  const factory = f.state.factory!;
+  const db = await new Promise<IDBDatabase>(resolve => { const r = factory.open('tangrow:bot-access:v1:' + vault); r.onsuccess = () => resolve(r.result); });
+  const row = await new Promise<{ gone: string[] }>(resolve => { const r = db.transaction('local').objectStore('local').get(GRANT); r.onsuccess = () => resolve(r.result); });
+  db.close();
+  await damage(factory, GRANT, { gone: [...row.gone, 5] });
+  await clear(f.window(), () => assert.fail()); // Another session: it has not seen the wider state itself.
+  f.kill(wide);
+  assert.equal(await f.settle(), false);
+  assert.equal(f.grant(), null);
+});
+
+test('a removal still stops when the damaged row cannot be replaced', async t => {
+  t.mock.method(console, 'error', () => {});
+  const f = rules(), host = f.window();
+  review(host, ['A']);
+  await host.accessRecord!.kept();
+  await damage(f.state.factory!);
+  const deleted = t.mock.method(f.state.factory!, 'deleteDatabase');
+  const newer = await new Promise<IDBDatabase>(resolve => { const r = f.state.factory!.open('tangrow:bot-access:v1:' + vault, 2); r.onsuccess = () => resolve(r.result); });
+  newer.close();
+  await assert.rejects(clear(host, () => {}));
+  assert.equal(deleted.mock.callCount(), 0);
+  assert.deepEqual(f.app.loadLocalStorage(GRANT), { version: 1, removing: true });
 });

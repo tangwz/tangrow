@@ -164,12 +164,14 @@ export interface MemoryPort {
 export interface AccessRecord {
   /** Tighter: the state before this change must never apply again. */
   keep(key: string, before: unknown, now: unknown, tighter: boolean): void;
-  /** Resolves once every change so far is on disk. */
-  kept(): Promise<void>;
+  /** Resolves once every change so far is on disk. Only a removal may name rows to replace if they are damaged. */
+  kept(replace?: readonly string[]): Promise<void>;
 }
 
 export interface BotHost extends Partial<AppPort> {
   accessRecord?: AccessRecord;
+  /** Held when this session started with a damaged record. Removing Candy releases it. */
+  accessHold?: { held: boolean };
   followFile?(path: string): { file: object; revision: string } | undefined;
   ownerTrial?: true;
   splitPreview?(row: import('../engine/assignment').Row): Promise<void>;

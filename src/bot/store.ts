@@ -1,7 +1,7 @@
 import { matchesRoute } from './connections';
 import { previousDayKey } from '../model';
 import type { BotHost, Connection } from './host';
-import { supersededAccess } from './storage/access';
+import { DamagedAccess, supersededAccess } from './storage/access';
 
 export const SCHEDULE_KEY = 'tangrow-bot-schedule-v1';
 const KEY = 'tangrow-bot-v1';
@@ -96,7 +96,8 @@ export function validScope<T extends Partial<FolderScope>>(value: T): value is T
     && (value.pileFolders === undefined || subset(value.pileFolders, value.folders));
 }
 
-export const rawGrant = (host: BotHost) => host.loadLocal(KEY);
+/** While the access record is damaged nothing may use the stored permission, so nothing gets to see it. */
+export const rawGrant = (host: BotHost) => host.accessHold?.held ? null : host.loadLocal(KEY);
 
 /** Every review replaces the whole permission. Only an added folder leaves the one before it valid, for undo. */
 function store(host: BotHost, next: unknown, tighter = true) {
@@ -115,18 +116,25 @@ export const verifiable = (host: BotHost) => !host.accessRecord || !!host.databa
 
 /**
  * Corrects a permission or pause that the app was killed too early to write out. Runs before anything reads them.
- * Never restores access that is absent or being removed, and rejects when it cannot tell whether access still holds.
+ * Never restores access that is absent or being removed. When it cannot tell whether access still holds it rejects,
+ * or resolves to true if only a removal can put the record right.
  */
 export async function settleAccess(app: { loadLocalStorage(key: string): unknown; saveLocalStorage(key: string, value: unknown): void },
-  factory: IDBFactory | undefined, vault: string) {
-  if (!factory) return; // See verifiable().
+  factory: IDBFactory | undefined, vault: string): Promise<boolean> {
+  if (!factory) return false; // See verifiable().
   const live = () => app.loadLocalStorage(KEY) != null && !removalPending(key => app.loadLocalStorage(key));
   try {
     const latest = await supersededAccess(factory, vault, () => ({
       ...(live() && { [KEY]: app.loadLocalStorage(KEY) }), [SCHEDULE_KEY]: app.loadLocalStorage(SCHEDULE_KEY)
     }));
     for (const [key, value] of latest) app.saveLocalStorage(key, value);
-  } catch (error) { if (live()) throw error; }
+  } catch (error) {
+    if (!live()) return false;
+    if (!(error instanceof DamagedAccess)) throw error;
+    console.error('Tangrow cannot tell which Bot access still holds', error);
+    return true;
+  }
+  return false;
 }
 
 export function load(host: BotHost, strict = false): Authorization | 'removing' | null {
@@ -268,7 +276,7 @@ export async function clear(host: BotHost, blocked: () => void): Promise<void> {
   await host.tasks?.discardPending();
   if (vault !== host.vaultId()) throw new Error('Vault changed');
   // Without this a kill could bring the permission back after its records are gone.
-  if (host.accessRecord) await host.accessRecord.kept();
+  if (host.accessRecord) await host.accessRecord.kept([KEY, SCHEDULE_KEY]);
   if (vault !== host.vaultId()) throw new Error('Vault changed');
   const factory = host.databases();
   if (!factory) throw new Error('IndexedDB unavailable');
