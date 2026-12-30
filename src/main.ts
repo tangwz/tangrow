@@ -1,4 +1,4 @@
-import { ItemView, addIcon, removeIcon, setIcon, FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
+import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
 import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
@@ -625,6 +625,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       });
       this.engine.taskScope = tasks.review;
       const { createChats, createRequests }: typeof import('./bot-host/requests') = require('./bot-host/requests');
+      const { createView }: typeof import('./bot-host/view') = require('./bot-host/view');
       botHost = {
         ownerTrial: true,
         pile: background.pile(),
@@ -632,37 +633,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         automatic: background.automatic(botIndexReady),
         memory: memory.port(inspectNote, tasks.settle),
         chats: createChats(() => this.chatSessions),
-        ui: {
-          ItemView, setIcon, observeStatusBar,
-          legacyHistory: () => {
-            const counts = this.engine.legacyCounts();
-            const dir = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
-            return counts && { ...counts, file: dir + '/data.json' };
-          },
-          status: Platform.isDesktopApp ? () => this.addStatusBarItem() : undefined,
-          menu: (event, items) => {
-            const menu = new Menu();
-            for (const item of items) menu.addItem(row => row.setTitle(item.label).onClick(item.run));
-            menu.showAtMouseEvent(event);
-          },
-          refresh: () => this.notify(),
-          composition: tracksComposition() ? input => new DraftComposition(input) : undefined,
-          registerIcon: (id, svg) => { addIcon(id, svg); this.register(() => removeIcon(id)); },
-          registerView: (type, make) => this.registerView(type, make),
-          leaves: type => this.app.workspace.getLeavesOfType(type),
-          createLeaf: type => this.app.workspace.ensureSideLeaf(type, 'right', { active: true, reveal: false }),
-          reveal: leaf => this.app.workspace.revealLeaf(leaf),
+        ui: createView({
+          plugin: this, workspace: () => this.app.workspace, observeStatusBar, tasks: tasks.cards(),
+          legacyCounts: () => this.engine.legacyCounts(),
+          dataFile: () => (this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`) + '/data.json',
+          language: () => this.settings.language, notify: () => this.notify(), subscribe: listener => this.subscribe(listener),
           chat: (view, extras) => new AiPanel(this, view, extras),
-          language: () => this.settings.language,
-          subscribe: listener => this.subscribe(listener),
-          tasks: tasks.cards(),
-          openSettings: () => this.action('settings'),
-          back: () => this.openSidebar({ reveal: true }),
-          revealSource: async (path, quote, line) => {
-            if (quote) await this.revealChatQuote(path, quote, null, line);
-            else await this.openNote(path);
-          }
-        },
+          composition: tracksComposition() ? field => new DraftComposition(field) : undefined,
+          openSettings: () => this.action('settings'), back: () => this.openSidebar({ reveal: true }),
+          revealQuote: (path, quote, line) => this.revealChatQuote(path, quote, null, line), openNote: path => this.openNote(path)
+        }),
         loadLocal: key => this.app.loadLocalStorage(key),
         saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
         vaultId: () => this.vaultFingerprint(),
