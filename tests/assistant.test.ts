@@ -849,7 +849,7 @@ test('Claudian workflows are one-click buttons; the ones the engine covers are h
   assert.equal(workflows().length, listed.length);
   assert.ok(workflows().every((button) => button.disabled), 'without Claudian the buttons wait for it');
   assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
-  await click(root, plugin.settings.language === 'zh-CN' ? '在社区插件中查找 Claudian' : 'Find Claudian in Community plugins');
+  await click(root, 'Find Claudian in Community plugins');
   assert.deepEqual(opened, [`obsidian://show-plugin?id=${CLAUDIAN_ID}`]);
   // The system may not route obsidian:// back (#327), so the manual route is on screen; skills need no Claudian (#326).
   const shown = (): string[] => texts(root);
@@ -2450,7 +2450,7 @@ test('the panel offers no action on an open note excluded by property or folder,
   await plugin.setAiKey('test-chat-key');
   await plugin.updateAiSettings({ aiEnabled: true });
   t.mock.method(plugin.access, 'canUse', () => true);
-  await plugin.updateOrganizingPreferences({ aiExcludedFolders: ['Private'] });
+  await (plugin as unknown as { updateOrganizingPreferences(patch: { aiExcludedFolders: string[] }): Promise<void> }).updateOrganizingPreferences({ aiExcludedFolders: ['Private'] });
   const byProperty = app.vault.seedFile('Notes/Local.md', '---\ntangrow_ai: false\n---\n# Local\n\nLocal work log.\n');
   const byFolder = app.vault.seedFile('Private/Trip.md', '# Trip\n\nItinerary.\n');
   const allowed = app.vault.seedFile('Notes/Open.md', '# Open\n\nShared.\n');

@@ -272,3 +272,47 @@ test('opening a system-link capture preserves the task filter and pending review
     plugin.onunload();
   }
 });
+
+test('opening and closing task details swaps one panel in place instead of redrawing every row (#324)', async t => {
+  const { plugin, app } = setup(t);
+  const lines = Array.from({ length: 200 }, (_, i) => `- [ ] 复核编号 ${String(i).padStart(3, '0')} ⏳ 2020-01-01`);
+  app.vault.seedFile('清单.md', lines.join('\n'));
+  const view = new TangrowTasks({} as never, plugin);
+  const root = new Element();
+  Object.assign(view, { contentEl: root });
+  await view.onOpen();
+  try {
+    await setImmediate();
+    t.mock.timers.tick(120);
+    const rows = () => root.all().filter(el => el.attributes.class?.split(' ').includes('tangrow-tasks-row')) as Element[];
+    const details = () => root.all().filter(el => el.attributes.class === 'tangrow-tasks-detail') as Element[];
+    assert.equal(rows().length, 200);
+    const drawn = rows();
+    const reads = t.mock.method(plugin, 'taskViewData');
+    const list = root.querySelector('.tangrow-tasks-list')!;
+    const enter = (row: Element) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' });
+      Object.defineProperty(event, 'target', { value: row });
+      list.dispatchEvent(event);
+      assert.ok(event.defaultPrevented);
+    };
+    const [first, second] = [drawn[0]!, drawn[1]!];
+    const opened = (row: Element) => row.children.find(el => el.attributes.class === 'tangrow-tasks-text')!.attributes['aria-expanded'];
+    enter(first);
+    assert.deepEqual(details().map(el => el.dataset.detailKey), [first.dataset.taskKey]);
+    assert.equal(first.parent!.children[first.parent!.children.indexOf(first) + 1], details()[0], 'the panel sits right after its row');
+    assert.equal(opened(first), 'true');
+    assert.equal(root.ownerDocument.activeElement, first);
+    // Another row: the first panel goes, the second opens, and focus stays on the row that was acted on.
+    enter(second);
+    assert.deepEqual(details().map(el => el.dataset.detailKey), [second.dataset.taskKey]);
+    assert.equal(second.parent!.children[second.parent!.children.indexOf(second) + 1], details()[0]);
+    assert.deepEqual([opened(first), opened(second)], ['false', 'true']);
+    enter(second);
+    assert.deepEqual(details(), []);
+    assert.equal(opened(second), 'false');
+    assert.equal(root.ownerDocument.activeElement, second);
+    assert.equal(reads.mock.callCount(), 0, 'no full redraw: the 200 rows were neither read again nor rebuilt');
+    assert.ok(rows().every((row, i) => row === drawn[i]));
+  } finally { await view.onClose(); }
+});
