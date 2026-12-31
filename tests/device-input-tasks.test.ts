@@ -186,6 +186,7 @@ for (const [state, heading] of [['not_started', '激活 Tangrow'], ['expired', '
     const root = new Element();
     Object.assign(view, { contentEl: root });
     await view.onOpen();
+    const required = t.mock.method(plugin, 'requireAccess');
     try {
       await setImmediate();
       t.mock.timers.tick(120);
@@ -212,6 +213,7 @@ for (const [state, heading] of [['not_started', '激活 Tangrow'], ['expired', '
         assert.ok(event.defaultPrevented, key);
       }
       await setImmediate();
+      assert.equal(required.mock.callCount(), 4, 'each shortcut explains why nothing changed');
       assert.deepEqual(opened.mock.calls.map(call => call.arguments), [[file.path, 0]]);
       assert.equal(added.mock.callCount(), 0);
       assert.equal(edited.mock.callCount(), 0);
