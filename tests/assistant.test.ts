@@ -834,6 +834,7 @@ test('installing skills writes each file once and leaves an existing skill uncha
 
 test('Claudian workflows are one-click buttons; the ones the engine covers are hidden; a run is reported', async () => {
   const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
   const globals = globalThis as unknown as { window: { open?: (url: string) => void } };
   const opened: string[] = [];
   globals.window.open = (url) => { opened.push(url); };
@@ -850,6 +851,20 @@ test('Claudian workflows are one-click buttons; the ones the engine covers are h
   assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
   await click(root, plugin.settings.language === 'zh-CN' ? '在社区插件中查找 Claudian' : 'Find Claudian in Community plugins');
   assert.deepEqual(opened, [`obsidian://show-plugin?id=${CLAUDIAN_ID}`]);
+  // The system may not route obsidian:// back (#327), so the manual route is on screen; skills need no Claudian (#326).
+  const shown = (): string[] => texts(root);
+  {
+    assert.ok(shown().includes('If the link does not open Claudian, go to Settings → Community plugins → Browse in Obsidian and search for Claudian.'));
+    assert.ok(shown().includes('Install skills') && !shown().includes('Open Claudian'), 'skills install without Claudian; nothing opens it');
+  }
+  withClaudian(app, 2);
+  panel.refresh();
+  assert.ok(workflows().every((button) => button.disabled), 'an incompatible Claudian gets nothing');
+  {
+    assert.ok(shown().some((text) => text.startsWith('This Claudian version does not offer version 1 of its plugin API')));
+    assert.ok(shown().includes('Install skills') && !shown().includes('Open Claudian'), 'an incompatible Claudian still allows the skills');
+    assert.ok(!shown().some((text) => text.startsWith('If the link does not open Claudian')));
+  }
   const fake = withClaudian(app);
   panel.refresh();
   assert.deepEqual(workflows().map((button) => button.disabled), listed.map((item) => item.needsNote));

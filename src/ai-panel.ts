@@ -1849,21 +1849,25 @@ export class AiPanel {
     this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties. Organizing tasks that cover a workflow replace it; they are in the / menu.');
     this.renderWorkflowButtons(root);
     const status = this.host.agentStatus();
-    if (status === 'missing' || status === 'incompatible') {
+    const usable = status !== 'missing' && status !== 'incompatible';
+    if (!usable) {
       this.ui.paragraph(root, status === 'missing'
         ? 'Workflows run in Claudian, a separate community plugin that embeds Claude Code and other agents in Obsidian. It is desktop only.'
-        : 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.', 'tangrow-muted');
+        : 'This Claudian version does not offer version 1 of its plugin API, which the workflow buttons need, so they stay off and nothing is sent to it. Update Claudian to a release whose plugin API reports version 1, then reopen this panel. The skills below work without it.', 'tangrow-muted');
+      // window.open hands obsidian:// to the system, which may not route it back (#327): say where to look by hand.
+      if (status === 'missing') this.ui.paragraph(root, 'If the link does not open Claudian, go to Settings → Community plugins → Browse in Obsidian and search for Claudian.', 'tangrow-muted');
     } else {
       this.renderWorkflowRun(root);
       this.ui.paragraph(root, status === 'idle'
         ? 'No Claudian chat is focused. Running a workflow opens Claudian; pick or start a chat there, then run it again.'
         : 'Jobs go to the chat that is focused in Claudian. Its agent edits files under Claudian\'s own permission settings, and each job that writes shows its plan and waits for your reply first.', 'tangrow-muted tangrow-ai-privacy');
-      const skills = root.createDiv({ cls: 'tangrow-ai-guide' });
-      this.ui.sectionHeading(skills, 'Use them from the chat', 'Installs these workflows as vault skills in .claude/skills, so you can call them by typing / in Claudian or Claude Code. Existing skill files are left unchanged.');
-      const row = skills.createDiv({ cls: 'tangrow-actions' });
-      this.ui.button(row, 'Install skills', () => this.host.installAgentSkills(), { icon: 'package-plus' });
-      this.ui.button(row, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
     }
+    // Skills are plain files in this vault: they need no Claudian API, and Claude Code reads them too (#326).
+    const skills = root.createDiv({ cls: 'tangrow-ai-guide' });
+    this.ui.sectionHeading(skills, 'Use them from the chat', 'Installs these workflows as vault skills in .claude/skills, so you can call them by typing / in Claudian or Claude Code. Existing skill files are left unchanged.');
+    const row = skills.createDiv({ cls: 'tangrow-actions' });
+    this.ui.button(row, 'Install skills', () => this.host.installAgentSkills(), { icon: 'package-plus' });
+    if (usable) this.ui.button(row, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
     const guide = root.createDiv({ cls: 'tangrow-ai-guide' });
     this.ui.sectionHeading(guide, 'Agent guide', 'A plain description of this vault\'s folders and properties. Every workflow tells the agent to read it first.');
     this.ui.button(guide, 'Open agent guide', () => this.host.openAiGuide(), { icon: 'book-open', cls: 'tangrow-full-width' });
