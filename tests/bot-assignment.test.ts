@@ -338,6 +338,74 @@ test('a result that could not be saved is not shown as finished, and a retry sti
   again.stop();
 });
 
+test('a failed first assignment explains the empty step and waits for fresh access to retry', async t => {
+  const { bot, delegate, row, host, state, files } = await fixture();
+  t.after(() => bot.stop());
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const request = host.request;
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    state.calls++;
+    throw new Error('private provider details');
+  };
+  const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+  assert.equal(draft?.state, 'decision');
+  const root = new ViewElement();
+  t.after(assignments(root as unknown as HTMLElement, bot, {} as NonNullable<BotHost['ui']>,
+    key => key, '', undefined, false, undefined, draft!.id));
+  assert.match(root.text, /The model request failed.*review access.*retry/);
+  assert.match(root.text, /1 · Request failed/);
+  assert.doesNotMatch(root.text, /private provider details/);
+  const tagged = files.get(task);
+  host.request = request;
+  const retry = await delegate.preview('outline', undefined, draft);
+  assert.equal(state.calls, 1);
+  assert.deepEqual(bot.grants?.folders, []);
+  assert.equal((await retry.decide('once', ['Work'])).draft?.state, 'returned');
+  assert.equal(state.calls, 2);
+  assert.equal(files.get(task), tagged);
+});
+
+for (const mode of ['stopped', 'cancelled', 'step-limit'] as const) {
+  test('a retry ending in ' + mode + ' replaces the earlier failed attempt without widening access', async t => {
+    const { bot, delegate, row, host, state, files } = await fixture();
+    t.after(() => bot.stop());
+    const { ProviderError } = await import('../src/engine/providers/types');
+    const { assignments } = await import('../src/bot/view/assignments');
+    const { ViewElement } = await import('./fixtures/bot-view');
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      state.calls++;
+      if (state.calls === 1) throw new ProviderError('network', 'private provider detail');
+      if (mode === 'cancelled') delegate.cancel();
+      if (mode === 'stopped') throw new ProviderError('aborted', 'interrupted');
+      return { usage: { input: 1, output: 1 }, json: { action: 'look', calls: [] } };
+    };
+    const { draft } = await (await delegate.preview('outline', row)).decide('once', ['Work']);
+    assert.equal(draft?.outcome?.state, 'error');
+    const tagged = files.get(task);
+    const retry = await delegate.preview('outline', undefined, draft);
+    if (mode === 'cancelled') await assert.rejects(retry.decide('once', ['Work']));
+    else await retry.decide('once', ['Work']);
+    const restored = createBot(host)!;
+    t.after(() => restored.stop());
+    await restored.delegate.restore();
+    const current = restored.delegate.list[0]!;
+    assert.equal(current.outcome?.state, mode === 'cancelled' ? undefined : mode);
+    const root = new ViewElement();
+    t.after(assignments(root as unknown as HTMLElement, restored, {} as NonNullable<BotHost['ui']>,
+      key => key, '', undefined, false, undefined, current.id));
+    assert.doesNotMatch(root.text, /model request failed|Request failed|private provider detail/i);
+    if (mode === 'step-limit') {
+      assert.equal(current.outcome?.steps.length, 12);
+      assert.match(root.text, /Review access for another round/);
+    } else assert.match(root.text, /Interrupted/);
+    assert.deepEqual(bot.grants?.folders, []);
+    assert.equal(files.get(task), tagged);
+  });
+}
+
 test('a continued assignment reports this round’s timeout while retaining the previous draft across reload', async () => {
   const { delegate, row, host, files } = await fixture();
   const { ProviderError } = await import('../src/engine/providers/types');
