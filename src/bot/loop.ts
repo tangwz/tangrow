@@ -165,6 +165,7 @@ function unsupportedSearchEcho(block: ResultBlock, searchOutputLines: Set<string
 
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
+  const droppedBefore = outcome.dropped;
   for (const block of json.blocks) {
     if (!object(block) || !str(block.text)) continue;
     if (assignment && json.complete === false && /[?？]/u.test(str(block.text))) continue;
@@ -183,6 +184,19 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
   } else {
     if (!outcome.blocks.length) return false;
     outcome.missing = str(json.missing);
+    const block = outcome.blocks[0]!;
+    if (!assignment && json.blocks.length === 1 && outcome.dropped === droppedBefore && typeof json.complete === 'boolean') {
+      const excerpt = tools.selectedExcerpt(block.text);
+      if (excerpt) {
+        const { title, source } = excerpt;
+        block.text = (english ? title + ':' : '《' + title + '》：') + '\n\n' + source.quote;
+        if (!block.evidence.length) block.evidence.push(source);
+        if (!json.complete && outcome.missing) {
+          outcome.blocks.unshift({ text: outcome.missing, evidence: [] });
+          outcome.missing = '';
+        }
+      }
+    }
   }
   if (outcome.requests < limit || json.complete === true) outcome.state = 'done';
   return true;

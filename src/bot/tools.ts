@@ -1,5 +1,5 @@
 import { openTask, taskDate, taskLines } from '../engine/context-rules';
-import { locateQuote } from '../engine/chat';
+import { locateQuote, MAX_QUOTE_CHARS } from '../engine/chat';
 import { looksLikeInstructions } from '../engine/injection';
 import { searchTerms } from '../engine/knowledge-query';
 import { dayKey } from '../model';
@@ -155,6 +155,25 @@ export class ReadTools {
       if (part.original !== undefined && !locateQuote(part.original, quote)) continue;
       return part.how === 'tasks' ? { path, quote, line: part.lines![0]! } : { path, quote };
     }
+  }
+
+  selectedExcerpt(text: string) {
+    const selected = this.access.scope.selected;
+    if (selected?.length !== 1) return;
+    const path = selected[0]!;
+    const part = this.segments.get(path)?.find(fragment => fragment.how === 'full');
+    const title = titleOf(path);
+    if (!part) return;
+    const header = part.id + ' | ' + title + '\n';
+    if (!text.startsWith(header)) return;
+    const match = locateQuote(part.text, text.slice(header.length));
+    if (!match || part.text.slice(0, match.start).trim()) return;
+    const rest = part.text.slice(match.end);
+    if (rest.trim() && !/^[^\S\n]*\n[^\S\n]*\n/u.test(rest)) return;
+    const quote = part.text.slice(match.start, match.end);
+    if (Array.from(quote).length > MAX_QUOTE_CHARS) return;
+    const source = this.evidence(part.id, quote);
+    if (source) return { title, source };
   }
 
   async initial(confirmed?: readonly string[], onLongRules?: () => void) {
