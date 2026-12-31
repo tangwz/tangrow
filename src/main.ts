@@ -28,7 +28,7 @@ import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
 import { FLOMO_AUTO_SYNC_MS, FLOMO_SECRET_ID, FlomoClient, FlomoError, flomoFingerprint, addDays as addFlomoDays, emptyFlomoState, flomoFileExtension, flomoFileName, isFlomoDay, readFlomoState, runFlomoSync, splitFrontmatter, type FlomoFile, type FlomoMemo, type FlomoReport, type FlomoState, type FlomoSyncHost, type FlomoVaultNote, type HttpPost } from './flomo';
-import { ChatSessions, resolveExcerpt } from './chat-sessions';
+import { ChatSessions, chatSourceLabels, noteName, resolveExcerpt } from './chat-sessions';
 import { indexedDbChatStore } from './chat-store';
 import { CAPTURE_URI_ACTION, CaptureRateLimiter, parseCaptureUri, readCaptureUriIds, recordCaptureUriId, seenCaptureUriId, type CaptureUriId } from './capture-uri';
 import { captureCreated, parseNoteTimestamp, sortCaptures } from './capture-data';
@@ -1507,8 +1507,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     let approval = request.approval;
     // Earlier turns may hold private text or repeat note text, so they are disclosed whenever a preview shows, and
     // moving them to another connection needs one even when no note is attached now.
-    const history = request.history.length ? request.earlierPaths.map((path) => path.replace(/^.*\//u, '').replace(/\.md$/iu, '')) : undefined;
-    const ask = (preview: ContextPreview): Promise<PreviewAnswer> => new SendPreviewModal(this.app, preview, service, this.settings.language, history).ask();
+    const historySources = request.history.length ? request.earlierPaths.map((path) => ({ path, name: noteName(path) })) : undefined;
+    const ask = (preview: ContextPreview): Promise<PreviewAnswer> => {
+      const current = preview.notes.map(({ path, title }) => ({ path, name: title }));
+      const labels = chatSourceLabels([...(historySources ?? []), ...current]);
+      const history = historySources?.map(({ path, name }) => labels.get(path) ?? name);
+      const notes = preview.notes.map((note) => ({ ...note, title: labels.get(note.path) ?? note.title }));
+      return new SendPreviewModal(this.app, { ...preview, notes }, service, this.settings.language, history).ask();
+    };
     if (request.sources.length) {
       const rule = chatContextRule(request.sources, bodies);
       const select = (omit: ReadonlySet<string>): Promise<ContextSelection> => {
@@ -1540,7 +1546,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
       if (!selection) return { state: 'cancelled' };
       approval = { scope, connection, service, suspicious: selection.notes.filter((note) => note.suspicious).map((note) => note.path) };
-    } else if (history && approval?.connection !== connection) {
+    } else if (historySources && approval?.connection !== connection) {
       const tokens = estimateTokens(request.history.map((entry) => `${entry.question}\n${entry.answer}`).join('\n'));
       const answer = await ask({ notes: [], blocks: [], titleOnly: [], trimmed: [], missing: [], omitted: [], targets: [], estimatedTokens: tokens, available: Number.POSITIVE_INFINITY });
       if (!answer.send) return { state: 'cancelled' };

@@ -2231,6 +2231,55 @@ test('PARA filing never names a new note in a project or area folder like the ca
 });
 
 // Conversations (docs/AI-WORKSPACE.md 4): the real plugin, a stand-in model and a mounted panel.
+test('same-named chat sources show their vault paths before sending', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const north = app.vault.seedFile('North/Atlas.md', '# Atlas\n\nNorth fixture.\n');
+  const south = app.vault.seedFile('South/Atlas.md', '# Atlas\n\nSouth fixture.\n');
+  const unique = app.vault.seedFile('North/Compass.md', '# Compass\n\nUnique fixture.\n');
+  const previews: Array<Array<{ path: string; title: string; required?: boolean }>> = [];
+  const requests: string[] = [];
+  plugin.providerFactory = () => ({ id: 'openai-compatible', generate: async (req) => {
+    requests.push(req.messages.at(-1)!.content);
+    return { json: { title: 'Comparison', blocks: [{ text: 'Compared.', evidence: [] }] }, usage: { input: 0, output: 0 } };
+  } });
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview: { notes: typeof previews[number] } }) {
+    previews.push(this.preview.notes);
+    return Promise.resolve({ send: true, omit: new Set<string>() });
+  });
+  app.workspace.setActiveFile(north);
+  const { root, panel } = mountPanel(plugin);
+  try {
+    const input = root.querySelectorAll('textarea')[0]!;
+    await click(root, 'Add Atlas');
+    for (const file of [south, unique]) {
+      app.workspace.setActiveFile(file);
+      panel.refresh();
+      await click(root, `Add ${file.basename}`);
+    }
+    input.value = 'Compare the fixtures.';
+    input.dispatchEvent(keyEvent('Enter'));
+    await flush(); await flush();
+    const chipLabels = root.byClass('tangrow-ai-chip').map((chip) => texts(chip)[0]);
+    assert.deepEqual({
+      chips: chipLabels,
+      preview: previews[0]?.map(({ path, title, required }) => [path, title, required])
+    }, {
+      chips: [north.path, south.path, 'Compass'],
+      preview: [[north.path, north.path, true], [south.path, south.path, true], [unique.path, 'Compass', true]]
+    });
+    assert.equal(requests.length, 1);
+    assert.match(requests[0]!, /path="North\/Atlas\.md" title="Atlas" role="S1" sent="full">[\s\S]*North fixture\./u);
+    assert.match(requests[0]!, /path="South\/Atlas\.md" title="Atlas" role="S2" sent="full">[\s\S]*South fixture\./u);
+    assert.ok(texts(root).some((text) => text.startsWith('Will send: North/Atlas.md full text, South/Atlas.md full text, Compass full text, earlier turns')));
+    await click(root, `Remove ${south.path}`);
+    assert.ok(byLabel(root, 'Remove Atlas'), 'a remaining unique name is short again');
+  } finally { panel.destroy(); }
+});
+
 test('a conversation previews its sources once, re-reads them each turn, keeps only verified evidence and stops after a source is excluded', async (t) => {
   const { plugin, app } = await loaded();
   plugin.settings.language = 'en';
@@ -2482,6 +2531,36 @@ test('a conversation without notes is previewed before its history goes to anoth
   assert.equal(moved.state, 'cancelled');
   assert.deepEqual(previews, [[]], 'the history is disclosed before it reaches the new connection');
   assert.equal(calls, 2);
+});
+
+test('a follow-up preview distinguishes earlier same-named sources without re-sending their notes', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  const north = 'North/Atlas.md';
+  const south = 'South/Atlas.md';
+  const paths = [north, south];
+  for (const path of paths) app.vault.seedFile(path, '# Atlas\n\nSynthetic fixture.\n');
+  const previews: Array<{ history?: readonly string[]; notes: Array<{ path: string; title: string }> }> = [];
+  t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { history?: readonly string[]; preview: { notes: Array<{ path: string; title: string }> } }) {
+    previews.push({ history: this.history, notes: this.preview.notes.map(({ path, title }) => ({ path, title })) });
+    return Promise.resolve({ send: false });
+  });
+  const ask = (earlierPaths: string[], current?: string) => plugin.askChat({
+    question: 'Follow up?', sources: current ? [{ path: current, name: 'Atlas' }] : [],
+    history: [{ question: 'First?', answer: 'Synthetic.' }], firstTurn: false, approval: null,
+    earlierPaths, signal: new AbortController().signal
+  });
+  assert.equal((await ask(paths)).state, 'cancelled');
+  assert.equal((await ask([north], south)).state, 'cancelled');
+  assert.equal((await ask([north], north)).state, 'cancelled');
+  assert.deepEqual(previews, [
+    { history: paths, notes: [] },
+    { history: [north], notes: [{ path: south, title: south }] },
+    { history: ['Atlas'], notes: [{ path: north, title: 'Atlas' }] }
+  ]);
 });
 
 test('a sent note moved into an AI-excluded folder locks the conversation, even after its chip is removed', async (t) => {
