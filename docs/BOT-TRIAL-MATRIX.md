@@ -6,7 +6,7 @@
 
 - **实现范围**依据[需求第 12 节](PERSONAL-AGENT.md#12-验收草案)和[施工计划第 8 节](PERSONAL-AGENT-BUILD.md#8-第一版不做)。沿用 [#243](https://github.com/tangwz/tangrow/pull/243) 的 77 个编号。首版中 56 项有对应实现，9 项实现部分目标。另有 11 项第二批未实现，第 27 项试用后待定。本轮不移除任何编号。糖果仅在所有者构建中提供。
 - **验收口径**　每项只计一次。[30](#实测-30) 仍见其他产品名，计为发现问题。[40](#实测-40) 的折叠进度、完成询问和审批按行为计，保留与草案的用语差异。未走完的步骤列为部分覆盖，包括 [36](#实测-36) 未遍历的直写按钮、[68](#实测-68) 自然跨周末和 [77](#实测-77) 系统读屏。未验证指整项无证据。
-- **历史对照**见 [#258 完整原版矩阵](https://github.com/tangwz/tangrow/blob/a171d7969f1a26d488efdf3a296309d58f548be9/docs/BOT-TRIAL-MATRIX.md)。当时比较 [c1bb641](https://github.com/tangwz/tangrow/commit/c1bb64170b94b01f97b27e3b4f57d76d838d3f84) 与 [f19d396][p258]，候选 21 项宿主通过、43 项部分覆盖、1 项发现问题。更早的 [#248](https://github.com/tangwz/tangrow/pull/248) 在 [9e178ae](https://github.com/tangwz/tangrow/commit/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab) 为 13、50、2 项，[2618832](BOT-MATRIX-CANDIDATE.md) 为 14 项完整和 51 项部分。另保留 [#242 的七项验收](#合并前验收)与 [#245 的重启复验](#重启后重复提案)。
+- **历史对照**见 [#258 完整原版矩阵](https://github.com/tangwz/tangrow/blob/a171d7969f1a26d488efdf3a296309d58f548be9/docs/BOT-TRIAL-MATRIX.md)。当时比较 [c1bb641](https://github.com/tangwz/tangrow/commit/c1bb64170b94b01f97b27e3b4f57d76d838d3f84) 与 [f19d396][p258]，候选 21 项宿主通过、43 项部分覆盖、1 项发现问题。更早的 [#248](https://github.com/tangwz/tangrow/pull/248) 在 [9e178ae](https://github.com/tangwz/tangrow/commit/9e178ae6aae153e9ef7bf05a55f3db2f0f8a25ab) 为 13、50、2 项，[2618832](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-MATRIX-CANDIDATE.md) 为 14 项完整和 51 项部分。另保留 [#242 的七项验收](#合并前验收)与 [#245 的重启复验](#重启后重复提案)。
 
 [base]: https://github.com/tangwz/tangrow/commit/6e6c15c8577b0f1d949150977ee4734dc5a85204
 [dec29]: https://github.com/tangwz/tangrow/commit/ad39e5599e5f2bf45f90fae6319e533494e534a9
@@ -742,9 +742,11 @@ Demo 第一项交办回答「例子用 12 月那次」，项目节附日期和�
 
 ## 旧记录中的实现缺口
 
-- [e0abee8](BOT-INDEPENDENT-AUDIT.md) 的 37、48、53、54、57–59 已有后台分项许可、带来源的自动记忆、限额和偏好提示路径。53 的项目线仍待定，59 的手动记忆保留确认。
-- [1c161ce](BOT-MATRIX-REFRESH.md) 的 51 现有[先前日志的日期入口](../src/bot/view/brief.ts)。同一份合成库不能验证实体设备同步。
-- [1c161ce](BOT-MATRIX-REFRESH.md) 和 [e2c0b10](BOT-MATRIX-UNIFIED.md) 的 09、58 现有[澄清选项](../src/bot/clarification.ts)和[「你来选」入口](../src/bot/view/assignments.ts)，代选不作为用户原话。以上更新均核对至 [f19d396][p258]，原始记录仅对应各自提交。
+本页是糖果第一版唯一的当前验收矩阵。各轮分项复验记录（`BOT-*-D.md`、`BOT-MATRIX-*.md`、`BOT-INDEPENDENT-AUDIT.md`、跟进与准备复验，以及 `owner-*.txt` 摘录）已按 [#223](https://github.com/tangwz/tangrow/issues/223) 从 `docs/` 移除，原文见 [4cc4117 的 docs 目录](https://github.com/tangwz/tangrow/tree/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs)。
+
+- [e0abee8](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-INDEPENDENT-AUDIT.md) 的 37、48、53、54、57–59 已有后台分项许可、带来源的自动记忆、限额和偏好提示路径。53 的项目线仍待定，59 的手动记忆保留确认。
+- [1c161ce](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-MATRIX-REFRESH.md) 的 51 现有[先前日志的日期入口](../src/bot/view/brief.ts)。同一份合成库不能验证实体设备同步。
+- [1c161ce](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-MATRIX-REFRESH.md) 和 [e2c0b10](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-MATRIX-UNIFIED.md) 的 09、58 现有[澄清选项](../src/bot/clarification.ts)和[「你来选」入口](../src/bot/view/assignments.ts)，代选不作为用户原话。以上更新均核对至 [f19d396][p258]，原始记录仅对应各自提交。
 
 ## 对外说明
 
