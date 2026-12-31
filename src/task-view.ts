@@ -645,7 +645,12 @@ export class TangrowTasks extends ItemView {
       }
       return;
     }
-    if (key === 'n') { event.preventDefault(); if (this.canWrite()) this.host.openQuickAdd('task'); return; }
+    if (key === 'n') {
+      event.preventDefault();
+      if (this.canWrite()) this.host.openQuickAdd('task');
+      else this.host.requireAccess();
+      return;
+    }
     // Buttons inside a row keep their own Space and Enter; shortcuts act only when the row itself has focus.
     if (!row || target !== row) return;
     const item = this.placements.get(row.dataset.taskKey ?? '')?.item;
