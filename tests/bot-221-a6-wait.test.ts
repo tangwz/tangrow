@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as drain } from 'node:timers/promises';
-import { evaluate, timedCodex, withEffort } from '../scripts/bot-eval';
+import { evaluate, timedAgent, withEffort } from '../scripts/bot-eval';
+import { CodexProvider } from '../src/engine/providers/agents';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
 import { questions } from './fixtures/bot-eval';
 
@@ -47,7 +48,7 @@ function fixture(t: TestContext, dispose = async () => {}, prepareMs = 0) {
   assert.ok(host);
   host.locate = async () => ({ command: 'simulated', env: {} });
   host.workspace = async () => ({ path: '.', write: async name => { advance(prepareMs); return name; }, dispose });
-  const provider = timedCodex(withEffort(host, 'max'), 'simulated');
+  const provider = timedAgent(withEffort(host, 'max'), timed => new CodexProvider({ model: 'simulated', host: timed }));
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let wall = Date.UTC(2026, 11, 26);
   let monotonic = 0;

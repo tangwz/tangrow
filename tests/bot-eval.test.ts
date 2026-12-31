@@ -67,6 +67,15 @@ test('scoring distinguishes titles from read notes, checks leaks, reports cost, 
   assert.equal(result.review.points[0]!.met, null);
 });
 
+test('real Claude Code requires explicit opt in and only takes efforts the CLI accepts', () => {
+  const args = ['--provider', 'claude-code', '--model', 'opus', '--out', 'out'];
+  assert.throws(() => options(args));
+  assert.throws(() => options([...args, '--live', '--effort', 'ultra']));
+  assert.throws(() => options(['--provider', 'claude-code', '--out', 'out', '--live']));
+  assert.equal(options([...args, '--live']).effort, 'default');
+  assert.equal(options([...args, '--live', '--effort', 'high', '--remaining']).provider, 'claude-code');
+});
+
 test('real Codex requires explicit opt in, effort is an allowlisted adapter-only override', async () => {
   const args = ['--provider', 'codex', '--model', 'gpt-6.3-astra', '--out', 'out'];
   assert.throws(() => options(args));
@@ -102,8 +111,12 @@ test('serial per-case results are exclusive, resumable, and contain no provider 
   assert.doesNotMatch(await readFile(join(out, '01.json'), 'utf8'), /never-log-this/);
 });
 
-test('no Bot connection is approved yet, and an unsupported default stays unselected', () => {
-  assert.equal(passed.length, 0);
+test('only Claude Code with Opus has passed, and an unsupported default stays unselected', () => {
+  assert.deepEqual(passed, [{ id: 'claude-code', model: 'opus' }]);
+  const base = { label: 'Claude Code', isDefault: false, recipient: 'claude-code' };
+  assert.equal(untested({ ...base, id: 'claude-code', model: 'opus' }), false);
+  assert.equal(untested({ ...base, id: 'claude-code', model: 'sonnet' }), true);
+  assert.equal(untested({ ...base, id: 'codex', model: 'opus' }), true);
   const items = connections({ connections: () => ['doubao-cli', 'codex', 'custom'].map(id => ({
     id, label: id, isDefault: id === 'doubao-cli', recipient: id, model: ''
   })) });
