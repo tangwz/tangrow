@@ -183,7 +183,10 @@ export class WikiWorkbench {
       await new Promise<void>((resolve, reject) => {
         const stop = (): void => reject(signal.reason);
         signal.addEventListener('abort', stop, { once: true });
-        notice.noticeEl.addEventListener('click', () => { signal.removeEventListener('abort', stop); resolve(); }, { once: true });
+        // Obsidian hides a notice on a click anywhere in its container, padding included, so listen there: a click
+        // that only reached the message element would leave the run waiting behind a notice that is gone (#322).
+        const target: EventTarget = notice.containerEl ?? notice.noticeEl;
+        target.addEventListener('click', () => { signal.removeEventListener('abort', stop); resolve(); }, { once: true });
       });
     } finally { notice.hide(); }
   }
