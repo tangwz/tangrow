@@ -148,6 +148,21 @@ function callsFrom(json: unknown) {
   return calls;
 }
 
+function searchBatchKey(calls: ToolCall[], results: ToolResult[]) {
+  if (!calls.length || calls.some(call => call.tool !== 'search')) return undefined;
+  return JSON.stringify(calls.map((call, i) => JSON.stringify([call.query, call.note.toUpperCase(), results[i]?.text])).sort());
+}
+
+function nonemptyLines(text: string) {
+  return text.split('\n').map(line => line.trim()).filter(Boolean);
+}
+
+function unsupportedSearchEcho(block: ResultBlock, searchOutputLines: Set<string>) {
+  const lines = nonemptyLines(block.text);
+  return lines.every(line => searchOutputLines.has(line))
+    && lines.some(line => !block.evidence.some(source => source.quote.includes(line)));
+}
+
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   for (const block of json.blocks) {
@@ -207,11 +222,17 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         : '')
       + (access.scope.historyFolder
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
+    let previousSearchBatch: string | undefined;
+    let recoveryRepliesLeft = 0;
+    const searchOutputLines = new Set<string>();
+    const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
+    const continuations: ToolResult[] = [];
     for (let step = 1; step <= limit; step++) {
       const suspicious = pending.some(r => r.suspicious);
       if (suspicious && (input.background || access.scope.historyFolder)) { outcome.state = 'suspicious'; break; }
       await access.verify();
       const last = step === limit;
+      const recovering = recoveryRepliesLeft > 0;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
       let dispatched = false;
       const dispatch = async () => {
@@ -241,7 +262,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       };
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last, !!input.taskData, !!input.onDecision),
+        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last || recovering, !!input.taskData, !!input.onDecision),
           maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
         if (!dispatched) throw new AccessChanged();
         onUsage(reply.usage);
@@ -251,7 +272,16 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
       }
       access.verifyNow();
-      if (answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en')) {
+      const rejectedBefore = outcome.dropped;
+      const answered = (!recovering || object(json) && typeof json.complete === 'boolean')
+        && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
+      if (answered && recovering && (outcome.dropped > rejectedBefore
+        && outcome.blocks.every(block => !block.evidence.length)
+        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
+        outcome.blocks = [];
+        outcome.missing = '';
+        outcome.state = 'step-limit';
+      } else if (answered) {
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
@@ -261,14 +291,46 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const calls = callsFrom(json);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }
+      if (recovering) {
+        if (calls.length) record.calls = ['refused'];
+        if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
+        continue;
+      }
       input.onCalls?.(step, calls);
       pending = [];
-      for (const call of calls) pending.push(await tools.run(call));
+      for (const call of calls) {
+        const result = await tools.run(call);
+        pending.push(result);
+        if (selected && call.tool === 'read' && result.fragments.length) continuations.push(result);
+      }
+      const batch = selected?.every(path => outcome.read.some(part => part.path === path && part.how === 'full'))
+        ? searchBatchKey(calls, pending) : undefined;
+      if (batch !== undefined && batch === previousSearchBatch) recoveryRepliesLeft = 2;
+      previousSearchBatch = batch;
       const left = limit - step;
       const footer = left === 1 ? 'Last reply. You must finish now with what you have and explain any gaps.' : left + ' replies left.';
-      messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
-      messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
-        : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + footer });
+      if (recoveryRepliesLeft) {
+        pending = [];
+        messages.splice(1);
+        if (continuations.length) {
+          const first = messages[0]!;
+          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale) };
+        }
+        messages.push({ role: 'user', content: input.locale === 'zh-CN'
+          ? '指定笔记已完整提供。请只依据上面各段笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
+          : 'The selected notes are fully provided. Answer using only the note text in all excerpts above with action="finish", calls=[]. If the requested fact is absent, say so first and identify the gap in missing. Quotes must be verbatim note text.' });
+      } else {
+        if (selected) {
+          for (const [i, result] of pending.entries()) {
+            if (calls[i]?.tool === 'search') {
+              for (const line of nonemptyLines(result.text)) searchOutputLines.add(line);
+            }
+          }
+        }
+        messages.push({ role: 'assistant', content: calls.length ? JSON.stringify({ action: 'look', calls }) : '{}' });
+        messages.push({ role: 'user', content: (calls.length ? dataMessage(pending, input.locale)
+          : 'Invalid reply. Follow the schema and include a nonempty answer when finishing.\n') + footer });
+      }
     }
   } catch (error) {
     if (input.signal.aborted || (error instanceof ProviderError && error.code === 'aborted')) outcome.state = 'stopped';

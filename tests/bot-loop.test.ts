@@ -3,7 +3,7 @@ import test from 'node:test';
 import { OpenAiCompatibleProvider } from '../src/engine/providers/openai-compatible';
 import { ProviderError, type GenerateRequest } from '../src/engine/providers/types';
 import { locateQuoteIn } from '../src/engine/chat';
-import { runLoop, type LoopRequest } from '../src/bot/loop';
+import { MAX_STEPS, runLoop, type LoopRequest } from '../src/bot/loop';
 import { SearchCache, type LookupScope } from '../src/bot/tools';
 import { LookupAccess } from '../src/bot/access';
 import type { BotIndex } from '../src/bot/host';
@@ -160,6 +160,174 @@ test('at-mentions send only the selected notes, chunk without splitting emoji an
   assert.equal(result.steps[0]?.sent[0]?.how, 'part');
   assert.equal(result.dropped, 0);
   assert.ok(f.reads.every(p => p === agenda));
+});
+
+test('repeated look replies cannot execute more tools during selected-note recovery', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const executed: number[] = [];
+  f.input.onCalls = (step) => executed.push(step);
+  const result = await f.run(miss, miss, look(read('N1')), look(search('alpha')));
+  assert.deepEqual(executed, [1, 2]);
+  assert.deepEqual(result.steps.map(s => s.calls), [['search'], ['search'], ['refused'], ['refused']]);
+  assert.deepEqual([result.state, result.requests, result.error], ['error', 4, 'invalid-output']);
+});
+
+test('recovery rejects a model echo of search results and unsupported quotes', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, '第二个流量峰值是平时的 2.4 倍。');
+  const miss = look(search('absent'));
+  const echo = { action: 'finish', complete: false, blocks: [
+    { text: 'Nothing found.', evidence: [{ note: 'N1', quote: 'Nothing found.' }] }
+  ], missing: 'Cannot answer.' };
+  const result = await f.run(miss, miss, echo, { ...finish({ note: 'N1', quote: '2.4 倍' }), missing: '' });
+  assert.deepEqual([result.state, result.requests, result.dropped], ['done', 4, 1]);
+  assert.deepEqual(result.blocks, [{ text: 'Answer', evidence: [{ path: agenda, quote: '2.4 倍' }] }]);
+  const g = fixture();
+  g.scope.selected = [agenda];
+  g.files.set(agenda, 'alpha');
+  const invalid = await g.run(miss, miss, echo, echo);
+  assert.deepEqual([invalid.state, invalid.requests, invalid.blocks, invalid.error], ['error', 4, [], 'invalid-output']);
+  const h = fixture();
+  h.scope.selected = [agenda];
+  h.files.set(agenda, 'alpha');
+  const uncitedEcho = { action: 'finish', complete: false, blocks: [{ text: 'Nothing found.', evidence: [] }], missing: 'Cannot answer.' };
+  const noClaim = await h.run(miss, miss, uncitedEcho, uncitedEcho);
+  assert.deepEqual([noClaim.state, noClaim.blocks, noClaim.error], ['error', [], 'invalid-output']);
+});
+
+for (const mixed of [true, false]) {
+  test('recovery rejects a search echo from ' + (mixed ? 'a mixed search and read batch' : 'before the full read'), async () => {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+    const miss = search('absent');
+    const tail = read('N1', 6000);
+    const early = mixed ? [look(miss, tail)] : [look(miss), look(tail)];
+    const hit = look(search('Agenda'));
+    const echo = { action: 'finish', complete: false, blocks: [{ text: 'Nothing found.', evidence: [] }] };
+    const result = await f.run(...early, hit, hit, echo, finish({ note: 'N1', quote: 'TAIL42' }));
+    assert.match(f.sent[1]!, /Nothing found\./);
+    assert.match(f.history[early.length + 2]!, /TAIL42/);
+    assert.deepEqual([result.state, result.requests, result.blocks], ['done', early.length + 4, [
+      { text: 'Answer', evidence: [{ path: agenda, quote: 'TAIL42' }] }
+    ]]);
+  });
+}
+
+test('recovery rejects multiple search rows echoed as one block unless the note supports them', async () => {
+  const details = 'Work/Details.md';
+  const rows = ['N1 | Agenda | Work | 1970-01-01', 'N2 | Details | Work | 1970-01-01'];
+  const text = rows.join('\n');
+  const hit = look(search('alpha'));
+  const reply = (evidence: unknown[]) => ({ action: 'finish', complete: true, blocks: [{ text, evidence }] });
+  for (const quote of [text, rows[0]!, '']) {
+    const f = fixture();
+    f.scope.selected = [agenda, details];
+    f.files.set(agenda, 'alpha\n' + quote);
+    f.files.set(details, 'alpha');
+    const evidence = quote ? [{ note: 'N1', quote }] : [];
+    const result = await f.run(hit, hit, reply(evidence), reply(evidence));
+    assert.ok(f.sent[1]!.includes(text));
+    assert.deepEqual([result.state, result.blocks, result.error], quote === text
+      ? ['done', [{ text, evidence: [{ path: agenda, quote: text }] }], undefined]
+      : ['error', [], 'invalid-output']);
+  }
+});
+
+test('source revocation still blocks the selected-note finish request', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const requestFinish = async (req: GenerateRequest, dispatch: () => Promise<void>) => {
+    if (req.messages.at(-1)?.content.includes('fully provided')) f.denied.add(agenda);
+    await dispatch();
+    return { json: miss, usage: { input: 1, output: 1 } };
+  };
+  const result = await runLoop({ ...f.input, request: requestFinish });
+  assert.deepEqual([result.state, result.requests, result.blocks.length], ['excluded', 2, 0]);
+});
+
+test('recovery keeps dispatched continuation text and does not log withheld search results as sent', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+  const hit = look(search('Agenda'));
+  const result = await f.run(look(read('N1', 6000)), hit, hit, { action: 'finish', complete: false,
+    blocks: [{ text: 'Answer', evidence: [{ note: 'N1', quote: 'invented' }] }] }, finish({ note: 'N1', quote: 'TAIL42' }));
+  assert.match(f.history[3]!, /TAIL42/);
+  assert.match(f.history[4]!, /TAIL42/);
+  assert.doesNotMatch(f.history[3]!, /1970-01-01/);
+  assert.deepEqual(result.steps.map(s => s.sent.map(p => p.how)), [['part'], ['part'], ['title'], [], []]);
+  assert.equal(result.blocks[0]?.evidence[0]?.quote, 'TAIL42');
+});
+
+test('recovery accepts a search status only when the matching text is quoted from the note', async () => {
+  const miss = look(search('absent'));
+  const reply = (quote: string) => ({ action: 'finish', complete: true, blocks: [
+    { text: 'Nothing found.', evidence: [{ note: 'N1', quote }] }
+  ] });
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'Nothing found.');
+  const result = await f.run(miss, miss, reply('Nothing found.'), reply('Nothing found.'));
+  assert.deepEqual([result.state, result.requests, result.blocks[0]?.evidence],
+    ['done', 3, [{ path: agenda, quote: 'Nothing found.' }]]);
+  const g = fixture();
+  g.scope.selected = [agenda];
+  g.files.set(agenda, 'alpha');
+  const unrelated = await g.run(miss, miss, reply('alpha'), reply('alpha'));
+  assert.deepEqual([unrelated.error, unrelated.blocks], ['invalid-output', []]);
+});
+
+test('recovery cannot resend the continuation after selected source revocation', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+  const miss = look(search('absent'));
+  const replies = [look(read('N1', 6000)), miss, miss];
+  let dispatched = 0;
+  const result = await runLoop({ ...f.input, request: async (_, dispatch) => {
+    if (dispatched === 3) f.denied.add(agenda);
+    await dispatch();
+    dispatched++;
+    return { json: replies.shift(), usage: { input: 1, output: 1 } };
+  } });
+  assert.deepEqual([result.state, dispatched, result.requests, result.blocks.length], ['excluded', 3, 3, 0]);
+});
+
+test('selected-note recovery near the step limit cannot add another request', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const result = await f.run(...Array.from({ length: MAX_STEPS - 3 }, (_, i) => look(search('absent ' + i))),
+    miss, miss, miss, finish());
+  assert.deepEqual([result.state, result.requests, result.steps.at(-1)?.calls], ['step-limit', MAX_STEPS, ['refused']]);
+});
+
+test('repeated empty searches do not prevent a continuation read or a different folder lookup', async () => {
+  const miss = look(search('absent'));
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'x'.repeat(6000) + 'tail');
+  const selected = await f.run(miss, miss, look(read('N1', 6000)), finish({ note: 'N1', quote: 'tail' }));
+  assert.equal(selected.blocks[0]?.evidence[0]?.quote, 'tail');
+  const full = fixture();
+  full.scope.selected = [agenda];
+  full.files.set(agenda, 'alpha');
+  const rephrased = await full.run(miss, look(search('alpha')), (req: GenerateRequest) => {
+    assert.doesNotMatch(req.messages.at(-1)!.content, /fully read/);
+    return finish({ note: 'N1', quote: 'alpha' });
+  });
+  assert.equal(rephrased.blocks[0]?.evidence[0]?.quote, 'alpha');
+  const g = fixture();
+  const folder = await g.run(miss, miss, look(search('beta')), look(read('N1')), finish({ note: 'N1', quote: 'beta' }));
+  assert.equal(folder.blocks[0]?.evidence[0]?.path, 'Work/Details.md');
 });
 
 test('memory is projected, logs are found on demand and dated, chat never auto-attaches them', async () => {

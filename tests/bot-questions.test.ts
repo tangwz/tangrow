@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { ProviderError } from '../src/engine/providers/types';
+import { OpenAiCompatibleProvider } from '../src/engine/providers/openai-compatible';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
@@ -55,6 +56,49 @@ async function mount(q: Questions, chat?: Conversation) {
 }
 
 const conversation = (selected: string[], draft = '') => ({ id: 'A', title: 'A', draft, selected, sent() {} });
+
+for (const thread of ['main', 'chat/A']) {
+  for (const known of [true, false]) {
+    test(`repeated searches recover with a selected note: ${thread}, known=${known}`, async () => {
+      const { bot, host, files } = await setup();
+      const quote = '峰值是平时的 2.4 倍';
+      files.set(path, '失败的请求都在一秒后重试，出现第二个流量峰值，' + quote + '。');
+      files.set('Work/Other.md', '另一个方案的峰值是平时的 1.3 倍。');
+      const goal = known ? '第二个流量峰值是多少？' : '另一个方案的峰值是多少？';
+      const call = { tool: 'search', query: known ? '第二个流量峰值' : '另一个方案的峰值', note: known ? 'N1' : '', from: 0, before: '' };
+      const text = known ? quote + '。' : '指定笔记无法确定另一个方案的峰值。';
+      const missing = known ? '' : '另一个方案的峰值';
+      let posts = 0;
+      const provider = new OpenAiCompatibleProvider({
+        baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', model: 'fixture', structuredOutput: 'json_object',
+        transport: async ({ body }) => {
+          posts++;
+          const payload = JSON.parse(body);
+          assert.deepEqual(payload.response_format, { type: 'json_object' });
+          assert.doesNotMatch(body, /1\.3 倍|Other\.md/);
+          const finishOnly = payload.messages[0].content.includes('"enum":["finish"]');
+          const recovery = payload.messages.at(-1).content.includes('完整提供');
+          if (recovery) {
+            assert.equal(payload.messages.length, 3);
+            assert.doesNotMatch(payload.messages.at(-1).content, /1970-01-01|Nothing found/);
+            assert.match(payload.messages[1].content, /2\.4 倍/);
+          }
+          const content = JSON.stringify(finishOnly && recovery
+            ? { action: 'finish', calls: [], blocks: [{ text, evidence: known ? [{ note: 'N1', quote }] : [] }], complete: known, missing }
+            : { action: 'look', calls: [call], blocks: [], complete: false, missing: '' });
+          return { status: 200, text: JSON.stringify({ choices: [{ message: { content } }] }) };
+        }
+      });
+      host.request = async (_, req, dispatch) => { await dispatch(); return provider.generate(req); };
+      const q = bot.questions;
+      const result = (await q.send(await q.prepare({ thread, goal, selected: [path] })))?.outcome;
+      assert.deepEqual([result?.state, posts, result?.steps.filter(s => s.calls.includes('search')).length], ['done', 3, 2]);
+      assert.deepEqual(result?.read, [{ path, how: 'full' }]);
+      assert.equal(result?.missing, missing);
+      assert.deepEqual(result?.blocks, [{ text, evidence: known ? [{ path, quote }] : [] }]);
+    });
+  }
+}
 
 test('remounting an ordinary lookup keeps the edited draft and narrowed sources, including an explicit empty selection', async () => {
   const { bot, host } = await setup();
