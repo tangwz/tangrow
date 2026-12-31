@@ -594,7 +594,10 @@ export class AiPanel {
     box.createEl('strong', { text: this.t('Ask AI, or let it sort things out') });
     this.ui.paragraph(box, 'Ask anything below. Add notes with @ or Add source to ask about them; answers show where they come from. Type / for every organizing task; /file text saves a capture and files it.');
     const list = box.createDiv({ cls: 'tangrow-ai-suggestion-list' });
-    const note = this.openNote();
+    const open = this.openNote();
+    // An excluded note gets no actions that would send it, only the reason; the empty-panel actions still show.
+    if (open?.excluded) box.createEl('p', { cls: 'tangrow-muted tangrow-ai-note', text: this.t('{name} is excluded from AI, so it cannot be asked about or organized here.', { name: open.name }) });
+    const note = open?.excluded ? null : open;
     const recent = orderSessions(this.sessions.list(), null).find((session) => session.id !== this.sessionId);
     const busy = this.busy();
     for (const item of suggestedActions(note, { runnable: this.host.organizeTasks(), recent: !!recent })) {
@@ -1105,6 +1108,8 @@ export class AiPanel {
     }
     const note = this.openNote();
     if (!note || note.path === skip) return null;
+    // A project task works on the project's own note; anything else would send this excluded note (#323).
+    if (note.excluded && action.target !== 'project') return null;
     if (action.target === 'card') return note.kind === 'card' ? { path: note.path, name: note.name, anchor: { path: note.path, kind: 'card' } } : null;
     // The project's own note, so a retry runs on the same project even if this note moves to another one.
     if (action.target === 'project') return note.project && note.project.path !== skip ? { path: note.project.path, name: note.project.name, anchor: { path: note.project.path, kind: 'note' } } : null;
@@ -1223,7 +1228,7 @@ export class AiPanel {
         .setAttribute('aria-label', this.t('Remove {name}', { name: label }));
     }
     const note = this.host.noteFocus(this.view.leaf);
-    if (note && !conversation.has(note.path) && note.path.toLowerCase().endsWith('.md')) {
+    if (note && !note.excluded && !conversation.has(note.path) && note.path.toLowerCase().endsWith('.md')) {
       const suggestion: ChatSource = { path: note.path, name: note.name, ...(note.focus ? { focus: note.focus } : {}), ...(note.section ? { section: note.section } : {}) };
       const label = note.focus ? this.t('{name} · selection', { name: note.name }) : note.name;
       this.ui.userButton(chips, this.t('Add {name}', { name: label }), () => { conversation.addSource(suggestion); this.sessions.changed(conversation); },
@@ -1337,7 +1342,7 @@ export class AiPanel {
   /** The open note, when it is a capture still waiting to be sorted. */
   private activeCapture(): { path: string; name: string } | null {
     const note = this.openNote();
-    return note && this.pendingCaptures().some((capture) => capture.path === note.path) ? { path: note.path, name: note.name } : null;
+    return note && !note.excluded && this.pendingCaptures().some((capture) => capture.path === note.path) ? { path: note.path, name: note.name } : null;
   }
 
   private updateMenu(): void {
@@ -1844,21 +1849,25 @@ export class AiPanel {
     this.ui.sectionHeading(root, 'Vault workflows', 'Multi-step jobs that Claudian\'s agent carries out with this vault\'s folders and properties. Organizing tasks that cover a workflow replace it; they are in the / menu.');
     this.renderWorkflowButtons(root);
     const status = this.host.agentStatus();
-    if (status === 'missing' || status === 'incompatible') {
+    const usable = status !== 'missing' && status !== 'incompatible';
+    if (!usable) {
       this.ui.paragraph(root, status === 'missing'
         ? 'Workflows run in Claudian, a separate community plugin that embeds Claude Code and other agents in Obsidian. It is desktop only.'
-        : 'Tangrow uses version 1 of Claudian\'s plugin API. Update Claudian and Tangrow, then reopen this panel.', 'tangrow-muted');
+        : 'This Claudian version does not offer version 1 of its plugin API, which the workflow buttons need, so they stay off and nothing is sent to it. Update Claudian to a release whose plugin API reports version 1, then reopen this panel. The skills below work without it.', 'tangrow-muted');
+      // window.open hands obsidian:// to the system, which may not route it back (#327): say where to look by hand.
+      if (status === 'missing') this.ui.paragraph(root, 'If the link does not open Claudian, go to Settings → Community plugins → Browse in Obsidian and search for Claudian.', 'tangrow-muted');
     } else {
       this.renderWorkflowRun(root);
       this.ui.paragraph(root, status === 'idle'
         ? 'No Claudian chat is focused. Running a workflow opens Claudian; pick or start a chat there, then run it again.'
         : 'Jobs go to the chat that is focused in Claudian. Its agent edits files under Claudian\'s own permission settings, and each job that writes shows its plan and waits for your reply first.', 'tangrow-muted tangrow-ai-privacy');
-      const skills = root.createDiv({ cls: 'tangrow-ai-guide' });
-      this.ui.sectionHeading(skills, 'Use them from the chat', 'Installs these workflows as vault skills in .claude/skills, so you can call them by typing / in Claudian or Claude Code. Existing skill files are left unchanged.');
-      const row = skills.createDiv({ cls: 'tangrow-actions' });
-      this.ui.button(row, 'Install skills', () => this.host.installAgentSkills(), { icon: 'package-plus' });
-      this.ui.button(row, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
     }
+    // Skills are plain files in this vault: they need no Claudian API, and Claude Code reads them too (#326).
+    const skills = root.createDiv({ cls: 'tangrow-ai-guide' });
+    this.ui.sectionHeading(skills, 'Use them from the chat', 'Installs these workflows as vault skills in .claude/skills, so you can call them by typing / in Claudian or Claude Code. Existing skill files are left unchanged.');
+    const row = skills.createDiv({ cls: 'tangrow-actions' });
+    this.ui.button(row, 'Install skills', () => this.host.installAgentSkills(), { icon: 'package-plus' });
+    if (usable) this.ui.button(row, 'Open Claudian', () => this.host.openAgent(), { icon: 'bot' });
     const guide = root.createDiv({ cls: 'tangrow-ai-guide' });
     this.ui.sectionHeading(guide, 'Agent guide', 'A plain description of this vault\'s folders and properties. Every workflow tells the agent to read it first.');
     this.ui.button(guide, 'Open agent guide', () => this.host.openAiGuide(), { icon: 'book-open', cls: 'tangrow-full-width' });
@@ -1908,7 +1917,7 @@ export class AiPanel {
     const busy = this.sending || this.host.agentBusy();
     for (const item of workflows) {
       const reason = status === 'missing' ? 'Needs Claudian' : status === 'incompatible' ? 'Update Claudian'
-        : item.needsNote && !note ? 'Open a Markdown note first' : '';
+        : item.needsNote && !note ? 'Open a Markdown note first' : item.needsNote && note?.excluded ? 'This note is excluded from AI features.' : '';
       const detail = !reason && item.needsNote && note ? { text: this.t('Reference note · {name}', { name: note.name }), title: note.path } : undefined;
       const button = grid.createEl('button', { cls: 'tangrow-ai-task', attr: { type: 'button', title: reason ? this.t(reason) : this.t(item.description) } });
       button.disabled = busy || Boolean(reason);

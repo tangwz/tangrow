@@ -506,7 +506,7 @@ test('stopping a run from another window closes the "send more" dialog: the run 
   assert.equal(Modal.current, null);
 });
 
-test('Wiki topics that arrive while the user is typing wait behind a notice; a click opens the dialog and the choice applies as usual', async () => {
+for (const where of ['message', 'padding'] as const) test(`Wiki topics that arrive while the user is typing wait behind a notice; a click on its ${where} opens the dialog and the choice applies as usual`, async () => {
   const { app, plugin, dispose } = fixture();
   plugin.settings.aiEnabled = true;
   await plugin.setAiKey('fixture-only');
@@ -540,7 +540,8 @@ test('Wiki topics that arrive while the user is typing wait behind a notice; a c
   assert.equal(notice.text, 'Wiki topics are ready to confirm. Click here to review them.');
   assert.equal(notice.duration, 0, 'the notice stays until clicked');
   assert.equal(calls, 1);
-  notice.noticeEl.click();
+  // Obsidian dismisses the notice on a click in its padding too, outside the message element (#322).
+  if (where === 'message') notice.noticeEl.click(); else notice.containerEl.click();
   await settleOnboardingWrites();
   assert.equal(notice.hidden, true);
   const source = (Modal.current as Modal | null)?.contentEl.querySelector('input');

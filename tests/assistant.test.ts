@@ -834,6 +834,7 @@ test('installing skills writes each file once and leaves an existing skill uncha
 
 test('Claudian workflows are one-click buttons; the ones the engine covers are hidden; a run is reported', async () => {
   const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
   const globals = globalThis as unknown as { window: { open?: (url: string) => void } };
   const opened: string[] = [];
   globals.window.open = (url) => { opened.push(url); };
@@ -848,8 +849,22 @@ test('Claudian workflows are one-click buttons; the ones the engine covers are h
   assert.equal(workflows().length, listed.length);
   assert.ok(workflows().every((button) => button.disabled), 'without Claudian the buttons wait for it');
   assert.equal(root.querySelectorAll('button').some((button) => button.getAttribute('aria-label') === null && !button.attributes.has('type')), false);
-  await click(root, plugin.settings.language === 'zh-CN' ? '在社区插件中查找 Claudian' : 'Find Claudian in Community plugins');
+  await click(root, 'Find Claudian in Community plugins');
   assert.deepEqual(opened, [`obsidian://show-plugin?id=${CLAUDIAN_ID}`]);
+  // The system may not route obsidian:// back (#327), so the manual route is on screen; skills need no Claudian (#326).
+  const shown = (): string[] => texts(root);
+  {
+    assert.ok(shown().includes('If the link does not open Claudian, go to Settings → Community plugins → Browse in Obsidian and search for Claudian.'));
+    assert.ok(shown().includes('Install skills') && !shown().includes('Open Claudian'), 'skills install without Claudian; nothing opens it');
+  }
+  withClaudian(app, 2);
+  panel.refresh();
+  assert.ok(workflows().every((button) => button.disabled), 'an incompatible Claudian gets nothing');
+  {
+    assert.ok(shown().some((text) => text.startsWith('This Claudian version does not offer version 1 of its plugin API')));
+    assert.ok(shown().includes('Install skills') && !shown().includes('Open Claudian'), 'an incompatible Claudian still allows the skills');
+    assert.ok(!shown().some((text) => text.startsWith('If the link does not open Claudian')));
+  }
   const fake = withClaudian(app);
   panel.refresh();
   assert.deepEqual(workflows().map((button) => button.disabled), listed.map((item) => item.needsNote));
@@ -1782,6 +1797,17 @@ test('an empty conversation offers at most three actions that fit what is open, 
     assert.equal(root.byClass('tangrow-ai-feed')[0]!.byClass('tangrow-ai-task-grid').length, 0, 'no flat list of every task');
     panel.destroy();
   }
+  // A note excluded from AI (tangrow_ai: false or an excluded folder) gets no action that would send it, no "Add"
+  // chip, and says why; the panel still offers what works without it (#323).
+  for (const kind of ['', 'capture'] as const) {
+    const { host, calls } = panelHost({ note: { path: 'Private/Local.md', name: 'Local', kind, excluded: true } as unknown as Record<string, string>, tasks: all });
+    const { root, panel } = mountPanel(host);
+    assert.deepEqual(offered(root), ['Sort the inbox · Inbox', 'Today\'s review · Today'], kind);
+    assert.ok(texts(root).includes('Local is excluded from AI, so it cannot be asked about or organized here.'));
+    assert.ok(!texts(root).some((text) => text.startsWith('Add Local')), 'no chip offers to add the excluded note');
+    assert.deepEqual(calls, []);
+    panel.destroy();
+  }
   // Asking adds the passage as a source; a task runs on the selection in this conversation.
   {
     const { host, calls } = panelHost({ note: { path: 'Notes/Book.md', name: 'Book', kind: '', focus: 'own words', section: 'Chapter 5' }, tasks: all });
@@ -2418,6 +2444,32 @@ test('without access no new turn starts, while earlier answers stay readable and
   panel.destroy();
 });
 
+test('the panel offers no action on an open note excluded by property or folder, as the source search does (#323)', async (t) => {
+  const { plugin, app } = await loaded();
+  plugin.settings.language = 'en';
+  await plugin.setAiKey('test-chat-key');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  t.mock.method(plugin.access, 'canUse', () => true);
+  await (plugin as unknown as { updateOrganizingPreferences(patch: { aiExcludedFolders: string[] }): Promise<void> }).updateOrganizingPreferences({ aiExcludedFolders: ['Private'] });
+  const byProperty = app.vault.seedFile('Notes/Local.md', '---\ntangrow_ai: false\n---\n# Local\n\nLocal work log.\n');
+  const byFolder = app.vault.seedFile('Private/Trip.md', '# Trip\n\nItinerary.\n');
+  const allowed = app.vault.seedFile('Notes/Open.md', '# Open\n\nShared.\n');
+  for (const file of [byProperty, byFolder]) {
+    app.workspace.setActiveFile(file);
+    const { root, panel } = mountPanel(plugin);
+    try {
+      const name = file.basename;
+      assert.ok(!texts(root).includes(`Add ${name}`), `${name} is not offered as a source`);
+      assert.ok(!texts(root).includes('Ask about this note'), `${name} cannot be asked about`);
+      assert.ok(!texts(root).some((text) => text.startsWith('Distill cards · ')), `${name} cannot be distilled`);
+      assert.ok(texts(root).includes(`${name} is excluded from AI, so it cannot be asked about or organized here.`));
+    } finally { panel.destroy(); }
+  }
+  app.workspace.setActiveFile(allowed);
+  const { root, panel } = mountPanel(plugin);
+  try { assert.ok(texts(root).includes('Add Open'), 'a note that may be sent is still offered'); } finally { panel.destroy(); }
+});
+
 test('a newly added excluded source can be removed, and earlier answers moving to another connection are previewed first', async (t) => {
   const { plugin, app } = await loaded();
   plugin.settings.language = 'en';
@@ -2425,7 +2477,7 @@ test('a newly added excluded source can be removed, and earlier answers moving t
   await plugin.updateAiSettings({ aiEnabled: true });
   t.mock.method(plugin.access, 'canUse', () => true);
   const note = app.vault.seedFile('Notes/Private plan.md', '# Private plan\n\nLaunch on Friday.\n');
-  const secret = app.vault.seedFile('Notes/Secret.md', '---\ntangrow_ai: false\n---\n# Secret\n\nDo not send.\n');
+  const secret = app.vault.seedFile('Notes/Secret.md', '# Secret\n\nDo not send.\n');
   const previews: Array<{ notes: number; history: readonly string[] | undefined }> = [];
   t.mock.method(harness.SendPreviewModal.prototype, 'ask', function (this: { preview: { notes: unknown[] }; history?: readonly string[] }) {
     previews.push({ notes: this.preview.notes.length, history: this.history });
@@ -2448,6 +2500,9 @@ test('a newly added excluded source can be removed, and earlier answers moving t
     app.workspace.setActiveFile(secret);
     panel.refresh();
     await click(root, 'Add Secret');
+    // Excluded after it was added: the panel never offers an excluded note, so the send has to catch this one.
+    (secret as unknown as { content: string }).content = '---\ntangrow_ai: false\n---\n# Secret\n\nDo not send.\n';
+    panel.refresh();
     input.value = 'And the secret?';
     input.dispatchEvent(keyEvent('Enter'));
     await flush(); await flush();

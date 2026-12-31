@@ -36,6 +36,14 @@ export class ViewElement extends EventTarget {
   }
   empty() { this.children = []; this.textContent = ''; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(item => item !== this); }
+  insertAdjacentElement(where: InsertPosition, element: ViewElement) {
+    const parent = this.parent;
+    if (where !== 'afterend' || !parent) throw new Error(`insertAdjacentElement(${where}) is not mocked`);
+    element.remove();
+    parent.children.splice(parent.children.indexOf(this) + 1, 0, element);
+    element.parent = parent;
+    return element;
+  }
   focus() {}
   scrollIntoView(options?: ScrollIntoViewOptions) { this.scrolled = options; }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }

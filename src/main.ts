@@ -122,6 +122,8 @@ export type OrganizeTaskId = 'para-file' | 'distill-cards' | 'daily-review' | 'c
 /** The open note for a one-click task: its kind, and the selected passage with its section when there is one. */
 export interface NoteFocus extends OrganizeFocus {
   path: string; name: string; kind: string;
+  /** Excluded from AI by `tangrow_ai: false` or an excluded folder: the panel offers nothing that would send it. */
+  excluded?: boolean;
   /** The project the note belongs to (its project note), for the project tasks (docs/AI-ENGINE.md 8.9, 8.10). */
   project?: { path: string; name: string };
 }
@@ -2535,11 +2537,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const kind = String(this.app.metadataCache.getFileCache(file)?.frontmatter?.tangrow_kind ?? '');
     const owner = this.projectFor(file.path);
     const project = owner?.notePath ? { project: { path: owner.notePath, name: owner.name } } : {};
+    // The same check as the source search and the send, so the panel never offers a note it would refuse (#323).
+    const excluded = this.aiAllowed()(file.path) ? {} : { excluded: true };
     const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
     const focus = editor?.getSelection().trim() ?? '';
-    if (!editor || !focus) return { path: file.path, name: file.basename, kind, ...project };
+    if (!editor || !focus) return { path: file.path, name: file.basename, kind, ...excluded, ...project };
     const heading = this.headingAbove(file, editor.getCursor('from').line);
-    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}), ...project };
+    return { path: file.path, name: file.basename, kind, focus, ...(heading ? { section: heading.heading } : {}), ...excluded, ...project };
   }
   private activeMarkdown(origin?: WorkspaceLeaf): TFile | null {
     const file = this.activeFile(origin);

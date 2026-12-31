@@ -44,6 +44,10 @@ export class TangrowTasks extends ItemView {
   /** The last fully read version of each row, shown while its note is being read again after a write. */
   private readonly lastKnown = new Map<string, TaskItem>();
   private placements = new Map<string, Placement>();
+  /** Each drawn row by task key, so opening or closing details touches two rows instead of redrawing the list (#324). */
+  private rowEls = new Map<string, { row: HTMLElement; text: HTMLElement; group: TaskGroup }>();
+  /** The detail panel drawn last, removed when another row opens in place. */
+  private detailEl: HTMLElement | null = null;
   private readonly writes = new Map<string, Promise<void>>();
   /**
    * Per row, the states (status and label) this view's own writes moved its task through, the version the last one
@@ -231,6 +235,7 @@ export class TangrowTasks extends ItemView {
     const listEl = main.createDiv({ cls: 'tangrow-tasks-list', attr: { role: 'list', 'aria-label': this.title(data) } });
     listEl.addEventListener('keydown', (event) => this.keydown(event, listEl));
     this.placements = new Map();
+    this.rowEls = new Map();
     if (!groups.length) this.renderEmpty(listEl, scope.length > 0);
     for (const group of groups) this.renderGroup(listEl, group, today);
     main.createDiv({ cls: 'tangrow-tasks-keys', text: this.t('↑↓ move · Space complete · Enter details · T today · L later · N new') });
@@ -406,10 +411,59 @@ export class TangrowTasks extends ItemView {
       if (hint) text.createSpan({ cls: 'tangrow-task-meta', text: hint });
     }
     this.renderMeta(text, item, group, today);
-    text.addEventListener('click', () => { this.expanded = this.expanded === item.key ? null : item.key; this.focusKey = item.key; this.render(); });
+    text.addEventListener('click', () => this.toggleDetail(item));
+    this.rowEls.set(item.key, { row, text, group });
     const source = row.createEl('button', { cls: 'tangrow-tasks-source', text: item.noteName, attr: { type: 'button', 'aria-label': this.t('Open {name} at this task', { name: item.noteName }) } });
     source.addEventListener('click', () => { void this.host.openNote(item.path, item.line).catch((error: unknown) => new Notice(describeError(this.host.settings.language, error))); });
     if (this.expanded === item.key) this.renderDetail(parent, item, done, today);
+  }
+
+  /** Opens or closes one row's details; the list is only redrawn when that cannot be done in place. */
+  private toggleDetail(item: TaskItem): void {
+    const next = this.expanded === item.key ? null : item.key;
+    this.focusKey = item.key;
+    if (this.patchDetail(next)) return;
+    this.expanded = next;
+    this.render();
+  }
+
+  /**
+   * Swaps the open detail panel without rebuilding every row: with 10,000 rows a full render took over a second per
+   * Enter (#324). Falls back to a full render while a field is being edited, or when a row hint would change.
+   */
+  private patchDetail(next: string | null): boolean {
+    if (!this.mounted || this.editing()) return false;
+    const target = next === null ? undefined : this.rowEls.get(next);
+    if (next !== null && (!target || !this.placements.has(next))) return false;
+    ownerBot: {
+      const placement = next === null ? undefined : this.placements.get(next);
+      const hints = this.host.assistantEntry?.()?.taskHints?.(placement?.item);
+      const before = this.taskHints;
+      if ((hints?.size ?? 0) !== (before?.size ?? 0) || [...(hints ?? [])].some(([key, value]) => before?.get(key) !== value)) return false;
+    }
+    const previous = this.expanded === null ? undefined : this.rowEls.get(this.expanded);
+    this.suggest?.dispose();
+    this.suggest = undefined;
+    this.detailEl?.remove();
+    this.detailEl = null;
+    previous?.text.setAttribute('aria-expanded', 'false');
+    this.expanded = next;
+    if (next !== null && target) {
+      const item = this.placements.get(next)!.item;
+      const section = target.row.parentElement;
+      if (!section) { this.render(); return true; }
+      target.row.insertAdjacentElement('afterend', this.renderDetail(section, item, item.status === 'x' || item.status === 'X', new Date()));
+      target.text.setAttribute('aria-expanded', 'true');
+    }
+    const focus = next === null ? previous?.row : target?.row;
+    if (focus) {
+      // Only one row is in the tab order; moving it does not need a pass over every row.
+      const tabbable = this.contentEl.querySelector<HTMLElement>('[data-task-key][tabindex="0"]');
+      if (tabbable && tabbable !== focus) tabbable.tabIndex = -1;
+      focus.tabIndex = 0;
+      focus.focus({ preventScroll: true });
+    }
+    return true;
   }
 
   private renderMeta(parent: HTMLElement, item: TaskItem, group: TaskGroup, today: Date): void {
@@ -443,9 +497,10 @@ export class TangrowTasks extends ItemView {
     if (!meta.childElementCount) meta.remove();
   }
 
-  private renderDetail(parent: HTMLElement, item: TaskItem, done: boolean, today: Date): void {
+  private renderDetail(parent: HTMLElement, item: TaskItem, done: boolean, today: Date): HTMLElement {
     const detail = parent.createDiv({ cls: 'tangrow-tasks-detail' });
     detail.dataset.detailKey = item.key;
+    this.detailEl = detail;
     const writable = this.canWrite() && !item.pending && !done;
     const field = (label: string) => {
       const row = detail.createDiv({ cls: 'tangrow-tasks-field' });
@@ -527,6 +582,7 @@ export class TangrowTasks extends ItemView {
       event.preventDefault();
       addTag(input.value);
     });
+    return detail;
   }
 
   /** Edits to one task run one after another, so each starts from the line the previous one wrote. */
@@ -599,8 +655,7 @@ export class TangrowTasks extends ItemView {
       void this.write(item, { kind: 'status', done: !(item.status === 'x' || item.status === 'X') });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      this.expanded = this.expanded === item.key ? null : item.key;
-      this.render();
+      this.toggleDetail(item);
     } else if (key === 't') {
       event.preventDefault();
       void this.write(item, { kind: 'date', marker: '⏳', date: dayKey() });

@@ -363,8 +363,12 @@ export class Notice {
   readonly messageEl = new ViewElement();
   /** The notice shown last, so tests can click it. */
   static last: Notice | undefined;
-  /** Clicking the notice dispatches `click` here, as on Obsidian's notice element. */
-  readonly noticeEl = Object.assign(new EventTarget(), { click(this: EventTarget) { this.dispatchEvent(new Event('click')); } });
+  /** The whole notice, padding included: Obsidian hides the notice on a click anywhere here. */
+  readonly containerEl = Object.assign(new EventTarget(), { click(this: EventTarget) { this.dispatchEvent(new Event('click')); } });
+  /** Clicking the message dispatches `click` here, then bubbles to the container, as in Obsidian. */
+  readonly noticeEl = Object.assign(new EventTarget(), {
+    click: (): void => { this.noticeEl.dispatchEvent(new Event('click')); this.containerEl.dispatchEvent(new Event('click')); }
+  });
   hidden = false;
   constructor(readonly text: string, readonly duration?: number) { notices.push(text); Notice.last = this; }
   hide(): void { this.hidden = true; }
