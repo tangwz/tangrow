@@ -179,7 +179,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (row) {
         if (!relay && !first && (!follow || follow.moves < 3)) splitCard(parent, bot.splits, row, t);
         const current = bot.delegate.list.find(d => !d.starting && d.patch.tag === bot.delegate.tag && d.patch.path === row.path && d.patch.line === row.line && d.patch.after === row.original);
-        const label = current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
+        const label = current?.outcome?.checkpoint ? t('Paused · Daily background limit') : current?.state === 'decision' ? t('Waiting for you') : current?.state === 'working'
           ? t('Working') : current?.state === 'returned' ? t('Draft ready · Please review') : t('Assign to Bot…');
         button(parent, label, () => this.delegateTask(row));
       }

@@ -48,17 +48,20 @@ export async function replaceDrafts(host: BotHost, version: string, items: Draft
 
 // Advance the content version too: a window that read before this charge must
 // not overwrite the marker with a snapshot that omitted the unpaid draft.
-export function stageDraft(shared: SharedTransaction, id: string, version: string, next: string) {
+export function stageDraft(shared: SharedTransaction, draft: Draft, version: string, next: string, resume: boolean) {
   const store = storeOf(shared);
   const read = store.get(key);
   read.onsuccess = () => {
     const current = snapshot(read.result);
-    const item = current.items.find(d => d.id === id);
-    if (current.version !== version || item?.state !== 'working' || item.sent !== false || !item.preparation || item.preparation.missing) {
+    const index = current.items.findIndex(d => d.id === draft.id);
+    const item = current.items[index];
+    const eligible = resume ? item?.state === 'decision' && !item.dismissed && !!item.outcome?.checkpoint
+      : item?.state === 'working' && item.sent === false && !!item.preparation && !item.preparation.missing;
+    if (current.version !== version || !eligible) {
       store.transaction.abort();
       return;
     }
-    item.sent = true;
+    current.items[index] = { ...draft, sent: true };
     store.put({ ...current, version: next }, key);
   };
 }

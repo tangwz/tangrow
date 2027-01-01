@@ -1,3 +1,5 @@
+import { revisionOfParts } from '../engine/revision';
+import { grantVersion, readGrant, sameGrant } from './gate';
 import { stageTrial } from './storage/trial-counts';
 import type { BotHost } from './host';
 import type { AssignmentPatch } from '../engine/assignment';
@@ -17,7 +19,7 @@ export interface Draft {
   // A clarification may be based on different sources than the retained draft.
   previous?: Pick<Draft, 'outcome' | 'recipient' | 'revisions'>;
   patch: AssignmentPatch;
-  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
+  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number; grant?: string };
   // Only an explicit false proves that no request could have left this device.
   sent?: boolean;
   opened?: boolean;
@@ -46,6 +48,18 @@ export interface Draft {
   changes: string[];
 }
 
+export const grantDigest = (auth: NonNullable<ReturnType<typeof readGrant>>) => revisionOfParts(null, '', grantVersion(auth));
+
+export function restoreForReview(item: Draft, prior: Draft | undefined, result: LoopOutcome) {
+  if (item.sent || !prior || (result.state !== 'excluded' && result.state !== 'suspicious')) return false;
+  Object.assign(item, forReview(prior));
+  return true;
+}
+
+function forReview(item: Draft): Draft {
+  return { ...item, outcome: item.outcome && { ...item.outcome, state: 'excluded', checkpoint: undefined } };
+}
+
 const unsent = (d: Draft) => d.state === 'working' && d.preparation && !d.preparation.missing && d.sent === false;
 
 export async function drafts(host: BotHost, discardUnsent = false) {
@@ -71,6 +85,19 @@ export async function drafts(host: BotHost, discardUnsent = false) {
   });
   result.items = result.items.filter(d => !unsent(d));
   for (const item of result.items) if (item.state === 'working') item.state = 'decision';
+  // A new grant never inherits pending automatic sends. Show this immediately
+  // on restore, but only retire the checkpoint under the producer lock.
+  if (result.items.some(d => d.outcome?.checkpoint)) {
+    const auth = readGrant(host);
+    if (auth) {
+      const digest = grantDigest(auth);
+      const stale = (d: Draft) => d.outcome?.checkpoint && d.preparation?.grant !== digest;
+      if (result.items.some(stale)) {
+        result.items = result.items.map(d => stale(d) ? forReview(d) : d);
+        if (discardUnsent) result.version = await persist(host, result.version, result.items, () => sameGrant(host, auth));
+      }
+    }
+  }
   return result;
 }
 // Read state is monotonic for one delivered revision. Do not advance the

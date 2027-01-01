@@ -9,16 +9,17 @@ import type { BotHost } from './host';
 import type { Briefs } from './briefs';
 import type { Piles } from './piles';
 import type { Delegate } from './delegate';
-import type { Draft } from './drafts';
+import { grantDigest, type Draft } from './drafts';
 import { dayKey } from '../model';
 import { schedule } from './scheduler';
 import { budget } from './budget';
+import { PreparationDeferred } from './loop';
 import { stageDraft } from './storage/drafts';
 import { plan } from './work-plan';
 import { preparationChoices, readGrant, running, sameGrant } from './gate';
 
 type Source = NonNullable<Draft['preparation']>['source'];
-interface Candidate { row: Row; source: Source; missing: boolean }
+interface Candidate { row: Row; source: Source; missing: boolean; resume?: Draft }
 const minute = 60000;
 // A task that failed before any request left waits this long, and so does
 // every task once several have failed in a row.
@@ -31,6 +32,7 @@ export interface Automatic {
   valid(): boolean;
   step(item: Draft, version: string, committed: (next: string) => void): Promise<void>;
   now: number;
+  resume?: Draft;
 }
 
 export class Proactive {
@@ -72,14 +74,14 @@ export class Proactive {
     void this.tick();
   }
 
-  private pick(previous: Draft[], now: Date, folders: string[]): Candidate | undefined {
+  private pick(previous: Draft[], now: Date, auth: NonNullable<ReturnType<typeof readGrant>>): Candidate | undefined {
     const day = this.host.today();
     const choice = this.choices!;
     const index = this.host.index();
     const modified = new Map(index.notes.map(n => [n.path, n.modified]));
     const rows = new Map<string, Row>();
     const links = new VaultLinks(index.notes);
-    const allowed = (path: string) => folders.some(f => path.startsWith(f + '/'));
+    const allowed = (path: string) => auth.folders.some(f => path.startsWith(f + '/'));
     // A collection can add a result link without removing the tag. Neither
     // that approved edit nor an approved date change is a new assignment.
     const seen = new Set<string>();
@@ -90,7 +92,10 @@ export class Proactive {
     const tried = ({ row }: Candidate) => this.failed.get(rowKey(row.path, row.original)) ?? 0;
     // Tasks not tried yet go first, then the one that failed longest ago.
     const first = (list: Candidate[]) => list.reduce<Candidate | undefined>((a, b) => !a || tried(b) < tried(a) ? b : a, undefined);
-    const tags: Candidate[] = [];
+    const resumed: Candidate[] = [], tags: Candidate[] = [];
+    const queued = new Map(previous.filter(d => d.outcome?.checkpoint && !d.dismissed && d.state === 'decision'
+      && d.preparation && d.preparation.day < day && d.preparation.grant === grantDigest(auth)
+      && d.patch.tag === this.delegate.tag).map(d => [rowKey(d.patch.path, d.patch.after), d]));
     for (const draft of previous) {
       const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
@@ -105,17 +110,25 @@ export class Proactive {
       }
     }
     for (const row of this.delegate.candidates('')) {
-      if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(rowKey(row.path, row.original))) continue;
+      const key = rowKey(row.path, row.original);
+      if (seen.has(key) && !queued.has(key)) continue;
+      if (row.original.length > 2000 || suspiciousTask(row.original)) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
       try {
         const missing = !allowed(row.path) || links.references(row.path, row.original).some(link => !link.target || !allowed(link.target));
         if (!missing && paused || recent(this.failed.get(rowKey(row.path, row.original)) ?? -Infinity)) continue;
+        const resume = queued.get(key), source = resume?.preparation?.source;
+        if (!missing && resume && source && (source === 'tag' ? choice.autoTag : choice.proactive)) {
+          resumed.push({ row, source, missing, resume });
+        }
+        if (seen.has(key)) continue;
         if (tagged(row.original, this.delegate.tag) === row.original) {
           if (choice.autoTag) tags.push({ row, source: 'tag', missing });
         } else if (!missing) rows.set(taskKey(row), row);
       } catch { /* Unsupported task syntax. */ }
     }
+    if (resumed.length) return resumed.reduce((a, b) => a.resume!.at <= b.resume!.at ? a : b);
     const tag = first(tags);
     if (tag && !tried(tag) || !choice.proactive || !rows.size) return tag;
     const taken = previous.filter(d => d.preparation?.day === day && d.preparation.source !== 'tag');
@@ -177,9 +190,9 @@ export class Proactive {
         waiting = this.briefs.beforePile?.();
         if (waiting) return { wait: waiting, due: offered };
         const now = clock.now();
-        const next = this.pick(previous, now, auth.folders);
+        const next = this.pick(previous, now, auth);
         if (!next) return;
-        const { row, source, missing } = next;
+        const { row, source, missing, resume } = next;
         const revision = this.host.note(row.path)?.revision;
         const valid = () => {
           if (!current() || this.delegate.tag !== tag || !this.briefs.approved) return false;
@@ -214,16 +227,24 @@ export class Proactive {
         const active = () => current() && !clock.quiet();
         const step: Automatic['step'] = async (item, version, committed) => {
           waiting = await otherBrief(this.host, signal);
-          if (missing || steps >= 6 || waiting || !active()) { stopped = true; throw new Error('Preparation deferred'); }
+          if (missing || steps >= 6 || waiting || !active()) { stopped = true; throw new PreparationDeferred(); }
           steps++;
           const next = item?.sent === false ? crypto.randomUUID() : undefined;
+          // At handoff, preserve the paid steps but consume the automatic
+          // retry: a crash from this point leaves an uncertain request.
+          if (next && resume?.outcome) item.outcome = { ...resume.outcome, state: 'stopped', checkpoint: undefined };
           const charge = await budget(this.host, day, {
             job: 'other', active, limit: () => schedule(this.host).limit,
-            stageDraft: next ? shared => stageDraft(shared, item.id, version, next) : undefined
+            stageDraft: next ? shared => stageDraft(shared, item, version, next, !!resume) : undefined
           });
           if (charge.granted) { stopped = true; this.streak.count = 0; }
           if (charge.granted && next) { item.sent = true; committed(next); }
-          if (!charge.granted || !active()) { stopped = true; throw new Error('Preparation deferred'); }
+          if (!charge.granted || !active()) {
+            stopped = true;
+            const quota = !charge.granted && active() && charge.used >= schedule(this.host).limit;
+            if (quota && item?.preparation) item.preparation.grant = grantDigest(auth);
+            throw new PreparationDeferred(quota);
+          }
         };
         const interrupt = this.interrupt;
         this.interrupt = undefined;
@@ -234,7 +255,7 @@ export class Proactive {
           return (await budget(this.host, day)).used < schedule(this.host).limit && clock.desktop() && !clock.quiet()
             && dayKey(clock.now().getTime()) === day;
         };
-        const auto: Automatic = { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step };
+        const auto: Automatic = { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step, resume };
         try { await this.delegate.prepare(row, auto); }
         catch (error) {
           // Pausing, a change of access or note, and the user's own request

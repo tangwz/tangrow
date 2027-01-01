@@ -1,4 +1,8 @@
 {
+  "The task is updating or has changed. Copy your edits and reopen the task before continuing.": "任务正在更新或已有变化。请复制输入的内容，重新打开任务后再继续。",
+  "The sources or access changed. Review the task and access before continuing.": "资料或权限已变。请重新确认任务和范围后再继续。",
+  "Paused · Daily background limit": "已暂停 · 每日后台额度用完",
+  "The daily background limit was reached. Bot will continue after the reset if the task and access are unchanged.": "每日后台额度已用完。任务和权限未变时，糖果会在额度重置后接着做。",
   "Draft changed in another pane. Review the latest text and sources before sending.": "另一窗格改了草稿。发送前请核对最新文字和来源。",
   "Ordinary conversations were deleted. The main conversation was not cleared. Check it before trying again.": "普通会话已删除。糖果主线未清空，请核对后重试。",
   "Bot main conversation including unsent drafts and earlier versions": "糖果主线（含未发送的草稿和旧版记录）",

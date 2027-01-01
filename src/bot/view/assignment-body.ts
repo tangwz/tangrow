@@ -11,6 +11,10 @@ export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, dra
   if (draft.state === 'decision' && (result?.state === 'stopped' || (!result && !draft.starting && !draft.preparation?.missing)))
     note(parent, t('Interrupted. No further requests will be sent.')).setAttribute('role', 'status');
   if (!result) return;
+  if (result.state === 'excluded' && draft.preparation)
+    note(parent, t('The sources or access changed. Review the task and access before continuing.')).setAttribute('role', 'status');
+  if (result.state === 'quota-paused')
+    note(parent, t('The daily background limit was reached. Bot will continue after the reset if the task and access are unchanged.')).setAttribute('role', 'status');
   const timedOut = draft.state === 'decision' && draft.lastAttemptTimedOut === true;
   const requestFailed = draft.state === 'decision' && result.state === 'error';
   const paragraphs: HTMLElement[] = [];

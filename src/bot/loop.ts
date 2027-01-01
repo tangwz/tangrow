@@ -3,6 +3,7 @@ import { suspiciousTask } from './task-safety';
 import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
+import { revisionOfParts } from '../engine/revision';
 import { renderContextData } from '../engine/context';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
@@ -66,9 +67,18 @@ export interface ResultBlock { text: string; evidence: Array<{ path: string; quo
 export interface StepRecord { step: number; calls: string[]; sent: SentPart[]; suspicious: boolean }
 export type DispatchHistory = Pick<LoopOutcome, 'steps' | 'read' | 'listed'>;
 
+export class PreparationDeferred extends Error {
+  constructor(readonly quota = false) { super('Preparation deferred'); }
+}
+export interface PreparationCheckpoint {
+  inputs: string[];
+  calls: ToolCall[][];
+}
+
 export interface LoopOutcome {
   next?: Step;
-  state: 'done' | 'step-limit' | 'stopped' | 'suspicious' | 'excluded' | 'error';
+  state: 'done' | 'step-limit' | 'stopped' | 'suspicious' | 'excluded' | 'quota-paused' | 'error';
+  checkpoint?: PreparationCheckpoint;
   blocks: ResultBlock[];
   missing: string;
   question?: Question;
@@ -83,6 +93,7 @@ export interface LoopOutcome {
 
 export interface LoopRequest {
   preparation?: boolean;
+  resume?: LoopOutcome;
   request(req: GenerateRequest, dispatch: () => Promise<void>): Promise<GenerateResult>;
   vault: LookupVault;
   scope(): LookupScope | null;
@@ -215,6 +226,9 @@ function dataMessage(results: ToolResult[], locale: LoopRequest['locale']) {
 export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
   const outcome: LoopOutcome = { state: 'step-limit', read: [], listed: [], steps: [], requests: 0, blocks: [],
     missing: '', dropped: 0, usage: { input: 0, output: 0 } };
+  const prior = input.preparation ? input.resume?.checkpoint : undefined;
+  if (prior && input.resume) outcome.usage = { ...input.resume.usage };
+  const checkpoint: PreparationCheckpoint = { inputs: [], calls: [] };
   try {
     const access = new LookupAccess(input.vault, () => input.scope(), input.signal);
     input.onAccess?.(access);
@@ -248,6 +262,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const last = step === limit;
       const recovering = recoveryRepliesLeft > 0;
       const record: StepRecord = { step, sent: [], calls: [], suspicious };
+      const saved = prior?.calls[step - 1];
       let dispatched = false;
       const dispatch = async () => {
         if (dispatched) throw new AccessChanged();
@@ -262,7 +277,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         const summary = tools.summary();
         outcome.read = summary.filter(p => p.how !== 'title');
         outcome.listed = summary.filter(p => p.how === 'title');
-        input.onProgress?.(record, { steps: outcome.steps.slice(), read: outcome.read, listed: outcome.listed });
+        if (!saved) input.onProgress?.(record, { steps: outcome.steps.slice(), read: outcome.read, listed: outcome.listed });
       };
       let counted = false;
       const onUsage = (usage: ProviderUsage) => {
@@ -274,13 +289,26 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (usage.outputReported === false) outcome.usage.outputReported = false;
         if (usage.costUsd !== undefined) outcome.usage.costUsd = (outcome.usage.costUsd ?? 0) + usage.costUsd;
       };
+      // Rebuild earlier turns through live read permissions, not stored note
+      // excerpts. If the material differs, do not send the saved conversation.
+      if (input.preparation) {
+        const data = JSON.stringify([system, input.goal, dataMessage(pending, input.locale), checkpoint.calls]);
+        const revision = revisionOfParts(null, data, data);
+        if (prior && step <= prior.calls.length + 1 && revision !== prior.inputs[step - 1]) throw new AccessChanged();
+        checkpoint.inputs.push(revision);
+      }
       let json: unknown;
       try {
-        const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last || recovering, !!input.taskData, !!input.onDecision),
-          maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
-        if (!dispatched) throw new AccessChanged();
-        onUsage(reply.usage);
-        json = reply.json;
+        if (saved) {
+          await dispatch();
+          json = { action: 'look', calls: saved };
+        } else {
+          const reply = await input.request({ system, messages: [...messages], schema: stepSchema(last || recovering, !!input.taskData, !!input.onDecision),
+            maxTokens: MAX_OUTPUT, signal: input.signal, onUsage }, dispatch);
+          if (!dispatched) throw new AccessChanged();
+          onUsage(reply.usage);
+          json = reply.json;
+        }
       } catch (error) {
         if (dispatched && !counted) onUsage({ input: 0, output: 0, inputReported: false, outputReported: false });
         if (!dispatched || !(error instanceof ProviderError) || error.code !== 'invalid-output') throw error;
@@ -303,6 +331,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         break;
       }
       const calls = callsFrom(json);
+      if (input.preparation) checkpoint.calls.push(calls);
       record.calls = calls.length ? calls.map(c => c.tool) : ['invalid'];
       if (last) { if (calls.length) record.calls = ['refused']; break; }
       if (recovering) {
@@ -349,6 +378,10 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
   } catch (error) {
     if (input.signal.aborted || (error instanceof ProviderError && error.code === 'aborted')) outcome.state = 'stopped';
     else if (error instanceof AccessChanged) outcome.state = 'excluded';
+    else if (error instanceof PreparationDeferred) {
+      outcome.state = error.quota && checkpoint.calls.length ? 'quota-paused' : 'stopped';
+      if (outcome.state === 'quota-paused') outcome.checkpoint = checkpoint;
+    }
     else {
       outcome.state = 'error';
       outcome.error = error instanceof ProviderError ? error.code : 'network';

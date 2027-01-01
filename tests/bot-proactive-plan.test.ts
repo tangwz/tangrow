@@ -1395,3 +1395,174 @@ for (const reason of ['quiet', 'desktop', 'index', 'limit', 'stop', 'clock', 're
     f.bot.stop();
   });
 }
+
+async function midway() {
+  const f = fixture();
+  f.tasks.push({ path, line: 1, text: 'Another #bot', done: false });
+  await fill(f, 16);
+  const send = f.host.request!;
+  f.host.request = async (...args) => {
+    const reply = await send(...args);
+    return f.sent.length <= 4
+      ? { ...reply, json: { action: 'look', calls: [{ tool: 'tasks' }] } } : reply;
+  };
+  await f.tick();
+  return f;
+}
+
+test('quota exhaustion pauses the paid steps without reporting a connection failure', async t => {
+  const f = await midway();
+  t.after(() => f.bot.stop());
+  const { showDraft } = await import('../src/bot/view/assignment-body');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const root = new ViewElement();
+  const draft = (await drafts(f.host)).items[0]!;
+  showDraft(root as unknown as HTMLElement, {} as Parameters<typeof showDraft>[1], key => key, draft, f.bot.trial);
+  assert.match(root.text, /daily background limit/i);
+  assert.doesNotMatch(root.text, /connection|failed|stopped after/i);
+  await f.tick();
+  assert.deepEqual([draft.outcome?.requests, f.sent.length, await f.used()], [4, 4, 20]);
+});
+
+test('next day resumes the same draft before fresh tags, rebuilding four turns without paying twice', async t => {
+  const f = await midway();
+  const id = f.bot.delegate.list[0]!.id;
+  f.bot.stop();
+  f.tasks.reverse();
+  f.now.setDate(26);
+  const restored = createBot(f.host)!;
+  t.after(() => restored.stop());
+  f.state.quiet = true;
+  restored.piles.start();
+  restored.proactive.start();
+  f.state.quiet = false;
+  const send = f.host.request!;
+  const turns: number[] = [];
+  f.host.request = async (...args) => { turns.push(args[1].messages.length); return send(...args); };
+  await restored.proactive.tick();
+  assert.deepEqual(turns, [9]);
+  const current = (await drafts(f.host)).items;
+  assert.equal(current.length, 1);
+  assert.deepEqual([current[0]?.id, current[0]?.state, current[0]?.outcome?.requests], [id, 'returned', 5]);
+  assert.deepEqual(current[0]?.outcome?.steps.map(s => s.step), [1, 2, 3, 4, 5]);
+  await restored.proactive.tick();
+  assert.deepEqual(turns, [9, 1]);
+  assert.equal((await budget(f.host, f.host.today())).used, 2);
+});
+
+test('quota checkpoints never bypass a skip, changed access, or completed task', async t => {
+  for (const reason of ['skip', 'access', 'done']) {
+    const f = await midway();
+    t.after(() => f.bot.stop());
+    f.tasks.pop();
+    if (reason === 'skip') await f.bot.delegate.mark(f.bot.delegate.list[0]!, true);
+    if (reason === 'access') f.auth.briefConsent = 'replacement';
+    if (reason === 'done') f.tasks[0]!.done = true;
+    f.now.setDate(26);
+    await f.tick();
+    assert.equal(f.sent.length, 4, reason);
+    assert.equal((await budget(f.host, f.host.today())).used, 0, reason);
+  }
+});
+
+test('a resumed assignment still stops after six paid steps across both days', async t => {
+  const f = await midway();
+  t.after(() => f.bot.stop());
+  const send = f.host.request!;
+  f.host.request = async (...args) => ({ ...await send(...args), json: { action: 'look', calls: [] } });
+  f.now.setDate(26);
+  await f.tick();
+  const draft = (await drafts(f.host)).items[0]!;
+  assert.deepEqual([draft.outcome?.state, draft.outcome?.requests, draft.outcome?.usage.input], ['step-limit', 6, 6]);
+  assert.equal(draft.outcome?.checkpoint, undefined);
+  assert.equal((await budget(f.host, f.host.today())).used, 2);
+});
+
+test('a provider failure on the final paid request is not queued for automatic retry', async t => {
+  const f = fixture();
+  t.after(() => f.bot.stop());
+  await fill(f, 19);
+  f.host.request = async (_, _input, dispatch) => {
+    await dispatch();
+    f.sent.push('proactive');
+    throw new ProviderError('network', 'offline');
+  };
+  await f.tick();
+  assert.equal(await f.used(), 20);
+  f.now.setDate(26);
+  await f.tick();
+  assert.equal(f.bot.delegate.list[0]?.outcome?.state, 'error');
+  assert.deepEqual(f.sent, ['proactive']);
+});
+
+test('restart after charging a continuation preserves paid history without resending an uncertain request', async t => {
+  const f = await midway();
+  const id = f.bot.delegate.list[0]!.id;
+  f.now.setDate(26);
+  f.host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    f.bot.stop();
+    throw new Error('Interrupted');
+  };
+  await f.tick();
+  f.state.quiet = true;
+  const restarted = createBot(f.host)!;
+  t.after(() => restarted.stop());
+  restarted.piles.start();
+  restarted.proactive.start();
+  await restarted.delegate.restore();
+  const draft = restarted.delegate.list[0]!;
+  assert.deepEqual([draft.id, draft.state, draft.outcome?.state, draft.outcome?.requests], [id, 'decision', 'stopped', 4]);
+  assert.equal(draft.outcome?.checkpoint, undefined);
+  assert.equal((await budget(f.host, f.host.today())).used, 1);
+  f.state.quiet = false;
+  f.tasks.pop();
+  await restarted.proactive.tick();
+  assert.equal((await budget(f.host, f.host.today())).used, 1);
+});
+
+test('background updates do not replace the active editor of a quota-paused task', async t => {
+  const f = await midway();
+  t.after(() => f.bot.stop());
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  const root = Object.assign(new ViewElement(), { isConnected: true, ownerDocument: {}, contains: () => false });
+  t.after(assignments(root as unknown as HTMLElement, f.bot, {} as NonNullable<BotHost['ui']>, key => key,
+    '', undefined, false, undefined, f.bot.delegate.list[0]!.id));
+  const field = root.querySelectorAll('textarea')[0]!;
+  field.value = 'Unsubmitted revision';
+  field.dispatchEvent(new Event('input'));
+  f.bot.delegate.dispatchEvent(new Event('change'));
+  assert.equal(root.querySelectorAll('textarea')[0]?.value, 'Unsubmitted revision');
+  assert.equal(root.querySelectorAll('textarea')[0], field);
+  f.now.setDate(26);
+  await f.tick();
+  root.querySelectorAll('button').find(b => b.text === 'Continue with fresh access')!.click();
+  assert.match(root.text, /Copy your edits/);
+  assert.equal(root.querySelectorAll('textarea')[0]?.value, 'Unsubmitted revision');
+});
+
+for (const change of ['grant', 'material']) {
+  test('a changed ' + change + ' returns the four paid steps for review rather than replacing them with a partial replay', async t => {
+    const f = await midway();
+    t.after(() => f.bot.stop());
+    f.tasks.pop();
+    f.bot.stop();
+    if (change === 'grant') f.auth.briefConsent = 'replacement';
+    else f.host.read = async () => ({ fields: null, body: '- [ ] Changed unconnected text' });
+    f.now.setDate(26);
+    f.state.quiet = true;
+    const restored = createBot(f.host)!;
+    t.after(() => restored.stop());
+    restored.piles.start();
+    restored.proactive.start();
+    f.state.quiet = false;
+    await restored.proactive.tick();
+    const item = (await drafts(f.host)).items[0]!;
+    assert.deepEqual([item.sent, item.outcome?.state, item.outcome?.requests, item.outcome?.steps.length], [true, 'excluded', 4, 4]);
+    assert.equal(item.outcome?.checkpoint, undefined);
+    assert.equal(restored.delegate.count, 1);
+    assert.equal(f.sent.length, 4);
+    assert.equal((await budget(f.host, f.host.today())).used, 0);
+  });
+}

@@ -52,7 +52,7 @@ export function consume(queue: Queue, task: 'distill-cards' | 'para-file', paths
 export async function waitingDrafts(host: BotHost): Promise<PendingApproval[]> {
   if (!host.assignment) return [];
   return (await drafts(host)).items
-    .filter(d => !d.dismissed && (d.state === 'decision' || d.state === 'returned' && !d.opened))
+    .filter(d => !d.dismissed && (d.state === 'decision' && !d.outcome?.checkpoint || d.state === 'returned' && !d.opened))
     .map(d => ({ id: d.id, created: d.at, count: 1 }));
 }
 

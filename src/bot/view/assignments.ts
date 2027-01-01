@@ -22,7 +22,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let listing = false;
   const relaySlots: HTMLElement[] = [];
   const reportContent = () => showContent?.(!listing || relaySlots.some(slot => slot.childElementCount > 0));
-  let waiting: { id: string; refresh: (item: Draft) => void } | undefined;
+  let waiting: { id: string; editor?: HTMLTextAreaElement; refresh: (item: Draft) => void } | undefined;
   const reset = () => { indicators = []; relaySlots.length = 0; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
   function input(value: string) {
@@ -148,6 +148,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     } catch { if (ticket === revision) fail(); }
   }
   function status(item: Draft) {
+    if (item.outcome?.checkpoint) return t('Paused · Daily background limit');
     if (item.state === 'working' && item.preparation?.step) return t('Preparing draft · Step {step} of 6', { step: item.preparation.step });
     return item.state === 'working' ? t('Working') : item.state === 'decision' ? t('Waiting for you')
       : item.state === 'returned' ? t('Draft ready · Please review') : t('Saved to vault');
@@ -297,7 +298,12 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       });
     const ticket = revision;
     const proceed = (reply?: Reply) => {
-      if (ticket === revision) void card(item.goal, undefined, item, reply);
+      if (ticket !== revision) return;
+      if (item.outcome?.checkpoint && (!service.list.includes(item) || service.busy)) {
+        note(parent, t('The task is updating or has changed. Copy your edits and reopen the task before continuing.')).setAttribute('role', 'alert');
+        return;
+      }
+      void card(item.goal, undefined, item, reply);
     };
     const question = item.outcome?.question && service.question(item);
     if (question) {
@@ -306,6 +312,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
     }
     const field = input('');
+    if (item.outcome?.checkpoint) waiting = { id: item.id, editor: field, refresh };
     const next = item.outcome?.state === 'step-limit' ? 'Review access for another round' : 'Continue with fresh access';
     button(parent, t(next), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
@@ -324,15 +331,16 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (item.relay) liveRelay(item, false);
     }
     reportContent();
-    const order = { decision: 0, working: 1, returned: 2, filed: 2 };
+    const order = (item: Draft) => item.outcome?.checkpoint ? 2 : item.state === 'decision' ? 0 : item.state === 'working' ? 1 : 3;
+    const groups = [t('Waiting for you'), t('Working'), t('Paused · Daily background limit'), t('Returned')];
     const items = service.list.filter(item => !showResults || item.state === 'returned')
-      .sort((a, b) => order[a.state] - order[b.state] || a.at - b.at);
+      .sort((a, b) => order(a) - order(b) || a.at - b.at);
     let group = -1;
     if (!items.length && !showResults) note(parent, t('No tasks for Bot yet.'));
     for (const item of items) {
-      if (!showResults && group !== order[item.state]) {
-        group = order[item.state];
-        parent.createEl('h4', { text: group === 0 ? t('Waiting for you') : group === 1 ? t('Working') : t('Returned') });
+      if (!showResults && group !== order(item)) {
+        group = order(item);
+        parent.createEl('h4', { text: groups[group]! });
       }
       const el = button(parent, '', () => detail(item));
       el.dataset.assignmentId = item.id;
@@ -353,9 +361,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   const changed = () => {
     if (!parent.isConnected) return;
-    // Only the read-only waiting screen follows progress. Once the editor
-    // or the approval form is open, unrelated updates cannot replace it.
+    // A paused detail may follow the next day's progress until editing starts.
     if (waiting) {
+      if (waiting.editor && (waiting.editor.value || waiting.editor === parent.ownerDocument.activeElement)) return;
       const item = service.list.find(d => d.id === waiting?.id);
       if (!item) return list();
       if (service.busy) return waiting.refresh(item);

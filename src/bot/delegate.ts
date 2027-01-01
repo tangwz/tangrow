@@ -10,7 +10,7 @@ import { normalizeTag } from '../task-edit';
 import { sendableTask } from './brief';
 import { VaultLinks } from './links';
 import { AccessChanged, accessibleProject, LookupAccess, specialSource } from './access';
-import { drafts, copySchedules, markOpened, needsReview, persist, questionStart, stageCommit, unsaved, type Draft, type DraftCommit } from './drafts';
+import { drafts, restoreForReview, copySchedules, markOpened, needsReview, persist, questionStart, stageCommit, unsaved, type Draft, type DraftCommit } from './drafts';
 import type { BotHost, Connection } from './host';
 import { runLoop, type LoopRequest } from './loop';
 import { requestWithUsage } from './budget';
@@ -85,7 +85,7 @@ export class Delegate extends EventTarget {
     }
     return this.items.slice();
   }
-  get count() { return this.list.filter(item => item.patch.tag === this.tag && item.state === 'decision').length; }
+  get count() { return this.list.filter(item => item.patch.tag === this.tag && item.state === 'decision' && !item.outcome?.checkpoint).length; }
   get busy() { return !!this.pending; }
   cancel(clear = false) {
     this.pending?.abort();
@@ -257,8 +257,7 @@ export class Delegate extends EventTarget {
   }
   async prepare(row: Row, auto: Automatic) {
     if (!auto.valid()) fail();
-    const plan = await this.plan(row.original, row, undefined, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto);
-    return plan.decide('once', []);
+    return (await this.plan(row.original, row, auto.resume, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto)).decide('once', []);
   }
   private async plan(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive' | 'tag', auto?: Automatic, reply?: Reply) {
     await this.restore();
@@ -401,8 +400,8 @@ export class Delegate extends EventTarget {
         { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {
         const prior = this.items;
-        if (auto) this.version = await persist(host, this.version, [item, ...prior], valid);
-        else await update();
+        if (!auto) await update();
+        else if (!auto.resume) this.version = await persist(host, this.version, [item, ...prior], valid);
         try {
           if (!resume && !auto) {
             if (snapshot !== undefined && await port.overview(overview) !== snapshot) fail();
@@ -454,13 +453,11 @@ export class Delegate extends EventTarget {
         source: reply.source, answer: reply.source === 'option' ? answer : undefined
       }) : '';
       const outcome = await runLoop({
-        verifyThread: main?.verifyThread,
-        onAccess: active => { tools = active; },
-        onProgress: auto ? record => {
-          if (!signal.aborted && valid() && item.preparation) {
-            item.preparation.step = record.step;
-            if (!host.automatic?.quiet()) this.changed();
-          }
+        verifyThread: main?.verifyThread, resume: auto?.resume?.outcome,
+        onAccess: active => { tools = active; }, onProgress: auto ? record => {
+          if (signal.aborted || !valid() || !item.preparation) return;
+          item.preparation.step = record.step;
+          if (!host.automatic?.quiet()) this.changed();
         } : undefined,
         vault: host, today: host.today(), locale: host.language?.() ?? 'zh-CN', signal, authorized: valid,
         goal: prompt + (reply?.source === 'typed' ? '\nUser revision: ' + answer
@@ -476,21 +473,25 @@ export class Delegate extends EventTarget {
           await auto?.step(item, this.version, next => {
             if (epoch !== this.epoch) return;
             this.version = next;
-            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items];
+            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items.filter(d => d.id !== item.id)];
           });
           if (auto) { await verify(); access.verifyNow(); }
           await dispatch();
         }, !!auto)
       });
       await verify();
-      await access.verify();
-      await history?.verify();
-      if (auto) { await tools?.verify(); if (!item.sent && outcome.state !== 'suspicious' || !valid() || signal.aborted) fail(); }
+      await access.verify(); await history?.verify();
+      if (auto) {
+        await tools?.verify();
+        if (!valid() || signal.aborted) fail();
+        if (restoreForReview(item, auto.resume, outcome)) { await update(); return { draft: item }; }
+        if (!item.sent && outcome.state !== 'suspicious') fail();
+      }
       for (const path of linked) outcome.listed.push({ path, how: 'title' });
       if (lookup) return { answer: outcome };
       const undo = unsaved(item);
       if (outcome.error === 'timeout') item.lastAttemptTimedOut = true;
-      if (outcome.question || outcome.blocks.length || !item.outcome) {
+      if (auto || outcome.question || outcome.blocks.length || !item.outcome) {
         for (const { outcome: previous } of sources) if (previous) {
           outcome.read.push(...previous.read);
           outcome.listed.push(...previous.listed);
@@ -504,7 +505,6 @@ export class Delegate extends EventTarget {
         item.recipient = [connection.id, connection.model, connection.recipient];
         item.revisions = Object.fromEntries([...outcome.read, ...outcome.listed].map(part => [part.path, tools?.fingerprint(part.path) ?? access.fingerprint(part.path) ?? history?.fingerprint(part.path)]));
       }
-      if (auto && (signal.aborted || !valid())) fail();
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       if (item.state === 'returned') item.returnedAt = Date.now();
       await update(outcome.blocks.length ? item : undefined).catch(undo);
