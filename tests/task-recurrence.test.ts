@@ -79,7 +79,7 @@ test('completing inserts the next occurrence above, and undoing restores the exa
     assert.equal(after[2], before[1]!.replace(/\[[ /]\]/, '[x]'));
     assert.deepEqual(after.slice(3), before.slice(2));
     assert.deepEqual(done.shift, { from: 1, delta: 1 });
-    const undone = editRecurringTaskLine(done.content, at(done.content, 2), { kind: 'status', done: false }, TODAY, done.generated);
+    const undone = editRecurringTaskLine(done.content, at(done.content, 2), { kind: 'status', done: false }, TODAY, [done.generated!]);
     assert.equal(undone.content, content.replace('[/]', '[ ]'));
     assert.deepEqual(undone.shift, { from: 2, delta: -1 });
   }
@@ -89,7 +89,7 @@ test('undoing is refused once the next occurrence was edited, moved or completed
   const done = complete('- [ ] Review 🔁 every week 📅 2026-12-10\n', 0);
   for (const changed of [done.content.replace('12-17', '12-18'), done.content.replace('- [ ]', '- [x]'), done.content.replace('\n', '\nNote\n')]) {
     const line = changed.split('\n').findIndex((text) => text.includes('2026-12-10'));
-    assert.throws(() => editRecurringTaskLine(changed, at(changed, line), { kind: 'status', done: false }, TODAY, done.generated), /next occurrence has changed/);
+    assert.throws(() => editRecurringTaskLine(changed, at(changed, line), { kind: 'status', done: false }, TODAY, [done.generated!]), /next occurrence has changed/);
   }
   // Without a record of this session's write only the checkbox is restored.
   assert.equal(editRecurringTaskLine(done.content, at(done.content, 1), { kind: 'status', done: false }, TODAY).content, done.content.replace('[x]', '[ ]'));

@@ -12,6 +12,8 @@ export interface RecurringEditResult extends TaskEditResult {
   shift?: LineShift;
   /** Set when a next occurrence was inserted. */
   generated?: GeneratedTask;
+  /** The record whose line was removed again. */
+  undone?: GeneratedTask;
 }
 
 interface Rule { every: number; unit: 'day' | 'week' | 'month' | 'year' | 'weekday'; on?: number; whenDone: boolean }
@@ -104,19 +106,26 @@ export function shiftedLine(line: number, shifts: readonly LineShift[]): number 
   return shifts.reduce((at, shift) => at >= shift.from ? at + shift.delta : at, line);
 }
 
+/** The record of a completed task. Tasks in one note may share a text, so the one whose occurrence is still above wins. */
+export function generatedAbove<T extends GeneratedTask>(lines: readonly string[], ref: TaskLineRef, records: readonly T[]): T | undefined {
+  const same = records.filter((entry) => entry.label === ref.label);
+  return same.find((entry) => entry.line === lines[ref.line - 1]?.replace(/\r$/, '')) ?? same[0];
+}
+
 /**
  * `editTaskLine`, except that completing a repeating task also inserts its next occurrence above it, and reopening
  * that task removes the inserted line again. Both lines change in the same content, or neither does.
  */
-export function editRecurringTaskLine(content: string, ref: TaskLineRef, edit: TaskEdit, today: Date, generated?: GeneratedTask): RecurringEditResult {
+export function editRecurringTaskLine(content: string, ref: TaskLineRef, edit: TaskEdit, today: Date, records: readonly GeneratedTask[] = []): RecurringEditResult {
   const result = editTaskLine(content, ref, edit);
   if (edit.kind !== 'status' || result.status === ref.status) return result;
   const lines = result.content.split('\n');
   if (!edit.done) {
-    if (!generated) return result;
-    if (lines[ref.line - 1]?.replace(/\r$/, '') !== generated.line) throw new Error(NEXT_CHANGED);
+    const undone = generatedAbove(lines, ref, records);
+    if (!undone) return result;
+    if (lines[ref.line - 1]?.replace(/\r$/, '') !== undone.line) throw new Error(NEXT_CHANGED);
     lines.splice(ref.line - 1, 1);
-    return { ...result, content: lines.join('\n'), shift: { from: ref.line, delta: -1 } };
+    return { ...result, content: lines.join('\n'), shift: { from: ref.line, delta: -1 }, undone };
   }
   const label = nextTaskLabel(ref.label, today);
   if (label === null) return result;

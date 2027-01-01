@@ -358,6 +358,28 @@ test('a completed repeating task that is replanned or tagged still takes its nex
   assert.equal(file.content, '- [ ] A #以后 🔁 every week ⏳ 2026-12-11\n');
 });
 
+test('completed repeating tasks with the same text each take back their own next occurrence (review)', async t => {
+  const { plugin, app } = indexed(t);
+  const label = 'A 🔁 every week 📅 2026-12-10';
+  const body = `# One\n- [ ] ${label}\n# Two\n  - [ ] ${label}\n`;
+  const file = app.vault.seedFile('清单.md', body);
+  const reopen = (line: number) => plugin.editTask(file.path, { line, status: 'x', label }, { kind: 'status', done: false });
+  await plugin.completeTask(file.path, 1);
+  await plugin.completeTask(file.path, 4);
+  await reopen(2);
+  await reopen(4);
+  assert.equal(file.content, body);
+  // A completion undone in the note leaves its record behind; it never blocks a later one.
+  await plugin.completeTask(file.path, 1);
+  file.content = body;
+  await plugin.completeTask(file.path, 3);
+  await reopen(4);
+  assert.equal(file.content, body);
+  file.content = body.replace('[ ]', '[x]');
+  await reopen(1);
+  assert.equal(file.content, body);
+});
+
 test('the report completes, moves to in progress and restores a repeating task with its next occurrence', async t => {
   const { plugin, app } = indexed(t);
   const body = '# Plan\n- [ ] A 🔁 every week 📅 2026-12-10\n- [ ] B\n';

@@ -54,7 +54,7 @@ function setup(initial: string) {
     }),
     editTask: async (_path: string, ref: TaskLineRef, edit: TaskEdit) => {
       await gate;
-      const result = editRecurringTaskLine(content, ref, edit, new Date(2026, 11, 10), generated.get(ref.label));
+      const result = editRecurringTaskLine(content, ref, edit, new Date(2026, 11, 10), generated.has(ref.label) ? [generated.get(ref.label)!] : []);
       if (result.generated) generated.set(result.label, result.generated);
       content = result.content;
       return result;

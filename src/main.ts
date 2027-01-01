@@ -24,7 +24,7 @@ import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
 import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
 import type { TaskEdit, TaskLineRef } from './task-edit';
-import { editRecurringTaskLine, shiftedLine, type GeneratedTask, type LineShift, type RecurringEditResult } from './task-recurrence';
+import { editRecurringTaskLine, generatedAbove, shiftedLine, type GeneratedTask, type LineShift, type RecurringEditResult } from './task-recurrence';
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
@@ -3213,15 +3213,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (this.alive) this.notify();
   }
   private editedTask(path: string, content: string, ref: TaskLineRef, edit: TaskEdit): RecurringEditResult {
-    const generated = edit.kind === 'status' && !edit.done
-      ? this.generatedTasks.find((entry) => entry.path === path && entry.label === ref.label) : undefined;
-    return editRecurringTaskLine(content, ref, edit, new Date(), generated);
+    return editRecurringTaskLine(content, ref, edit, new Date(), this.generatedTasks.filter((entry) => entry.path === path));
   }
   /**
    * One task write, already in the shared queue. Completing a repeating task inserts a line, so a write requested
    * (`seen` shifts ago) before that finished is moved by the same amount; the edit still verifies the line it lands on.
    */
-  private async writeTaskLine<T extends Pick<RecurringEditResult, 'content' | 'shift' | 'generated'>>(
+  private async writeTaskLine<T extends Pick<RecurringEditResult, 'content' | 'shift' | 'generated' | 'undone'>>(
     path: string, line: number, seen: number, edit: (content: string, line: number) => T): Promise<T & { line: number }> {
     const note = this.app.vault.getAbstractFileByPath(path);
     if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
@@ -3235,12 +3233,20 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       });
       this.invalidateNoteData(path);
       if (!result) throw new Error('This task changed in its note. Open the note to review it.');
-      const { shift, generated, content } = result;
+      const { shift, generated, undone, content } = result;
       if (!shift) return { ...result, line: at };
       const now = at + shift.delta;
-      const label = TASK_LINE.exec(content.split('\n')[now]?.replace(/\r$/, '') ?? '')?.[4];
-      this.generatedTasks = this.generatedTasks.filter((entry) => entry.path !== path || entry.label !== label);
-      if (generated) this.generatedTasks.push({ path, ...generated });
+      if (undone) this.generatedTasks = this.generatedTasks.filter((entry) => entry !== undone);
+      if (generated) {
+        // One record for each completed task with this text; an older one is left from a task reopened in the note.
+        const completed = content.split('\n').filter((text) => {
+          const match = TASK_LINE.exec(text.replace(/\r$/, ''));
+          return match?.[2]?.toLowerCase() === 'x' && match[4] === generated.label;
+        }).length;
+        const same = this.generatedTasks.filter((entry) => entry.path === path && entry.label === generated.label);
+        const stale = new Set(same.slice(0, Math.max(0, same.length + 1 - completed)));
+        this.generatedTasks = [...this.generatedTasks.filter((entry) => !stale.has(entry)), { path, ...generated }];
+      }
       // Until the host has read the note again, every list still shows the earlier line numbers.
       await index.ready(content);
       this.taskShifts.push({ path, ...shift });
@@ -3300,7 +3306,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const result = await this.writeTaskLine(path, ref.line, seen, (content, line) => this.editedTask(path, content, { ...ref, line }, edit));
         // A completed row can still be replanned with the keyboard; its undo follows the new text.
         if (edit.kind !== 'status' && ref.status.toLowerCase() === 'x') {
-          this.generatedTasks = this.generatedTasks.map((entry) => entry.path === path && entry.label === ref.label ? { ...entry, label: result.label } : entry);
+          const record = generatedAbove(result.content.split('\n'), { ...ref, line: result.line }, this.generatedTasks.filter((entry) => entry.path === path));
+          this.generatedTasks = this.generatedTasks.map((entry) => entry === record ? { ...entry, label: result.label } : entry);
         }
         return result;
       });
