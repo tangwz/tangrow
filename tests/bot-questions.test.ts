@@ -643,43 +643,83 @@ test('a question about a past decision offers one-turn history before folders an
   view.destroy();
 });
 
-test('approval and undo announce completed counts outside the replaced task list', async () => {
+for (const move of [false, true]) test(`approval and undo announce counts and respect focus (move=${move})`, async () => {
   const { bot } = await setup();
-  const root = new ViewElement();
+  const document = { activeElement: null as ViewElement | null };
+  class FocusElement extends ViewElement {
+    get dataset() { return { tangrowTaskResult: this.attributes['data-tangrow-task-result'] }; }
+    set inert(value: boolean) {
+      if (value && document.activeElement && this.contains(document.activeElement)) document.activeElement = null;
+    }
+    get ownerDocument() { return document; }
+    override createEl(tag: string, options?: ConstructorParameters<typeof ViewElement>[1]) {
+      const child = new FocusElement(tag, options);
+      child.parent = this;
+      this.children.push(child);
+      return child;
+    }
+    contains(element: ViewElement) { return this.all().includes(element); }
+    override querySelectorAll(selector: string) {
+      if (selector === '[data-tangrow-task-result]')
+        return this.all().filter(el => el.attributes[selector.slice(1, -1)] !== undefined);
+      return super.querySelectorAll(selector);
+    }
+    override focus() { document.activeElement = this; }
+    override empty() {
+      if (document.activeElement && document.activeElement !== this && this.contains(document.activeElement)) document.activeElement = null;
+      super.empty();
+    }
+  }
+  const root = new FocusElement();
   let state = 'pending';
   const edits = ['first', 'second'].map(id => ({ change: {
     id, target: 'Tasks.md', line: 1, kind: 'edit-task', original: '- [ ] ' + id,
     replacement: '- [ ] ' + id + ' ⏳ 2027-01-02', edit: { kind: 'date', marker: '⏳', date: '2027-01-02' }
   }}));
   const tasks = {
-    revision: () => state,
-    list: () => [{ id: 'group', state, edits, selected: new Set(['first', 'second']), undoable: state === 'applied' }],
+    revision: () => ++revision,
+    list: () => [{ id: state === 'pending' ? 'proposal' : 'group', state, edits, selected: new Set(['first', 'second']), undoable: state === 'applied' }],
     async apply() {
+      await Promise.resolve();
       state = 'applied';
       view.refreshTasks();
-      return { summary: { done: ['first'], paused: [{ id: 'second', reason: 'conflict' }] } };
+      return { changeSetId: 'group', summary: { done: ['first'], paused: [{ id: 'second', reason: 'conflict' }] } };
     },
     async undo() {
+      await Promise.resolve();
+      state = 'undoing';
+      view.refreshTasks();
       state = 'undone';
       view.refreshTasks();
       return { undone: ['first'], skipped: [] };
     }
   };
+  let revision = 0;
   const host = { setIcon() {}, language: () => 'en', tasks } as unknown as ViewHost;
   const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, translator(() => 'en'), () => {}, () => {});
   await bot.questions.load('main');
   await nextFrame();
   const regions = root.all().filter(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true');
-  const click = (label: string) => root.all().find(el => el.tag === 'button' && el.text === label)!.click();
+  const input = root.all().find(el => el.tag === 'textarea')!;
+  const click = (label: string) => {
+    const target = root.all().find(el => el.tag === 'button' && el.text === label)!;
+    target.focus();
+    target.click();
+    if (move) input.focus();
+  };
   click('Allow once');
   assert.ok(regions.every(el => !el.text));
   await nextFrame();
   const status = regions.find(el => el.text === 'Changes applied: 1. Not applied: 1.');
   assert.ok(status);
+  assert.ok(document.activeElement === (move ? input : root.all().find(el => el.textContent === 'Undo')));
+  view.refreshTasks();
+  assert.ok(document.activeElement === (move ? input : root.all().find(el => el.textContent === 'Undo')));
   click('Undo');
   await nextFrame();
   assert.ok(root.all().includes(status));
   assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
+  assert.ok(document.activeElement === (move ? input : root.all().find(el => el.attributes['aria-label'] === 'Undo result')));
   view.destroy();
 });
 

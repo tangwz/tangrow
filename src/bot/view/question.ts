@@ -11,7 +11,7 @@ import { relayCard } from './relay';
 import type { Relays } from '../relay';
 import { followQuestions } from './follow-up';
 import { signal, type FollowUps } from '../follow-up';
-import { renderTaskCards, scheduleTaskExpiry } from './tasks';
+import { focusTaskResult, renderTaskCards, scheduleTaskExpiry } from './tasks';
 import type { ViewHost } from '../host';
 import type { DraftComposition } from '../../draft-composition';
 import type { Decision, Questions, Plan } from '../questions';
@@ -265,7 +265,7 @@ export class QuestionView {
     this.taskBrief = brief;
     this.taskRevision = revision;
     const active = this.taskList.ownerDocument?.activeElement as HTMLElement | null;
-    const focused = active && this.taskList.contains(active) ? active.dataset?.tangrowTaskChange : undefined;
+    const focused = active && this.taskList.contains(active) ? active.dataset : undefined;
     const scroll = this.feed.scrollTop;
     const atEnd = scroll + this.feed.clientHeight >= this.feed.scrollHeight - 1;
     this.taskList.empty();
@@ -278,10 +278,11 @@ export class QuestionView {
       this.taskRevision = undefined;
       this.refreshTasks();
     });
-    if (focused) {
+    if (focused?.tangrowTaskResult || focused?.tangrowTaskChange) {
       this.feed.scrollTop = scroll;
-      Array.from(this.taskList.querySelectorAll<HTMLInputElement>('[data-tangrow-task-change]'))
-        .find(box => box.dataset.tangrowTaskChange === focused)?.focus({ preventScroll: true });
+      if (focused.tangrowTaskResult) focusTaskResult(this.taskList, focused.tangrowTaskResult);
+      else Array.from(this.taskList.querySelectorAll<HTMLInputElement>('[data-tangrow-task-change]'))
+        .find(box => box.dataset.tangrowTaskChange === focused.tangrowTaskChange)?.focus({ preventScroll: true });
     } else if (atEnd && !this.preview?.isConnected && !this.waiting && this.q.busy !== this.key) this.scroll();
     else this.feed.scrollTop = scroll;
   }
@@ -375,7 +376,7 @@ export class QuestionView {
       this.followSlot = this.feed.createDiv();
       this.splitSlot = this.feed.createDiv();
       this.splitCards.clear();
-      this.taskList = this.feed.createDiv();
+      this.taskList = this.feed.createDiv({ attr: { tabindex: '-1', role: 'group', 'aria-label': t('Tasks') } });
       this.taskRevision = undefined;
       this.refreshFollow();
     }
