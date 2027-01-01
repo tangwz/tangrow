@@ -17,7 +17,8 @@ import { ONBOARDING_FOLDER_KEYS, planOnboardingVault, suggestOnboardingVault } f
 import { vaultPathKind } from './settings/vault-structure';
 import { randomBytes } from './license/format';
 import { focusMinutes, pauseSession, remainingMs, resumeSession, startSession } from './focus';
-import { dayKey, inFolder, MODEL_WINDOW_RANGE, previousDayKey, readLaterTag, readModelWindows, readSession, readSettings, recentDays, safeFolder, safeTitle, streak } from './model';
+import { dayKey, inFolder, MODEL_WINDOW_RANGE, previousDayKey, readLaterTag, readHabitGoal, readModelWindows, readSession, readSettings, recentDays, safeFolder, safeTitle } from './model';
+import { habitSummary } from './habits';
 import { closeNativeSettings, openActivationSettings, openGlobalSearch, openNativeSettings, revealInFileList, runNativeCommand } from './compat';
 import { TangrowSidebar, VIEW_TYPE, observeStatusBar } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
@@ -113,7 +114,7 @@ import { DEFAULT_WIKI_SUBFOLDER, wikiFolderPath } from './wiki-path';
 import type { NotMaterial } from './chat-organize';
 import { editTaskDialog, taskSubmissions } from './engine/task-dialog';
 import * as taskDates from './task-lists';
-import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
+import { DEFAULT_SETTINGS, type CaptureRequest, type CardSource, type ComposerState, type Habit, type HabitGoal, type Locale, type ActionId, type BaseId, type ConnectionEntry, type ConnectionState, type FocusSession, type NoteKind, type NoteSummary, type Settings, type SidebarHost, type Snapshot, type TagPreferences, type TaskSummary, type TaskViewData, type TaskViewState, type WritingDraft, type WritingSaveOrigin } from './types';
 
 /** Filing is a short classification; drafting cards needs the stronger model (docs/AI-ENGINE.md section 10). */
 export type OrganizeStep = { step: 'context'; notes: number; tokens: number; items?: number } | { step: 'generating'; service: string } | { step: 'waiting' };
@@ -2685,7 +2686,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       tasks: taskNotes,
       habits: this.settings.habits.map((habit) => {
         const days = habitDays.get(habit.id) ?? new Set<string>();
-        return { ...habit, completedToday: days.has(dayKey()), streak: streak(days), days: recentDays(14).map((day) => days.has(day)) };
+        return { ...habit, completedToday: days.has(dayKey()), ...habitSummary(days, habit.goal), days: recentDays(14).map((day) => days.has(day)) };
       }),
       focus: this.focus,
       focusRemainingMs: remainingMs(this.focus, Date.now()),
@@ -4745,6 +4746,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       const fields = { tangrow_kind: 'habit', tangrow_day: day, tangrow_habit_id: habit.id, tangrow_habit: habit.name, created: new Date().toISOString() };
       await this.app.vault.create(path, `---\n${stringifyYaml(fields)}---\n\n# ${this.t('Habit check-in')}\n\n${habit.name}\n`);
       this.notify();
+    });
+  }
+  async setHabitGoal(id: string, goal: HabitGoal | null): Promise<void> {
+    const next = goal && readHabitGoal(goal);
+    if (goal && !next) throw new Error('Use a goal of 1-7 a week, 1-31 a month or 1-366 a year.');
+    await this.exclusive(async () => {
+      if (!this.settings.habits.some((habit) => habit.id === id)) throw new Error('This habit was archived.');
+      await this.replaceHabits(this.settings.habits.map((habit) => habit.id === id ? { id, name: habit.name, ...(next ? { goal: next } : {}) } : habit));
     });
   }
   async archiveHabit(id: string): Promise<void> {

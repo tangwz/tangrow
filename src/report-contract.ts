@@ -1,3 +1,5 @@
+import type { HabitProgress } from './habits';
+import type { HabitPeriod } from './types';
 import type { ActivitySummary, EditingActivityState } from './activity';
 import type { CardDateRange, CardFilter, CardReport } from './card-report-data';
 import type { KnowledgeRecord } from './knowledge-index';
@@ -142,6 +144,8 @@ export interface ReportData {
     todayCompleted: number;
     target: number;
     days: Array<{ day: string; completed: number; target: number }>;
+    /** Habits with a weekly, monthly or yearly goal; they are not part of the daily numbers above. */
+    goals: Array<HabitProgress & { id: string; period: HabitPeriod }>;
   };
 }
 

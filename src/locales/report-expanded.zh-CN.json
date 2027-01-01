@@ -31,6 +31,7 @@
   "Habit check-ins": "习惯打卡",
   "{done} / {total} today": "今日 {done} / {total}",
   "No active habits configured": "尚未设置有效习惯",
+  "Weekly, monthly and yearly goals met: {done} / {total}": "周、月、年目标已达成：{done} / {total}",
   "Orphan notes": "孤岛笔记",
   "No incoming or outgoing resolved note links.": "与其他纳入统计的笔记之间没有已解析的入链或出链。",
   "Open a random orphan": "随机打开孤岛笔记",

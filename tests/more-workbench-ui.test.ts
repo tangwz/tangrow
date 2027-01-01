@@ -291,3 +291,34 @@ test('Today lists proposals waiting for confirmation before the loop steps, and 
   proposals = 0;
   assert.deepEqual(steps(), loop.slice(1));
 });
+
+test('a habit shows its period progress, and its goal survives a redraw while it is being edited', async () => {
+  const { view, state, content, host, settings } = fixture();
+  const days = Array.from({ length: 14 }, () => false);
+  state.habits = [{ id: 'run', name: 'Run', goal: { period: 'week', count: 3 }, completedToday: false, days, streak: 2, progress: { done: 1, target: 3, met: false, streak: 2 } },
+    { id: 'read', name: 'Read', completedToday: false, days, streak: 1 }];
+  const saved: unknown[] = [];
+  Object.assign(host, { setHabitGoal: async (...args: unknown[]) => { saved.push(args); } });
+  view['refreshSection'](state);
+  assert.ok(content.all().some((element) => element.textContent === '0/1'), 'only the daily habit is due today');
+  view.showSection('habits');
+  const texts = () => content.all().map((element) => element.textContent);
+  assert.ok(texts().includes('1/3 this week · goal met 2 weeks in a row'));
+  assert.ok(texts().includes('1 day in a row'));
+  await click(actionButton(content, 'habit-goal-read'));
+  const field = (tag: string) => content.querySelectorAll(tag).find((element) => /^habit-(period|count)-read$/.test(element.dataset.tangrowAction ?? ''))!;
+  assert.deepEqual([field('select').value, field('input').hidden], ['day', true]);
+  field('select').value = 'month';
+  field('select').dispatchEvent(new Event('change'));
+  field('input').value = '12';
+  field('input').dispatchEvent(new Event('input'));
+  view['refreshSection'](state);
+  assert.deepEqual([field('select').value, field('input').value, field('input').hidden], ['month', '12', false]);
+  const save = () => content.querySelectorAll('button').find((button) => button.getAttribute('aria-label') === 'Save goal')!;
+  await click(save());
+  assert.deepEqual(saved, [['read', { period: 'month', count: 12 }]]);
+  assert.equal(save(), undefined);
+  settings.language = 'zh-CN';
+  view['refreshSection'](state);
+  assert.ok(texts().includes('本周 1/3 次 · 连续 2 周达成'));
+});
