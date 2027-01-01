@@ -142,7 +142,9 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     try {
       const result = await operation();
       if (disposed) {
-        if (!result.ok && result.error !== 'stale') new Notice(t(accessErrorMessage(result.error)));
+        if (result.ok || result.error === 'stale') return;
+        if (result.error === 'activation_in_progress' && access.hasLease()) return;
+        new Notice(t(accessErrorMessage(result.error)));
         return;
       }
       if (result.ok) showMessage(t(success));

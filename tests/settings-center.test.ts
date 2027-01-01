@@ -3515,6 +3515,32 @@ test('activation shows the device limit response and releasing this device requi
   dispose();
 });
 
+for (const [error, state, notify] of [
+  ['activation_in_progress', 'active', false],
+  ['activation_in_progress', 'not_started', true],
+  ['invalid_code', 'active', true]
+] as const) {
+  test(`reopened settings: late ${error} with ${state} access (#360)`, async context => {
+    const { access, tab, navigate, row, byText, dispose } = fixture();
+    context.after(dispose);
+    access.change('not_started');
+    navigate('Activation and updates');
+    let answer!: (result: AccessResult) => void;
+    access.activate = () => new Promise(resolve => { answer = resolve; });
+    row('redemption').querySelector('input')!.value = vector.code;
+    byText('Activate this device').click();
+    tab.hide();
+    access.change(state);
+    tab.display();
+    navigate('Activation and updates');
+    assert.equal(byText('Activate this device').disabled, state === 'active');
+    const before = mock.notices.length;
+    answer({ ok: false, error });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(mock.notices.slice(before), notify ? [accessErrorMessage(error)] : []);
+  });
+}
+
 for (const leaseArrivesFirst of [false, true]) {
   const order = leaseArrivesFirst ? 'before' : 'after';
   test(`settings clears activation contention when another vault activates ${order} the result (#360)`, async (context) => {
