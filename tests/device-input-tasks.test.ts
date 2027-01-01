@@ -318,3 +318,68 @@ test('opening and closing task details swaps one panel in place instead of redra
     assert.ok(rows().every((row, i) => row === drawn[i]));
   } finally { await view.onClose(); }
 });
+
+function indexed(t: TestContext) {
+  const { plugin, app } = setup(t);
+  plugin.settings.language = 'en';
+  const process = app.vault.process.bind(app.vault);
+  // The host reads a note again shortly after each write.
+  app.vault.process = async (file, transform) => {
+    const content = await process(file, transform);
+    queueMicrotask(() => app.metadataCache.trigger('changed', file, content));
+    return content;
+  };
+  return { plugin, app };
+}
+
+test('every Tangrow completion inserts the next occurrence in the same write, and requests already waiting follow the moved lines', async t => {
+  const { plugin, app } = indexed(t);
+  const body = '- [ ] A 🔁 every week 📅 2026-12-10\n- [ ] B\n- [ ] C 🔁 every day ⏳ 2026-12-10 ^c\n';
+  const file = app.vault.seedFile('清单.md', body);
+  await Promise.all([
+    plugin.completeTask(file.path, 0, 'A 🔁 every week 📅 2026-12-10'),
+    plugin.editTask(file.path, { line: 1, status: ' ', label: 'B' }, { kind: 'tag', tag: 'x', present: true }),
+    plugin.editTask(file.path, { line: 2, status: ' ', label: 'C 🔁 every day ⏳ 2026-12-10 ^c' }, { kind: 'status', done: true })
+  ]);
+  assert.equal(file.content, '- [ ] A 🔁 every week 📅 2026-12-17\n- [x] A 🔁 every week 📅 2026-12-10\n- [ ] B #x\n'
+    + '- [ ] C 🔁 every day ⏳ 2026-12-11\n- [x] C 🔁 every day ⏳ 2026-12-10 ^c\n');
+  assert.equal(app.vault.processedPaths.length, 3, 'one write for each request');
+  await plugin.editTask(file.path, { line: 1, status: 'x', label: 'A 🔁 every week 📅 2026-12-10' }, { kind: 'status', done: false });
+  assert.match(file.content, /^- \[ \] A 🔁 every week 📅 2026-12-10\n- \[ \] B #x\n/);
+});
+
+test('the report completes, moves to in progress and restores a repeating task with its next occurrence', async t => {
+  const { plugin, app } = indexed(t);
+  const body = '# Plan\n- [ ] A 🔁 every week 📅 2026-12-10\n- [ ] B\n';
+  const file = app.vault.seedFile('清单.md', body);
+  const text = 'A 🔁 every week 📅 2026-12-10';
+  const change = (line: number, status: string, next: ' ' | '/' | 'x' | '-') =>
+    plugin.updateReportStatus({ kind: 'task', task: { path: file.path, name: '清单', line, text, status }, status: next });
+  const done = '# Plan\n- [ ] A 🔁 every week 📅 2026-12-17\n- [x] A 🔁 every week 📅 2026-12-10\n- [ ] B\n';
+  await change(1, ' ', 'x');
+  assert.equal(file.content, done);
+  await change(2, 'x', ' ');
+  assert.equal(file.content, body);
+  await change(1, ' ', 'x');
+  await change(2, 'x', '/');
+  assert.equal(file.content, body.replace('[ ] A', '[/] A'));
+  await change(1, '/', '-');
+  assert.equal(file.content, body.replace('[ ] A', '[-] A'), 'cancelling ends the series without a next occurrence');
+});
+
+test('an unreadable repeat rule is never completed, and a late index does not block later writes', async t => {
+  const { plugin, app } = setup(t);
+  plugin.settings.language = 'en';
+  const body = '- [ ] A 🔁 every blue moon\n- [ ] B 🔁 every day 📅 2026-12-10\n- [ ] C\n';
+  const file = app.vault.seedFile('清单.md', body);
+  await assert.rejects(plugin.completeTask(file.path, 0), /cannot read this repeat rule/);
+  await assert.rejects(plugin.updateReportStatus({ kind: 'task', task: { path: file.path, name: '清单', line: 0, text: 'A 🔁 every blue moon', status: ' ' }, status: 'x' }), /cannot read/);
+  assert.equal(file.content, body);
+  const first = plugin.completeTask(file.path, 1);
+  const second = plugin.completeTask(file.path, 2, 'C');
+  await setImmediate();
+  assert.ok(file.content.includes('- [ ] C'), 'the second write waits for the index');
+  t.mock.timers.tick(1500);
+  await Promise.all([first, second]);
+  assert.match(file.content, /- \[x\] C\n$/);
+});

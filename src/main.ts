@@ -23,7 +23,8 @@ import { TangrowSidebar, VIEW_TYPE, observeStatusBar } from './sidebar';
 import { TangrowReport, REPORT_VIEW_TYPE } from './report';
 import { TangrowTasks, TASKS_VIEW_TYPE } from './task-view';
 import { buildTaskViewData, readTagPreferences, readTaskViewState, readTasksSince, stampedDailyDate } from './task-view-data';
-import { editTaskLine, type TaskEdit, type TaskEditResult, type TaskLineRef } from './task-edit';
+import type { TaskEdit, TaskLineRef } from './task-edit';
+import { editRecurringTaskLine, shiftedLine, type GeneratedTask, type LineShift, type RecurringEditResult } from './task-recurrence';
 import { buildTagTree, type TagNode } from './tag-index';
 import { TangrowCapture, CAPTURE_VIEW_TYPE, openCaptureWindow as revealCaptureWindow } from './capture-window';
 import { CapturePanel } from './capture-panel';
@@ -83,7 +84,7 @@ import { ObsidianKnowledgeIndex } from './engine/obsidian-knowledge';
 import { SendPreviewModal, type PreviewAnswer } from './engine/send-preview';
 import { checkWikiFolder, WikiWorkbench } from './engine/wiki-workbench';
 import { QuickAddModal } from './quick-add';
-import { appendTaskLine, completeTaskLine, indexedTaskLabel, taskLine } from './task-tools';
+import { appendTaskLine, indexedTaskLabel, TASK_LINE, taskLine } from './task-tools';
 import { parseTaskDisplay } from './task-display';
 import { findSubmittedNote, readDraftSubmissions, readRecoveryDrafts, type DraftSubmission, type DraftSubmissions, type RecoveryLabel, type StoredRecoveryDraft, type SubmissionKind } from './draft-submissions';
 import { JOURNAL_PERIODS, JOURNAL_LABELS, defaultJournal, journalFormat, journalInterval, journalPath, journalTemplate, previewJournalPath, type JournalPeriod, type PeriodicSettingsPatch } from './periodic-notes';
@@ -102,7 +103,7 @@ import { buildWorkbenchPara, hasProjectMetadataValue, projectMetadataOwner, read
   type WorkbenchLinkCandidate, type WorkbenchParaData, type WorkbenchProject, type WorkbenchProjectRecord, type WorkbenchProjectTaskSource,
   type WorkbenchProjectType } from './project-workbench-data';
 import { canonicalEntityNames, canonicalEntityNotes, reportStatusSource } from './report-metrics';
-import { writeReportStatus } from './report-editing';
+import { changeReportTaskStatus, writeReportStatus, writeReportTaskStatus } from './report-editing';
 import { buildCardReport, buildWorkbenchCards, materialReason, type CardFilter } from './card-report-data';
 import { readCardReviewQueue, type CardReviewQueue } from './card-review';
 import { readKnowledgeRecord, resolvePropertyLink } from './knowledge-index';
@@ -254,6 +255,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private widePages = new Set<string>();
   private finishing = false;
   private cachedDay = dayKey();
+  /** Lines Tangrow inserted or removed this session. An edit requested before one of them still names the earlier position. */
+  private readonly taskShifts: Array<LineShift & { path: string }> = [];
+  /** Next occurrences written this session, kept so reopening the task can remove exactly that line. */
+  private generatedTasks: Array<GeneratedTask & { path: string }> = [];
   private taskLabels = new Map<string, TaskLabelRead & { lines: Map<number, string>; duplicates?: Map<number, string> }>();
   private taskReads = new Map<string, TaskLabelRead>();
   private queuedTaskFiles: TaskLabelRead[] = [];
@@ -680,6 +685,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       if (file instanceof TFile) this.invalidateNoteData(file.path);
       if ((file instanceof TFile && (file.extension === 'md' || oldPath.endsWith('.md'))) || (file instanceof TFolder && this.app.vault.getMarkdownFiles().some((note) => inFolder(note.path, file.path)))) this.reportSource.markLinksDirty();
       if (this.widePages.delete(oldPath)) this.widePages.add(file.path);
+      this.generatedTasks = this.generatedTasks.map((entry) => entry.path === oldPath ? { ...entry, path: file.path } : entry);
       this.updateRecentOpened(renameRecentOpened(this.recentOpened, oldPath, file.path, this.recentFileExists));
       this.scanExternalProposals(file.path);
       this.chatSessions.renamed(oldPath, file.path);
@@ -3146,7 +3152,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         const project = this.workbenchEntity(projectPath, this.settings.projectFolder, 'Choose an existing project.');
         const statusSource = (file: TFile) => reportStatusSource({ path: file.path, frontmatter: this.app.metadataCache.getFileCache(file)?.frontmatter });
         const files = project instanceof TFile ? [project] : this.canonicalWorkbenchNotes(project);
-        const change: ReportStatusChange = project instanceof TFile
+        const change: Exclude<ReportStatusChange, { kind: 'task' }> = project instanceof TFile
           ? { kind: 'note', source: statusSource(project), status }
           : { kind: 'entity', collection: 'projects', path: project.path, sources: files.map(statusSource), status };
         affected = files.length ? files.map((file) => file.path) : [`${project.path}/README.md`];
@@ -3194,15 +3200,71 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     await this.addTask(title, { areaPath });
   }
   async completeTask(path: string, line: number, expectedLabel?: string): Promise<void> {
-    await this.exclusive(async () => {
-      const note = this.app.vault.getAbstractFileByPath(path);
-      if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
-      // The indexed label, when known, proves the line is still the task the user saw.
-      const label = expectedLabel ?? indexedTaskLabel(this.taskLabels.get(path)?.lines.get(line) ?? '') ?? undefined;
-      await this.app.vault.process(note, (content) => completeTaskLine(content, line, label));
-      this.invalidateNoteData(path);
-    });
+    // The indexed label, when known, proves the line is still the task the user saw.
+    const label = expectedLabel ?? indexedTaskLabel(this.taskLabels.get(path)?.lines.get(line) ?? '') ?? undefined;
+    const seen = this.taskShifts.length;
+    await this.exclusive(() => this.writeTaskLine(path, line, seen, (content, at) => {
+      const match = TASK_LINE.exec(content.split('\n')[at]?.replace(/\r$/, '') ?? '');
+      if (!match || (match[2] !== ' ' && match[2] !== '/') || (label !== undefined && (match[4] ?? '') !== label)) {
+        throw new Error('This task changed in its note. Open the note to review it.');
+      }
+      return this.editedTask(path, content, { line: at, status: match[2], label: match[4] ?? '' }, { kind: 'status', done: true });
+    }));
     if (this.alive) this.notify();
+  }
+  private editedTask(path: string, content: string, ref: TaskLineRef, edit: TaskEdit): RecurringEditResult {
+    const generated = edit.kind === 'status' && !edit.done
+      ? this.generatedTasks.find((entry) => entry.path === path && entry.label === ref.label) : undefined;
+    return editRecurringTaskLine(content, ref, edit, new Date(), generated);
+  }
+  /**
+   * One task write, already in the shared queue. Completing a repeating task inserts a line, so a write requested
+   * (`seen` shifts ago) before that finished is moved by the same amount; the edit still verifies the line it lands on.
+   */
+  private async writeTaskLine<T extends Pick<RecurringEditResult, 'content' | 'shift' | 'generated'>>(
+    path: string, line: number, seen: number, edit: (content: string, line: number) => T): Promise<T & { line: number }> {
+    const note = this.app.vault.getAbstractFileByPath(path);
+    if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
+    const at = shiftedLine(line, this.taskShifts.slice(seen).filter((shift) => shift.path === path));
+    let result: T | undefined;
+    const index = this.watchTaskIndex(note);
+    try {
+      await this.app.vault.process(note, (content) => {
+        result = edit(content, at);
+        return result.content;
+      });
+      this.invalidateNoteData(path);
+      if (!result) throw new Error('This task changed in its note. Open the note to review it.');
+      const { shift, generated, content } = result;
+      if (!shift) return { ...result, line: at };
+      const now = at + shift.delta;
+      const label = TASK_LINE.exec(content.split('\n')[now]?.replace(/\r$/, '') ?? '')?.[4];
+      this.generatedTasks = this.generatedTasks.filter((entry) => entry.path !== path || entry.label !== label);
+      if (generated) this.generatedTasks.push({ path, ...generated });
+      // Until the host has read the note again, every list still shows the earlier line numbers.
+      await index.ready(content);
+      this.taskShifts.push({ path, ...shift });
+      if (generated) {
+        const { due, scheduled, start } = parseTaskDisplay(generated.line);
+        const date = (due ?? scheduled ?? start)?.toLocaleDateString(this.settings.language, { dateStyle: 'medium', timeZone: 'UTC' }) ?? '';
+        new Notice(this.t('Done. Next occurrence: {date}.', { date }));
+      }
+      return { ...result, line: now };
+    } finally { index.stop(); }
+  }
+  /** Waits until the metadata index holds `content`, or a moment at most: a late index must not block other writes. */
+  private watchTaskIndex(file: TFile): { ready(content: string): Promise<void>; stop(): void } {
+    let latest: string | undefined;
+    let check = (): void => {};
+    const ref = this.app.metadataCache.on('changed', (changed, data) => { if (changed === file) { latest = data; check(); } });
+    return {
+      ready: (content) => new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        check = () => { if (latest === content) { clearTimeout(timer); resolve(); } };
+        check();
+      }),
+      stop: () => this.app.metadataCache.offref(ref)
+    };
   }
 
   taskViewData(): TaskViewData {
@@ -3230,22 +3292,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   taskActions(parent: HTMLElement, item: TaskLineRef & { path: string }) {
     ownerBot: this.bot?.tab?.taskActions(parent, item, this.settings.laterTag);
   }
-  async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
+  async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<RecurringEditResult> {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
+    const seen = this.taskShifts.length;
     try {
-      return await this.exclusive(async () => {
-        const note = this.app.vault.getAbstractFileByPath(path);
-        if (!(note instanceof TFile) || note.extension !== 'md') throw new Error('This note no longer exists.');
-        let result: TaskEditResult | undefined;
-        await this.app.vault.process(note, (content) => {
-          result = editTaskLine(content, ref, edit);
-          return result.content;
-        });
-        this.invalidateNoteData(path);
-        if (!result) throw new Error('This task changed in its note. Open the note to review it.');
-        return result;
-      });
-    } finally { if (this.alive) this.notify(); }
+      return await this.exclusive(() => this.writeTaskLine(path, ref.line, seen, (content, line) => this.editedTask(path, content, { ...ref, line }, edit)));
+    }
+    finally { if (this.alive) this.notify(); }
   }
   async openTasks(options: { tag?: string } = {}): Promise<void> {
     const existing = this.app.workspace.getLeavesOfType(TASKS_VIEW_TYPE)[0];
@@ -3308,8 +3361,23 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   async updateReportStatus(change: ReportStatusChange): Promise<void> {
     const paths = change.kind === 'task' ? [change.task.path] : change.kind === 'note' ? [change.source.path]
       : [...change.sources.map((source) => source.path), `${change.path}/README.md`];
-    try { await this.exclusive(() => writeReportStatus(this.app, this.settings, change)); }
-    finally {
+    const seen = this.taskShifts.length;
+    try {
+      await this.exclusive(() => change.kind !== 'task' ? writeReportStatus(this.app, this.settings, change) : writeReportTaskStatus(this.app, this.settings, change, async (task, status) => {
+        const { line } = await this.writeTaskLine(task.path, task.line, seen, (content, at) => {
+          const current = { ...task, line: at };
+          const plain = { content: changeReportTaskStatus(content, current, status) };
+          const open = (value: string): boolean => value === ' ' || value === '/';
+          const done = open(task.status) && status === 'x';
+          if (!done && !(task.status.toLowerCase() === 'x' && open(status))) return plain;
+          const edited = this.editedTask(task.path, content, { line: at, status: task.status, label: task.text }, { kind: 'status', done });
+          if (!edited.shift) return plain;
+          return status !== '/' ? edited
+            : { ...edited, content: changeReportTaskStatus(edited.content, { ...task, status: edited.status, line: at + edited.shift.delta }, status) };
+        });
+        return line;
+      }));
+    } finally {
       for (const path of paths) this.invalidateNoteData(path);
       this.notify();
     }

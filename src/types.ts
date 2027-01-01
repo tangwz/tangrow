@@ -10,7 +10,8 @@ import type { ModelTier, ProviderPresetId } from './engine/providers/presets';
 import type { DraftSubmission, RecoveryDraft, RecoveryLabel } from './draft-submissions';
 import type { AgentStatus, WorkflowId, WorkflowRun } from './claudian';
 import type { TagNode } from './tag-index';
-import type { TaskEdit, TaskEditResult, TaskLineRef } from './task-edit';
+import type { TaskEdit, TaskLineRef } from './task-edit';
+import type { RecurringEditResult } from './task-recurrence';
 import type { TaskItem, TaskOwner } from './task-lists';
 
 export type Locale = 'zh-CN' | 'en';
@@ -238,7 +239,7 @@ export interface SidebarHost {
   completeTask(path: string, line: number, expectedLabel?: string): Promise<void>;
   taskViewData(): TaskViewData;
   taskActions?(parent: HTMLElement, item: TaskLineRef & { path: string }): void;
-  editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult>;
+  editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<RecurringEditResult>;
   openTasks(options?: { tag?: string }): Promise<void>;
   /** Tags of capture notes (`captures`) or of all included notes (`all`). */
   tagTree(scope: 'captures' | 'all'): TagNode[];

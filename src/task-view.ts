@@ -6,6 +6,7 @@ import { TagSuggest } from './tag-suggest';
 import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
 import { renderTaskActions } from './task-row';
 import type { TaskEdit } from './task-edit';
+import { recurrenceUnreadable, shiftedLine, type LineShift } from './task-recurrence';
 import {
   DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays,
   taskList, taskNavCounts, taskTagFacets, TASK_LISTS, type TaskGroup, type TaskItem, type TaskListId
@@ -58,6 +59,9 @@ export class TangrowTasks extends ItemView {
   /** The write count when each row object was first rendered, so a row read after a write is taken as it is. */
   private readonly seen = new WeakMap<TaskItem, number>();
   private writeCount = 0;
+  /** Lines this view's writes inserted or removed, and how many of them each row object already accounts for. */
+  private readonly shifts: Array<LineShift & { path: string }> = [];
+  private readonly placed = new WeakMap<TaskItem, number>();
   /** Bumped on every list change, so a write that finishes later never restores a row into another list. */
   private generation = 0;
   private focusKey: string | null = null;
@@ -155,8 +159,48 @@ export class TangrowTasks extends ItemView {
       const row = item.pending ? this.lastKnown.get(item.key) ?? item : item;
       if (!item.pending) this.lastKnown.set(item.key, item);
       if (!this.seen.has(row)) this.seen.set(row, this.writeCount);
+      if (!this.placed.has(row)) this.placed.set(row, this.shifts.length);
       return row;
     });
+  }
+
+  /** A row as drawn before a line was inserted or removed above it, at the position it has now. */
+  private moved(item: TaskItem): TaskItem {
+    const line = shiftedLine(item.line, this.shifts.slice(this.placed.get(item) ?? 0).filter((shift) => shift.path === item.path));
+    if (line === item.line) return item;
+    const next = { ...item, line, key: taskKey(item.path, line) };
+    this.placed.set(next, this.shifts.length);
+    this.seen.set(next, this.seen.get(item) ?? 0);
+    return next;
+  }
+
+  /** Re-keys everything remembered about rows of this note, so a changed row keeps its place and can still be undone. */
+  private shiftRows(path: string, shift: LineShift): void {
+    this.shifts.push({ path, ...shift });
+    const key = (from: string): string | null => {
+      const at = from.lastIndexOf('\u0000');
+      if (from.slice(0, at) !== path) return from;
+      const line = Number(from.slice(at + 1));
+      // Undoing removes the line right above the task; nothing remembered about it applies to the row taking its place.
+      if (shift.delta === -1 && line === shift.from - 1) return null;
+      return taskKey(path, shiftedLine(line, [shift]));
+    };
+    const rekey = <T>(map: Map<string, T>, value: (entry: T) => T): void => {
+      const entries = [...map];
+      map.clear();
+      for (const [from, entry] of entries) {
+        const to = key(from);
+        if (to !== null) map.set(to, value(entry));
+      }
+    };
+    rekey(this.touched, (entry) => ({ ...entry, item: this.moved(entry.item) }));
+    rekey(this.lastKnown, (item) => this.moved(item));
+    rekey(this.written, (entry) => ({ ...entry, item: this.moved(entry.item) }));
+    rekey(this.writes, (entry) => entry);
+    rekey(this.placements, (entry) => ({ ...entry, item: this.moved(entry.item) }));
+    rekey(this.rowEls, (entry) => entry);
+    if (this.expanded) this.expanded = key(this.expanded);
+    if (this.focusKey) this.focusKey = key(this.focusKey);
   }
 
   private groups(items: TaskItem[], data: TaskViewData, today: Date): { groups: TaskGroup[]; scope: TaskItem[] } {
@@ -403,6 +447,8 @@ export class TangrowTasks extends ItemView {
     const check = row.createEl('button', { cls: 'tangrow-task-check', attr: { type: 'button', 'aria-pressed': String(done) } });
     check.setAttribute('aria-label', this.t(done ? 'Reopen: {task}' : 'Complete: {task}', { task: title }));
     check.disabled = item.pending || !this.canWrite();
+    // Still clickable, so that a click explains why this task cannot be completed here.
+    if (!done && !item.pending && recurrenceUnreadable(item.label)) check.setAttribute('aria-disabled', 'true');
     check.addEventListener('click', () => { void this.write(item, { kind: 'status', done: !done }); });
     const text = row.createEl('button', { cls: 'tangrow-tasks-text', attr: { type: 'button', 'aria-expanded': String(this.expanded === item.key) } });
     text.createSpan({ cls: 'tangrow-tasks-title', text: title });
@@ -420,8 +466,9 @@ export class TangrowTasks extends ItemView {
 
   /** Opens or closes one row's details; the list is only redrawn when that cannot be done in place. */
   private toggleDetail(item: TaskItem): void {
-    const next = this.expanded === item.key ? null : item.key;
-    this.focusKey = item.key;
+    const { key } = this.moved(item);
+    const next = this.expanded === key ? null : key;
+    this.focusKey = key;
     if (this.patchDetail(next)) return;
     this.expanded = next;
     this.render();
@@ -586,17 +633,20 @@ export class TangrowTasks extends ItemView {
   }
 
   /** Edits to one task run one after another, so each starts from the line the previous one wrote. */
-  private write(shown: TaskItem, edit: TaskEdit): Promise<void> {
+  private write(row: TaskItem, edit: TaskEdit): Promise<void> {
+    const shown = this.moved(row);
     const previous = this.writes.get(shown.key) ?? Promise.resolve();
     const next = previous.then(() => this.writeNow(shown, edit));
     this.writes.set(shown.key, next);
-    void next.finally(() => { if (this.writes.get(shown.key) === next) this.writes.delete(shown.key); });
+    void next.finally(() => { for (const [key, last] of this.writes) if (last === next) this.writes.delete(key); });
     return next;
   }
 
-  private async writeNow(shown: TaskItem, edit: TaskEdit): Promise<void> {
+  private async writeNow(row: TaskItem, edit: TaskEdit): Promise<void> {
     if (!this.mounted) return;
     if (!this.canWrite()) { this.host.requireAccess(); return; }
+    // An edit queued behind another may have been issued before that one moved this row.
+    const shown = this.moved(row);
     // Controls kept on screen while an input has focus, and edits queued behind another, still hold the row as
     // rendered before the last write; verify against the version this view's own writes left from it, so consecutive
     // edits each pass the check. A version merely read at the same line may be another task moved there, so it never
@@ -604,6 +654,7 @@ export class TangrowTasks extends ItemView {
     const lineage = this.written.get(shown.key);
     const advance = lineage && (this.seen.get(shown) ?? 0) < lineage.at && lineage.states.has(taskState(shown));
     const item = advance ? lineage.item : shown;
+    const states = lineage && (advance || taskState(lineage.item) === taskState(shown)) ? lineage.states : new Set([taskState(item)]);
     if (item.pending) return;
     const generation = this.generation;
     const placement = this.placements.get(item.key) ?? this.touched.get(item.key);
@@ -611,16 +662,17 @@ export class TangrowTasks extends ItemView {
     this.focusKey = item.key;
     try {
       const result = await this.host.editTask(item.path, { line: item.line, status: item.status, label: item.label }, edit);
-      const updated: TaskItem = { ...item, status: result.status, label: result.label, display: parseTaskDisplay(result.label) };
-      const states = item === lineage?.item ? lineage.states : new Set([taskState(item)]);
+      if (result.shift) this.shiftRows(item.path, result.shift);
+      const updated: TaskItem = { ...this.moved(item), status: result.status, label: result.label, display: parseTaskDisplay(result.label) };
+      this.placed.set(updated, this.shifts.length);
       states.add(taskState(updated));
-      this.written.set(item.key, { states, item: updated, at: ++this.writeCount });
-      this.lastKnown.set(item.key, updated);
-      if (placement && generation === this.generation) this.touched.set(item.key, { ...placement, item: updated });
-      if (edit.kind === 'status' && edit.done && updated.display.recurrence) new Notice(this.t('Done. Add the next occurrence in the note.'));
+      this.written.set(updated.key, { states, item: updated, at: ++this.writeCount });
+      this.lastKnown.set(updated.key, updated);
+      if (placement && generation === this.generation) this.touched.set(updated.key, { ...placement, item: updated });
     } catch (error) {
       // The task this lineage followed is no longer where it was; later edits start from what is shown again.
-      if (this.written.get(item.key)?.item === item) this.written.delete(item.key);
+      const key = this.moved(item).key;
+      if (this.written.get(key)?.states === states) this.written.delete(key);
       new Notice(describeError(this.host.settings.language, error));
     }
     this.render();
@@ -671,6 +723,9 @@ export class TangrowTasks extends ItemView {
     }
   }
 }
+
+/** Matches the keys built with the task index. */
+function taskKey(path: string, line: number): string { return `${path}\u0000${line}`; }
 
 /** What a write guard checks on a task line, besides its position. */
 function taskState(item: Pick<TaskItem, 'status' | 'label'>): string {
