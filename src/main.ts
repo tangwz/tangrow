@@ -3296,7 +3296,14 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');
     const seen = this.taskShifts.length;
     try {
-      return await this.exclusive(() => this.writeTaskLine(path, ref.line, seen, (content, line) => this.editedTask(path, content, { ...ref, line }, edit)));
+      return await this.exclusive(async () => {
+        const result = await this.writeTaskLine(path, ref.line, seen, (content, line) => this.editedTask(path, content, { ...ref, line }, edit));
+        // A completed row can still be replanned with the keyboard; its undo follows the new text.
+        if (edit.kind !== 'status' && ref.status.toLowerCase() === 'x') {
+          this.generatedTasks = this.generatedTasks.map((entry) => entry.path === path && entry.label === ref.label ? { ...entry, label: result.label } : entry);
+        }
+        return result;
+      });
     }
     finally { if (this.alive) this.notify(); }
   }

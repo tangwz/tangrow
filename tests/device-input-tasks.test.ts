@@ -348,6 +348,16 @@ test('every Tangrow completion inserts the next occurrence in the same write, an
   assert.match(file.content, /^- \[ \] A 🔁 every week 📅 2026-12-10\n- \[ \] B #x\n/);
 });
 
+test('a completed repeating task that is replanned or tagged still takes its next occurrence back (review)', async t => {
+  const { plugin, app } = indexed(t);
+  const file = app.vault.seedFile('清单.md', '- [ ] A 🔁 every week ⏳ 2026-12-10\n');
+  await plugin.completeTask(file.path, 0);
+  const planned = await plugin.editTask(file.path, { line: 1, status: 'x', label: 'A 🔁 every week ⏳ 2026-12-10' }, { kind: 'date', marker: '⏳', date: '2026-12-11' });
+  const tagged = await plugin.editTask(file.path, { line: 1, status: 'x', label: planned.label }, { kind: 'tag', tag: '以后', present: true });
+  await plugin.editTask(file.path, { line: 1, status: 'x', label: tagged.label }, { kind: 'status', done: false });
+  assert.equal(file.content, '- [ ] A #以后 🔁 every week ⏳ 2026-12-11\n');
+});
+
 test('the report completes, moves to in progress and restores a repeating task with its next occurrence', async t => {
   const { plugin, app } = indexed(t);
   const body = '# Plan\n- [ ] A 🔁 every week 📅 2026-12-10\n- [ ] B\n';
