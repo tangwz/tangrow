@@ -1,4 +1,4 @@
-import { suggestTags, tagQueryAt, type TagNode } from './tag-index';
+import { findTag, suggestTags, tagQueryAt, type TagNode } from './tag-index';
 import type { SidebarUI } from './ui';
 
 type Field = HTMLTextAreaElement | HTMLInputElement;
@@ -92,6 +92,7 @@ export class TagSuggest {
   private anchor?: ReturnType<typeof trackCaret>;
   private items: TagNode[] = [];
   private active = 0;
+  private exact: TagNode | undefined;
   private composing = false;
   /** Set while a pick reports its own edit, so that edit does not reopen the list it just closed. */
   private picking = false;
@@ -157,14 +158,14 @@ export class TagSuggest {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const count = this.items.length;
-      if (count) this.active = (this.active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
+      if (count) this.active = this.active < 0 ? (event.key === 'ArrowDown' ? 0 : count - 1) : (this.active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
       this.render();
-    } else if ((event.key === 'Enter' || event.key === 'Tab') && this.items[this.active]) {
+    } else if ((event.key === 'Enter' || event.key === 'Tab') && (this.items[this.active] ?? this.exact)) {
       // The caret may have moved or selected text since the list opened; then the key keeps its ordinary meaning.
       if (!this.caretInRange()) { this.hide(); return; }
       event.preventDefault();
       event.stopImmediatePropagation();
-      this.pick(this.items[this.active]!);
+      this.pick((this.items[this.active] ?? this.exact)!);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -209,8 +210,10 @@ export class TagSuggest {
       query = this.field.value.trim().replace(/^#/, '');
     }
     this.basis = this.field.value;
-    this.items = suggestTags(this.source(), query);
-    this.active = 0;
+    const nodes = this.source();
+    this.items = suggestTags(nodes, query);
+    this.exact = query && !query.endsWith('/') ? findTag(nodes, query) : undefined;
+    this.active = this.exact ? -1 : 0;
     if (!this.items.length && !query.endsWith('/')) return this.hide();
     this.render(query.endsWith('/'));
   }

@@ -356,6 +356,49 @@ test('the single-line task tag picker keeps whole-value completion and mouse sel
   suggest.dispose();
 });
 
+test('Enter keeps a tag typed in full even when a longer tag shares its prefix; moving to an option still picks it (#346)', () => {
+  const tree = buildTagTree([['#生活/照片', '#生活/照片整理'], ['#生活/照片整理']]);
+  {
+    const parent = new FakeElement();
+    const field = new FakeField();
+    field.parentElement = parent;
+    const picked: string[] = [];
+    const suggest = new TagSuggest(field as unknown as HTMLInputElement, () => tree, tagUI, 'value', (tag) => picked.push(tag));
+    for (const typed of ['#生活/照片', '生活/照片']) {
+      field.value = typed;
+      field.dispatchEvent(new Event('input'));
+      const options = parent.children[0]!.children.filter((child) => child.className === 'tangrow-tag-suggest-item');
+      assert.deepEqual(options.map((option) => option.children[0]?.textContent), ['#生活/照片整理'], 'the longer tag is still offered');
+      assert.ok(options.every((option) => option.attributes.get('aria-selected') === 'false'), 'but not chosen for the user');
+      assert.equal(keydown(field, 'Enter').defaultPrevented, true);
+      assert.equal(field.value, '生活/照片');
+    }
+    assert.deepEqual(picked, ['生活/照片', '生活/照片']);
+    field.value = '生活/照片';
+    field.dispatchEvent(new Event('input'));
+    keydown(field, 'ArrowDown');
+    keydown(field, 'Enter');
+    assert.deepEqual(picked.at(-1), '生活/照片整理', 'choosing the longer tag with the keyboard still works');
+    field.value = '生活/照';
+    field.dispatchEvent(new Event('input'));
+    keydown(field, 'Enter');
+    assert.equal(picked.at(-1), '生活/照片整理', 'a short prefix still completes to the top option, the most used');
+    suggest.dispose();
+  }
+  {
+    const parent = new FakeElement();
+    const field = new FakeField();
+    field.parentElement = parent;
+    const suggest = new TagSuggest(field as unknown as HTMLTextAreaElement, () => tree, tagUI);
+    field.value = '核对照片归档 #生活/照片';
+    field.selectionStart = field.value.length;
+    field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
+    keydown(field, 'Enter');
+    assert.equal(field.value, '核对照片归档 #生活/照片 ');
+    suggest.dispose();
+  }
+});
+
 for (const order of ['blur-end', 'end-blur', 'end-microtask-blur'] as const) {
   test(`a field that lost focus does not reopen completions when a composition ends (${order}, #130)`, async () => {
     const field = new FakeField();
