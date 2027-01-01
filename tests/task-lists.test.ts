@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseTaskDisplay } from '../src/task-display';
-import { dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, taskList, taskNavCounts, taskTagFacets, type TaskItem } from '../src/task-lists';
+import { dateInputValue, dragPlanDays, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, planDateOfGroup, taskList, taskNavCounts, taskTagFacets, type TaskItem } from '../src/task-lists';
 
 const today = new Date(2026, 11, 8, 23, 30);
 let id = 0;
@@ -138,4 +138,16 @@ test('date inputs write only complete dates in range; a cleared field removes th
   assert.equal(dateInputValue(''), null);
   // Deleting only the year, month or day leaves an empty value with badInput set: the note keeps its date.
   assert.equal(dateInputValue('', true), undefined);
+});
+
+test('only Today and single days are dates to drop a task on', () => {
+  assert.equal(planDateOfGroup('today', null, today), '2026-12-08');
+  assert.equal(planDateOfGroup('today', 'planned', today), '2026-12-08');
+  assert.equal(planDateOfGroup('upcoming', 'day:2026-12-10', today), '2026-12-10');
+  for (const [list, group] of [['today', 'overdue'], ['today', 'due'], ['upcoming', null], ['upcoming', 'month:2027-03'],
+    ['ready', 'other'], ['later', 'later'], ['unsorted', null], ['project:20-Project/Fog', 'day:2026-12-10']] as const) {
+    assert.equal(planDateOfGroup(list, group, today), null, `${list} ${group}`);
+  }
+  assert.deepEqual(dragPlanDays(new Date(2026, 11, 28, 23, 30)),
+    ['2026-12-28', '2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04']);
 });

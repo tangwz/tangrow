@@ -318,3 +318,84 @@ test('opening and closing task details swaps one panel in place instead of redra
     assert.ok(rows().every((row, i) => row === drawn[i]));
   } finally { await view.onClose(); }
 });
+
+async function taskView(t: TestContext, body: string) {
+  // Registered first, so the view closes before `setup` takes `window` away.
+  t.after(() => view.onClose());
+  const { plugin, app } = setup(t);
+  plugin.settings.language = 'en';
+  const file = app.vault.seedFile('清单.md', body);
+  const view = new TangrowTasks({} as never, plugin);
+  const root = new Element();
+  Object.assign(view, { contentEl: root });
+  await view.onOpen();
+  await setImmediate();
+  t.mock.timers.tick(120);
+  const has = (name: string) => (root.all() as Element[]).filter(el => el.attributes.class?.split(' ').includes(name));
+  const row = (title: string) => has('tangrow-tasks-row').find(el => el.text.includes(title))! as Element & { draggable?: boolean };
+  const fire = (target: Element, type: string) => {
+    const event = Object.assign(new Event(type, { cancelable: true }), { relatedTarget: null, dataTransfer: { setData() {}, effectAllowed: '', dropEffect: '' } });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const settle = async () => { for (let i = 0; i < 5; i++) await setImmediate(); };
+  return { plugin, app, file, view, has, row, fire, settle };
+}
+const dayAfter = (days: number) => { const now = new Date(); return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + days)).toISOString().slice(0, 10); };
+
+test('dropping a task on a day changes only its plan date in place, and the drop can be undone', async t => {
+  const body = `# List\n- [ ] A 📅 2020-01-01 ^a\n- [ ] B ⏳ ${dayAfter(0)}\n`;
+  const { app, file, has, row, fire, settle, view } = await taskView(t, body);
+  const days = () => has('tangrow-tasks-day');
+  assert.equal(days().length, 8);
+  assert.equal(fire(days()[3]!, 'dragover'), false, 'nothing is being dragged');
+  fire(row('A'), 'dragstart');
+  const drawn = row('A');
+  (view as unknown as { render(): void }).render();
+  assert.equal(row('A'), drawn, 'a redraw waits for the drag to end');
+  assert.equal(fire(days()[3]!, 'dragover'), true);
+  assert.match(days()[3]!.attributes.class!, /is-drop-target/);
+  fire(days()[3]!, 'drop');
+  fire(drawn, 'dragend');
+  await settle();
+  assert.equal(file.content, body.replace('📅 2020-01-01', `⏳ ${dayAfter(3)} 📅 2020-01-01`));
+  assert.equal(app.vault.processedPaths.length, 1);
+  const undo = (view as unknown as { dropNotice: { messageEl: ViewElement } }).dropNotice.messageEl.all().find(el => el.tag === 'button')!;
+  undo.click();
+  await settle();
+  assert.equal(file.content, body);
+});
+
+test('groups without a single date, the same day and a cancelled drag write nothing', async t => {
+  const body = `- [ ] A 📅 2020-01-01\n- [ ] B ⏳ ${dayAfter(0)}\n- [ ] C 📅 ${dayAfter(0)}\n- [ ] D #以后\n`;
+  const { plugin, app, file, has, row, fire, settle, view } = await taskView(t, body);
+  const [overdue, planned, due] = has('tangrow-tasks-group');
+  fire(row('B'), 'dragstart');
+  for (const target of [overdue!, due!, planned!, has('tangrow-tasks-day')[0]!]) assert.equal(fire(target, 'dragover'), false);
+  fire(planned!, 'drop');
+  fire(row('B'), 'dragend');
+  assert.equal(fire(has('tangrow-tasks-day')[2]!, 'drop'), false, 'the drag is over');
+  await settle();
+  assert.equal(app.vault.processedPaths.length, 0);
+  // The note changed under the row: refused, like every other edit here.
+  file.content = body.replace('A 📅', 'A2 📅');
+  fire(row('A'), 'dragstart');
+  fire(planned!, 'drop');
+  await settle();
+  assert.equal(file.content, body.replace('A 📅', 'A2 📅'));
+  (view as unknown as { select(id: string): void }).select('later');
+  assert.ok(row('D') && !row('D').draggable, 'a plan would not take a task out of Later');
+  Object.assign(plugin.access, { canUse: () => false });
+  (view as unknown as { select(id: string): void }).select('today');
+  assert.ok(row('B') && !row('B').draggable);
+  assert.equal(has('tangrow-tasks-day').length, 0);
+});
+
+test('phones and tablets have no drag and keep the plan buttons', async t => {
+  const platform = Platform as { isDesktopApp: boolean };
+  platform.isDesktopApp = false;
+  t.after(() => { platform.isDesktopApp = true; });
+  const { has, row } = await taskView(t, `- [ ] B ⏳ ${dayAfter(0)}\n`);
+  assert.ok(row('B') && !row('B').draggable);
+  assert.equal(has('tangrow-tasks-day').length, 0);
+});

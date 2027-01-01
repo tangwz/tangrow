@@ -1,4 +1,4 @@
-import { ItemView, Notice, setIcon, type WorkspaceLeaf } from 'obsidian';
+import { ItemView, Notice, Platform, setIcon, type WorkspaceLeaf } from 'obsidian';
 import { describeError, translate, type TranslationValues } from './i18n';
 import { dayKey } from './model';
 import { tagMatches } from './tag-index';
@@ -7,13 +7,15 @@ import { calendarDay, parseTaskDisplay, taskDueLabel } from './task-display';
 import { renderTaskActions } from './task-row';
 import type { TaskEdit } from './task-edit';
 import {
-  DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, quickPlanDays,
+  DATE_INPUT_MAX, DATE_INPUT_MIN, dateInputValue, dragPlanDays, filterByTag, groupAreaTasks, groupProjectTasks, groupTaskList, isLater, planDateOfGroup, quickPlanDays,
   taskList, taskNavCounts, taskTagFacets, TASK_LISTS, type TaskGroup, type TaskItem, type TaskListId
 } from './task-lists';
 import { SidebarUI, icon } from './ui';
 import type { SidebarHost, TaskViewData } from './types';
 
 export const TASKS_VIEW_TYPE = 'tangrow-tasks';
+/** A private type, so a task dropped into an editor or another app inserts nothing. */
+const DRAG_TYPE = 'application/x-tangrow-task';
 
 const LIST_LABELS: Record<TaskListId, string> = { unsorted: 'To sort', today: 'Today', upcoming: 'Coming up', ready: 'Ready', later: 'Later' };
 const LIST_ICONS: Record<TaskListId, string> = { unsorted: 'circle-dashed', today: 'star', upcoming: 'calendar-range', ready: 'layers', later: 'moon' };
@@ -48,7 +50,7 @@ export class TangrowTasks extends ItemView {
   private rowEls = new Map<string, { row: HTMLElement; text: HTMLElement; group: TaskGroup }>();
   /** The detail panel drawn last, removed when another row opens in place. */
   private detailEl: HTMLElement | null = null;
-  private readonly writes = new Map<string, Promise<void>>();
+  private readonly writes = new Map<string, Promise<boolean>>();
   /**
    * Per row, the states (status and label) this view's own writes moved its task through, the version the last one
    * left, and the write count when it finished. Only these advance an edit issued from an older row: a different
@@ -65,6 +67,10 @@ export class TangrowTasks extends ItemView {
   private unsubscribeAccess?: () => void;
   private refreshTimer?: number;
   private deferred = false;
+  /** The task being dragged to another day. The list is not redrawn until the drag ends, or the browser would lose it. */
+  private dragged: TaskItem | null = null;
+  /** Offers to undo the last drop, while this view is open. */
+  private dropNotice?: Notice;
   private suggest?: TagSuggest;
   private mounted = false;
 
@@ -103,6 +109,8 @@ export class TangrowTasks extends ItemView {
     this.touched.clear();
     this.generation++;
     this.writes.clear();
+    this.dragged = null;
+    this.dropNotice?.hide();
     this.contentEl.empty();
   }
 
@@ -197,7 +205,7 @@ export class TangrowTasks extends ItemView {
 
   private render(): void {
     if (!this.mounted) return;
-    if (this.editing()) { this.deferred = true; return; }
+    if (this.dragged || this.editing()) { this.deferred = true; return; }
     this.deferred = false;
     const root = this.contentEl;
     // A popout window has its own HTMLElement constructor, so check containment rather than instanceof.
@@ -238,6 +246,7 @@ export class TangrowTasks extends ItemView {
     this.rowEls = new Map();
     if (!groups.length) this.renderEmpty(listEl, scope.length > 0);
     for (const group of groups) this.renderGroup(listEl, group, today);
+    if (groups.length && this.canDrag()) this.renderDayStrip(main, today);
     main.createDiv({ cls: 'tangrow-tasks-keys', text: this.t('↑↓ move · Space complete · Enter details · T today · L later · N new') });
     main.scrollTop = scroll;
     const rows = Array.from(listEl.querySelectorAll<HTMLElement>('[data-task-key]'));
@@ -269,6 +278,7 @@ export class TangrowTasks extends ItemView {
     button.createSpan({ cls: 'tangrow-tasks-nav-label', text: label });
     if (count) button.createSpan({ cls: 'tangrow-tasks-count', text: this.ui.number(count) });
     button.addEventListener('click', () => this.select(id));
+    this.acceptDrop(button, planDateOfGroup(id, null, new Date()));
     return button;
   }
 
@@ -371,6 +381,7 @@ export class TangrowTasks extends ItemView {
   private renderGroup(parent: HTMLElement, group: TaskGroup, today: Date): void {
     const section = parent.createEl('section', { cls: 'tangrow-tasks-group' });
     const id = `group:${this.selection}:${group.id}`;
+    this.acceptDrop(section, planDateOfGroup(this.selection, group.id, today));
     const collapsed = group.collapsed ? !this.collapsed.has(`open:${id}`) : this.collapsed.has(id);
     const heading = section.createEl('h3', { cls: `tangrow-tasks-group-title${group.kind === 'overdue' ? ' is-overdue' : ''}` });
     const toggle = heading.createEl('button', { attr: { type: 'button', 'aria-expanded': String(!collapsed) } });
@@ -413,6 +424,7 @@ export class TangrowTasks extends ItemView {
     this.renderMeta(text, item, group, today);
     text.addEventListener('click', () => this.toggleDetail(item));
     this.rowEls.set(item.key, { row, text, group });
+    if (this.canDrag() && !done && !item.pending && !isLater(item, this.host.settings.laterTag)) this.makeDraggable(row, item);
     const source = row.createEl('button', { cls: 'tangrow-tasks-source', text: item.noteName, attr: { type: 'button', 'aria-label': this.t('Open {name} at this task', { name: item.noteName }) } });
     source.addEventListener('click', () => { void this.host.openNote(item.path, item.line).catch((error: unknown) => new Notice(describeError(this.host.settings.language, error))); });
     if (this.expanded === item.key) this.renderDetail(parent, item, done, today);
@@ -585,18 +597,100 @@ export class TangrowTasks extends ItemView {
     return detail;
   }
 
+  /** Touch has no drag and drop here; phones and tablets replan from the row's details. */
+  private canDrag(): boolean { return Platform.isDesktopApp && this.canWrite(); }
+
+  private makeDraggable(row: HTMLElement, item: TaskItem): void {
+    row.draggable = true;
+    row.addEventListener('dragstart', (event) => {
+      if (!event.dataTransfer) return;
+      event.dataTransfer.setData(DRAG_TYPE, '');
+      event.dataTransfer.effectAllowed = 'move';
+      this.dragged = item;
+      row.addClass('is-dragging');
+      // Changing the layout inside `dragstart` cancels the drag in Chromium.
+      row.ownerDocument.defaultView?.setTimeout(() => { if (this.dragged === item) this.contentEl.addClass('is-dragging-task'); }, 0);
+    });
+    row.addEventListener('dragend', () => {
+      row.removeClass('is-dragging');
+      this.endDrag();
+    });
+  }
+
+  private endDrag(): void {
+    this.dragged = null;
+    this.contentEl.removeClass('is-dragging-task');
+    if (this.deferred) this.render();
+  }
+
+  /** Makes an element a day to drop a task on. Without a day it accepts nothing, and the pointer shows that. */
+  private acceptDrop(target: HTMLElement, date: string | null): void {
+    if (!date || !this.canDrag()) return;
+    const accepts = (event: DragEvent): TaskItem | null => {
+      const item = this.dragged;
+      if (!item || item.display.scheduled?.toISOString().slice(0, 10) === date) return null;
+      event.preventDefault();
+      return item;
+    };
+    target.addEventListener('dragover', (event) => {
+      if (!accepts(event)) return;
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+      target.addClass('is-drop-target');
+    });
+    target.addEventListener('dragleave', (event) => {
+      if (!target.contains(event.relatedTarget as Node | null)) target.removeClass('is-drop-target');
+    });
+    target.addEventListener('drop', (event) => {
+      const item = accepts(event);
+      target.removeClass('is-drop-target');
+      if (!item) return;
+      this.endDrag();
+      void this.replan(item, date);
+    });
+  }
+
+  /** Shown only while dragging, so a day without tasks can be chosen too. The row's details offer the same by keyboard. */
+  private renderDayStrip(main: HTMLElement, today: Date): void {
+    const strip = main.createDiv({ cls: 'tangrow-tasks-days', attr: { 'aria-hidden': 'true' } });
+    strip.createSpan({ cls: 'tangrow-muted', text: this.t('Plan for') });
+    for (const day of dragPlanDays(today)) {
+      const label = taskDueLabel(new Date(`${day}T00:00:00Z`), today, this.host.settings.language).text;
+      this.acceptDrop(strip.createDiv({ cls: 'tangrow-tasks-day', text: label }), day);
+    }
+  }
+
+  /** The same guarded edit as the detail's plan buttons; the row then moves to its new group, as the drop suggests. */
+  private async replan(item: TaskItem, date: string): Promise<void> {
+    const before = item.display.scheduled?.toISOString().slice(0, 10) ?? null;
+    if (!await this.queueWrite(item, { kind: 'date', marker: '⏳', date }, true)) return;
+    const day = new Date(`${date}T00:00:00Z`).toLocaleDateString(this.host.settings.language, { month: 'short', day: 'numeric', weekday: 'short', timeZone: 'UTC' });
+    if (!this.mounted) return;
+    this.dropNotice?.hide();
+    const notice = this.dropNotice = new Notice(this.t('Planned for {date}.', { date: day }), 8000);
+    const undo = notice.messageEl?.createEl('button', { text: this.t('Undo'), cls: 'tangrow-notice-action' });
+    undo?.addEventListener('click', () => {
+      notice.hide();
+      // Only the plan this drop wrote is taken back, never one chosen since.
+      const current = this.written.get(item.key)?.item.display.scheduled?.toISOString().slice(0, 10);
+      if (current !== date) { new Notice(this.t('This task changed in its note. Open the note to review it.')); return; }
+      void this.queueWrite(item, { kind: 'date', marker: '⏳', date: before }, true);
+    });
+  }
+
   /** Edits to one task run one after another, so each starts from the line the previous one wrote. */
-  private write(shown: TaskItem, edit: TaskEdit): Promise<void> {
-    const previous = this.writes.get(shown.key) ?? Promise.resolve();
-    const next = previous.then(() => this.writeNow(shown, edit));
+  private async write(shown: TaskItem, edit: TaskEdit): Promise<void> { await this.queueWrite(shown, edit, false); }
+  /** `move` lets the row leave for its new group at once instead of keeping its place. Resolves to whether it was written. */
+  private queueWrite(shown: TaskItem, edit: TaskEdit, move: boolean): Promise<boolean> {
+    const previous = this.writes.get(shown.key) ?? Promise.resolve(false);
+    const next = previous.then(() => this.writeNow(shown, edit, move));
     this.writes.set(shown.key, next);
     void next.finally(() => { if (this.writes.get(shown.key) === next) this.writes.delete(shown.key); });
     return next;
   }
 
-  private async writeNow(shown: TaskItem, edit: TaskEdit): Promise<void> {
-    if (!this.mounted) return;
-    if (!this.canWrite()) { this.host.requireAccess(); return; }
+  private async writeNow(shown: TaskItem, edit: TaskEdit, move: boolean): Promise<boolean> {
+    if (!this.mounted) return false;
+    if (!this.canWrite()) { this.host.requireAccess(); return false; }
     // Controls kept on screen while an input has focus, and edits queued behind another, still hold the row as
     // rendered before the last write; verify against the version this view's own writes left from it, so consecutive
     // edits each pass the check. A version merely read at the same line may be another task moved there, so it never
@@ -604,9 +698,10 @@ export class TangrowTasks extends ItemView {
     const lineage = this.written.get(shown.key);
     const advance = lineage && (this.seen.get(shown) ?? 0) < lineage.at && lineage.states.has(taskState(shown));
     const item = advance ? lineage.item : shown;
-    if (item.pending) return;
+    if (item.pending) return false;
+    let saved = false;
     const generation = this.generation;
-    const placement = this.placements.get(item.key) ?? this.touched.get(item.key);
+    const placement = move ? undefined : this.placements.get(item.key) ?? this.touched.get(item.key);
     if (placement) this.touched.set(item.key, { ...placement, item });
     this.focusKey = item.key;
     try {
@@ -617,6 +712,8 @@ export class TangrowTasks extends ItemView {
       this.written.set(item.key, { states, item: updated, at: ++this.writeCount });
       this.lastKnown.set(item.key, updated);
       if (placement && generation === this.generation) this.touched.set(item.key, { ...placement, item: updated });
+      if (move) this.touched.delete(item.key);
+      saved = true;
       if (edit.kind === 'status' && edit.done && updated.display.recurrence) new Notice(this.t('Done. Add the next occurrence in the note.'));
     } catch (error) {
       // The task this lineage followed is no longer where it was; later edits start from what is shown again.
@@ -624,6 +721,7 @@ export class TangrowTasks extends ItemView {
       new Notice(describeError(this.host.settings.language, error));
     }
     this.render();
+    return saved;
   }
 
   private keydown(event: KeyboardEvent, list: HTMLElement): void {
