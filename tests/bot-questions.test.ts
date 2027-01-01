@@ -4,6 +4,7 @@ import { OpenAiCompatibleProvider } from '../src/engine/providers/openai-compati
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { createBot } from '../src/bot/entry';
+import { translator } from '../src/bot/view/labels';
 import type { BotHost, ViewHost } from '../src/bot/host';
 import { QuestionView, type Conversation } from '../src/bot/view/question';
 import type { Questions } from '../src/bot/questions';
@@ -639,6 +640,68 @@ test('a question about a past decision offers one-turn history before folders an
   assert.ok(option >= 0 && option < labels.indexOf('Where should I look?'));
   assert.equal(sent.length, 0);
   assert.deepEqual(bot.grants?.folders, []);
+  view.destroy();
+});
+
+test('approval and undo announce completed counts outside the replaced task list', async () => {
+  const { bot } = await setup();
+  const root = new ViewElement();
+  let state = 'pending';
+  const edits = ['first', 'second'].map(id => ({ change: {
+    id, target: 'Tasks.md', line: 1, kind: 'edit-task', original: '- [ ] ' + id,
+    replacement: '- [ ] ' + id + ' ⏳ 2027-01-02', edit: { kind: 'date', marker: '⏳', date: '2027-01-02' }
+  }}));
+  const tasks = {
+    revision: () => state,
+    list: () => [{ id: 'group', state, edits, selected: new Set(['first', 'second']), undoable: state === 'applied' }],
+    async apply() {
+      state = 'applied';
+      view.refreshTasks();
+      return { summary: { done: ['first'], paused: [{ id: 'second', reason: 'conflict' }] } };
+    },
+    async undo() {
+      state = 'undone';
+      view.refreshTasks();
+      return { undone: ['first'], skipped: [] };
+    }
+  };
+  const host = { setIcon() {}, language: () => 'en', tasks } as unknown as ViewHost;
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, translator(() => 'en'), () => {}, () => {});
+  await bot.questions.load('main');
+  await nextFrame();
+  const regions = root.all().filter(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true');
+  const click = (label: string) => root.all().find(el => el.tag === 'button' && el.text === label)!.click();
+  click('Allow once');
+  assert.ok(regions.every(el => !el.text));
+  await nextFrame();
+  const status = regions.find(el => el.text === 'Changes applied: 1. Not applied: 1.');
+  assert.ok(status);
+  click('Undo');
+  await nextFrame();
+  assert.ok(root.all().includes(status));
+  assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
+  view.destroy();
+});
+
+test('failed approval never announces success', async () => {
+  const { bot } = await setup();
+  const root = new ViewElement();
+  const tasks = {
+    revision: () => 1,
+    list: () => [{ id: 'group', state: 'pending', edits: [{
+      change: { id: 'first', target: 'Tasks.md', line: 1, kind: 'edit-task', original: '- [ ] Task',
+        replacement: '- [ ] Task ⏳ 2027-01-02', edit: { kind: 'date', marker: '⏳', date: '2027-01-02' } }
+    }], selected: new Set(['first']) }],
+    apply: async () => { throw new Error('write failed'); }
+  };
+  const host = { setIcon() {}, language: () => 'en', tasks } as unknown as ViewHost;
+  const view = new QuestionView(root as unknown as HTMLElement, host, bot.questions, translator(() => 'en'), () => {}, () => {});
+  await bot.questions.load('main');
+  await nextFrame();
+  root.all().find(el => el.tag === 'button' && el.text === 'Allow once')!.click();
+  await nextFrame();
+  assert.equal(root.all().find(el => el.attributes['aria-atomic'] === 'true')!.text, '');
+  assert.ok(root.all().some(el => el.attributes.role === 'alert' && el.text.includes('Action failed')));
   view.destroy();
 });
 

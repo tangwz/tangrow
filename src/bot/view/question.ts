@@ -56,6 +56,7 @@ export class QuestionView {
   private feed: HTMLElement;
   private compose: HTMLElement;
   private status: HTMLElement;
+  private taskStatus?: HTMLElement;
   private input: HTMLTextAreaElement;
   private chips: HTMLElement;
   private choices: HTMLElement;
@@ -78,6 +79,9 @@ export class QuestionView {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
+    if (!conversation && host.tasks) this.taskStatus = body.createDiv({
+      cls: 'tangrow-bot-task-status', attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }
+    });
     this.feed = body.createDiv({ cls: 'tangrow-bot-feed', attr: { tabindex: '0', 'aria-label': t('Chats') } });
     this.compose = body.createDiv({ cls: 'tangrow-bot-compose' });
     this.choices = this.compose.createDiv({ cls: 'tangrow-bot-picker' });
@@ -268,7 +272,7 @@ export class QuestionView {
     this.clearTaskExpiry?.();
     const cards = tasks.list();
     renderTaskCards(this.taskList, this.t, tasks, cards.filter(card => card.id !== answer), undefined,
-      brief && this.bot && this.navigation && { brief, bot: this.bot, see: this.navigation.see });
+      brief && this.bot && this.navigation && { brief, bot: this.bot, see: this.navigation.see }, this.taskStatus);
     this.clearTaskExpiry = scheduleTaskExpiry(this.taskList, cards, () => {
       if (this.disposed) return;
       this.taskRevision = undefined;
