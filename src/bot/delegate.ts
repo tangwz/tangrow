@@ -255,9 +255,9 @@ export class Delegate extends EventTarget {
   async preview(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive', reply?: Reply) {
     return this.plan(goal, row, resume, kind, undefined, reply && structuredClone(reply));
   }
-  async prepare(row: Row, auto: Automatic) {
+  async prepare(row: Row, auto: Automatic, resume?: Draft) {
     if (!auto.valid()) fail();
-    const plan = await this.plan(row.original, row, undefined, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto);
+    const plan = await this.plan(row.original, row, resume, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto);
     return plan.decide('once', []);
   }
   private async plan(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive' | 'tag', auto?: Automatic, reply?: Reply) {
@@ -401,7 +401,7 @@ export class Delegate extends EventTarget {
         { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {
         const prior = this.items;
-        if (auto) this.version = await persist(host, this.version, [item, ...prior], valid);
+        if (auto) this.version = await persist(host, this.version, [item, ...prior.filter(d => d.id !== item.id)], valid);
         else await update();
         try {
           if (!resume && !auto) {
