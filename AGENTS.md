@@ -20,6 +20,7 @@ Read the relevant contracts before modifying a subsystem:
 - Agent skill for OpenClaw / Hermes (proposal, S1 in `integrations/agent-skill/`): `docs/AGENT-SKILL.md`
 - Licensing & cross-vault access contract: `docs/ACCESS-CONTRACT.md`, `docs/PURCHASE-ACTIVATION.md`
 - Reporting metrics & semantics: `docs/REPORTING.md`
+- Reference-product feature review (proposal, not implemented): `docs/COMPONENTS-REFERENCE.md`
 - Native IME & multi-window acceptance: `docs/NATIVE-IME-ACCEPTANCE.md`
 - Provenance & GPLv3 licensing: `docs/PROVENANCE.md`, `docs/LICENSING.md`
 - Design prototypes & review notes: `docs/design/` (static HTML mockups, not
