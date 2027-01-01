@@ -280,7 +280,7 @@ export class Delegate extends EventTarget {
     const instructionText = step?.text ?? goal;
     let patch: AssignmentPatch;
     let snapshot: string | null | undefined;
-    if (resume) patch = this.locate(resume.patch);
+    if (resume) patch = auto && row ? { ...this.locate(resume.patch, row.original), original: row.original, after: row.original } : this.locate(resume.patch);
     else if (row) {
       if (!this.candidates('').some(r => r.path === row.path && r.line === row.line && r.original === row.original)) fail();
       const after = tagged(row.original, tag);

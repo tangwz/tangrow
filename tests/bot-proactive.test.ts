@@ -201,6 +201,38 @@ test('an assignment stopped by the daily budget says so and continues the next d
   assert.deepEqual(again.delegate.list.map(d => [d.state, d.preparation?.held]), [['returned', undefined]], 'the finished draft replaces the held one');
 });
 
+test('a continuation charged before a crash retires the held draft, so the task is not replayed (#368)', async () => {
+  const { state, tick, bot, host, calls } = await fixture(['Outline #bot']);
+  bot.briefs.configure({ limit: 20 });
+  for (let i = 0; i < 16; i++) await budget(host, host.today(), { job: 'other', limit: () => 20, active: () => true });
+  state.loop = true;
+  await tick(2);
+  const held = bot.delegate.list[0]!;
+  assert.equal(held.preparation?.held, true);
+  state.now.setDate(26);
+  const send = host.request!;
+  let charged = 0;
+  host.request = async (connection, req, dispatch, background) => {
+    if (req.system.startsWith('Rank')) return send(connection, req, dispatch, background);
+    await dispatch();
+    charged++;
+    return new Promise(() => {});
+  };
+  void bot.proactive.tick();
+  for (let i = 0; i < 20 && !charged; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(charged, 1);
+  host.request = send;
+  let fresh = Promise.resolve();
+  host.pile = { ...host.pile!, preparing: job => { const task = fresh.then(job); fresh = task.then(() => {}, () => {}); return task; } };
+  const again = createBot(host)!;
+  again.start();
+  await again.delegate.restore();
+  assert.ok(again.delegate.list.every(d => d.id !== held.id), 'the held draft was retired with the charge');
+  const before = calls.length;
+  for (let i = 0; i < 3; i++) { await again.proactive.tick(); await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(calls.length, before, 'nothing is replayed automatically');
+});
+
 test('no opt-in means no work even with an eligible tag and explicit brief refresh', async () => {
   const { bot, calls, tick } = await fixture(['Outline #bot ⏳ 2026-12-25'], { autoTag: false, proactive: false });
   await bot.briefs.refresh();

@@ -91,8 +91,13 @@ export class Proactive {
     // Tasks not tried yet go first, then the one that failed longest ago.
     const first = (list: Candidate[]) => list.reduce<Candidate | undefined>((a, b) => !a || tried(b) < tried(a) ? b : a, undefined);
     const tags: Candidate[] = [];
-    const held = new Map(previous.filter(d => d.preparation?.held && d.preparation.day < day && d.state === 'decision' && !d.dismissed)
-      .map(d => [rowKey(d.patch.path, d.patch.after), d]));
+    const held = new Map<string, Draft>();
+    for (const d of previous) if (d.preparation?.held && d.preparation.day < day && d.state === 'decision' && !d.dismissed) {
+      held.set(rowKey(d.patch.path, d.patch.after), d);
+      const current = byRow.get(taskKey(d.patch));
+      const raw = current && index.original(current);
+      if (raw && raw !== d.patch.after && raw === scheduledDraft(this.host, d, d.patch.after).original) held.set(rowKey(d.patch.path, raw), d);
+    }
     for (const draft of previous) {
       const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
@@ -224,7 +229,7 @@ export class Proactive {
           const next = item?.sent === false ? crypto.randomUUID() : undefined;
           const charge = await budget(this.host, day, {
             job: 'other', active, limit: () => schedule(this.host).limit,
-            stageDraft: next ? shared => stageDraft(shared, item.id, version, next) : undefined
+            stageDraft: next ? shared => stageDraft(shared, item.id, version, next, resume?.id) : undefined
           });
           if (charge.granted) { stopped = true; this.streak.count = 0; }
           if (charge.granted && next) { item.sent = true; committed(next); }
