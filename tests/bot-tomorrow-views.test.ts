@@ -35,7 +35,11 @@ for (const source of ['main', 'brief']) for (const applied of [true, false]) {
       list: () => !clicks ? [] : [{ id: 'receipt', tomorrow: applied ? 'confirmed' : 'unchanged',
         state: undone ? 'undone' : 'applied', undoable: applied && !undone, edits: [{ change, paused: !applied, restored: undone }] }],
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
-      async undo(id: string) { undone = id === 'receipt'; refresh(); }
+      async undo(id: string) {
+        undone = id === 'receipt';
+        refresh();
+        return { undone: [id], skipped: [] };
+      }
     } as unknown as TaskCards;
     const actions = new FollowActions();
     const follow = {
@@ -79,9 +83,13 @@ for (const source of ['main', 'brief']) for (const applied of [true, false]) {
         assert.equal(buttons(view, 'Undo').length, applied ? 1 : 0);
       }
       if (applied) {
+        const status = clicked.all().find(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true');
         buttons(clicked, 'Undo')[0]!.click();
         await next();
         assert.ok(undone);
+        assert.ok(status && clicked.all().includes(status));
+        assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
+        assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
         for (const view of [main, brief]) {
           assert.equal(view.text.split('Undo result').length - 1, 1);
           assert.match(view.text, /2026-12-26 → 2026-12-01/u);

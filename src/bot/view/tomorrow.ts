@@ -23,7 +23,20 @@ export function failure(t: Translate, result: TaskCard['tomorrow']) {
   }
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard) {
+export function taskStatus(parent: HTMLElement) {
+  return parent.createDiv({
+    cls: 'tangrow-bot-task-status', attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }
+  });
+}
+
+export async function undoTask(tasks: TaskCards, id: string, t: Translate, status?: HTMLElement) {
+  if (status) status.textContent = '';
+  const result = await tasks.undo(id);
+  if (status) status.textContent = t('Changes undone: {undone}. Skipped: {skipped}.',
+    { undone: result.undone.length, skipped: result.skipped.length });
+}
+
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
@@ -43,18 +56,18 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
-    const failed = await tasks.undo(id).then(() => false, () => true);
+    const failed = await undoTask(tasks, id, t, status).then(() => false, () => true);
     const updated = tasks.list().find(c => c.id === id);
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated);
+    if (updated) tomorrowReceipt(card, t, tasks, updated, status);
     if (!updated || failed && updated.undoable && updated.tomorrow === 'confirmed')
       note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
   });
 }
 
 // A vault change can unmount the question before the click finishes.
-export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard) {
+export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement) {
   const last = service.actions?.last;
-  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry);
+  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent));
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
 }
