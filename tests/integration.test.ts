@@ -3275,6 +3275,12 @@ test('the capture timeline redraws its AI actions when the AI-excluded folders c
       plugin.settings.aiExcludedFolders = [];
       panel.refresh();
       assert.ok(organize() && !excluded());
+      plugin.settings.reportExcludedFolders = ['00-Inbox'];
+      panel.refresh();
+      assert.ok(!organize() && excluded(), 'report exclusions keep notes out of AI too');
+      plugin.settings.reportExcludedFolders = [];
+      panel.refresh();
+      assert.ok(organize() && !excluded());
     } finally { panel.destroy(); }
   });
 });

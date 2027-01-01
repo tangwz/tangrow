@@ -347,7 +347,7 @@ export class CapturePanel {
     const captures = this.host.snapshot().captures;
     const fingerprint = captures.map((capture) => [capture.path, capture.created, capture.modified, capture.name, capture.processed, capture.processing]);
     const calendarSignature = JSON.stringify([this.language, this.year, this.monthIndex, this.monthExpanded, this.selectedDay, this.focusedDay, captureDay(Date.now()), fingerprint]);
-    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.host.settings.aiExcludedFolders, this.selectedDay, this.captureFilter, this.tagFilter, this.limit, fingerprint, captures.map((capture) => capture.tags ?? [])]);
+    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.host.settings.supportFolder, this.host.settings.archiveFolder, this.host.settings.reportExcludedFolders, this.host.settings.aiExcludedFolders, this.selectedDay, this.captureFilter, this.tagFilter, this.limit, fingerprint, captures.map((capture) => capture.tags ?? [])]);
     if (this.tagSection) {
       const tree = this.host.tagTree('captures');
       const tagSignature = JSON.stringify([this.language, this.tagFilter, this.host.tagPreferences(), tree]);
