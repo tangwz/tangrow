@@ -1002,6 +1002,7 @@ export class TangrowReport extends ItemView {
     this.metric(metrics, 'Focus timer minutes', data.counts.focusMinutes, 'timer', () => this.selectPage('time', { focus: '[data-report-focus="focus-records"]' }));
     const notes = this.panel(parent, 'Editing activity');
     this.caption(notes, 'Recording since {date}', { date: this.date(activity.startedAt) });
+    if ((this.snapshot!.activityDevices ?? 0) > 1) this.caption(notes, 'Combines {count} devices', { count: this.number(this.snapshot!.activityDevices!) });
     this.renderActivitySettings(notes);
     const daily = this.panel(parent, 'Daily editing minutes');
     const dayTable = this.table(daily, ['Day', 'Editing activity'], 'Daily editing minutes');
@@ -1045,7 +1046,7 @@ export class TangrowReport extends ItemView {
     enabled.checked = this.host.settings.trackEditingActivity;
     enabled.dataset.reportFocus = 'tracking';
     label.createSpan({ text: this.t('Enable local editing activity') });
-    this.hint(label, 'Only editing event times are counted. Note text and keyboard contents are not stored.');
+    this.hint(label, 'Only editing event times are counted, in a note for each device in the companion folder. Note text and keyboard contents are not stored.');
     enabled.addEventListener('change', () => { void this.host.updateReportSettings({ trackEditingActivity: enabled.checked }).then(() => this.refresh()).catch((error: unknown) => { enabled.checked = this.host.settings.trackEditingActivity; new Notice(describeError(this.host.settings.language, error)); }); });
     const targetLabel = form.createEl('label', { text: this.t('Daily activity target') });
     const goal = targetLabel.createEl('input', { type: 'number', value: this.goalDraft ?? String(this.host.settings.activityGoalMinutes), attr: { min: '1', max: '1440', step: '1', 'aria-label': this.t('Daily activity target') } });

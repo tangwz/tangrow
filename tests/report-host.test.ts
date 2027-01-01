@@ -302,6 +302,101 @@ test('editing activity counts focused eligible edits and stores only aggregate h
   });
 });
 
+test('each device keeps its editing time in its own note, and reports add the devices up once', async () => {
+  await withEnvironment(async (advance) => {
+    const start = (plugin: ReportPlugin) => {
+      const view = new harness.MarkdownView();
+      view.file = plugin.app.vault.getAbstractFileByPath('00-Inbox/Note.md') as never;
+      Object.assign(view.containerEl, { ownerDocument: { hidden: false, hasFocus: () => true, defaultView: window } });
+      plugin.app.workspace.setActiveView(view);
+      const edit = (ms: number) => { plugin.app.workspace.trigger('editor-change', view.editor, view); advance(ms); plugin.app.workspace.trigger('editor-change', view.editor, view); };
+      const flush = async () => { const host = plugin as unknown as { flushActivity(): void; operations: Promise<unknown> }; host.flushActivity(); await host.operations.catch(() => undefined); };
+      return { edit, flush };
+    };
+    const open = async (saved: unknown, app = harness.createMockApp()) => {
+      if (!app.vault.getAbstractFileByPath('00-Inbox/Note.md')) app.vault.seedFile('00-Inbox/Note.md', '# Note\n');
+      const plugin = new harness.TangrowPlugin(app);
+      plugin.savedData = structuredClone(saved);
+      await plugin.onload();
+      plugin.access.startTrial();
+      return { app, plugin, ...start(plugin) };
+    };
+    const total = async (plugin: ReportPlugin) => (await plugin.loadReport(1)).activity.totalMs;
+    const records = (app: MockApp) => app.vault.getMarkdownFiles().filter((file) => file.path.includes('/Records/Activity/'));
+    const now = Date.now();
+    const shared = { version: 1, startedAt: now - 3_600_000, buckets: [{ start: Math.floor((now - 1_800_000) / 900_000) * 900_000, ms: 60_000 }] };
+    const saved = { version: 5, activity: shared, settings: {}, recentOpened: [] };
+
+    const first = await open(saved);
+    first.edit(2000);
+    await first.flush();
+    assert.deepEqual(records(first.app), [], 'no companion folder yet: the time stays on this device');
+    assert.equal(await total(first.plugin), 62_000);
+    first.app.vault.seedFolder('99-Tangrow');
+    first.plugin.settings.supportFolder = '99-Tangrow';
+    await first.flush();
+    await first.flush();
+    assert.equal(records(first.app).length, 1);
+    assert.equal(await total(first.plugin), 62_000, 'the note and the local copy are the same time');
+    const processed = first.app.vault.processedPaths.length;
+    first.edit(3000);
+    await first.flush();
+    assert.equal(await total(first.plugin), 65_000);
+    assert.ok(first.app.vault.processedPaths.length >= processed);
+    assert.deepEqual((first.plugin.savedData as { activity: unknown } | null)?.activity ?? shared, shared, 'data.json keeps the earlier time unchanged');
+
+    // Another device with the same data.json and its own storage.
+    Object.assign(window, { localStorage: memoryStorage() });
+    const second = await open(saved);
+    second.app.vault.seedFolder('99-Tangrow');
+    second.plugin.settings.supportFolder = '99-Tangrow';
+    second.edit(10_000);
+    await second.flush();
+    const [own] = records(second.app);
+    const [other] = records(first.app);
+    assert.notEqual(own!.path, other!.path);
+    second.app.vault.seedFile(other!.path, other!.content);
+    second.app.vault.seedFile(other!.path.replace('.md', ' (conflict).md'), other!.content);
+    const report = await second.plugin.loadReport(1);
+    assert.equal(report.activity.totalMs, 75_000);
+    assert.equal(report.activityDevices, 2);
+    assert.ok(!own!.content.includes('Note.md'));
+
+    // An unrelated file at the record path is kept, and nothing is lost.
+    own!.content = '# Mine\n';
+    second.edit(1000);
+    const error = console.error;
+    console.error = () => undefined;
+    try { await second.flush(); } finally { console.error = error; }
+    assert.equal(own!.content, '# Mine\n');
+    const kept = second.app.loadLocalStorage('tangrow:editing-activity:v1') as EditingActivityState;
+    assert.ok(kept.buckets.reduce((sum, { ms }) => sum + ms, 0) >= 10_000, 'the time stays in the local copy');
+    first.plugin.onunload();
+    second.plugin.onunload();
+  });
+});
+
+test('habits changed on another device are adopted instead of being written over', async () => {
+  await withEnvironment(async () => {
+    const plugin = new harness.TangrowPlugin(harness.createMockApp()) as ReportPlugin & { onExternalSettingsChange(): Promise<void> };
+    plugin.savedData = { version: 5, settings: { habits: [{ id: 'read', name: 'Read' }] }, recentOpened: [] };
+    await plugin.onload();
+    const arrive = async (habits: unknown) => {
+      plugin.savedData = { ...plugin.savedData as object, settings: { habits } };
+      await plugin.onExternalSettingsChange();
+      return plugin.settings.habits;
+    };
+    const both = [{ id: 'read', name: 'Read' }, { id: 'run', name: 'Run' }];
+    assert.deepEqual(await arrive(both), both);
+    await plugin.updateReportSettings({ activityGoalMinutes: 45 });
+    assert.deepEqual((plugin.savedData as { settings: Settings }).settings.habits, both);
+    assert.deepEqual(await arrive([both[1]]), [both[1]], 'archiving travels too');
+    assert.deepEqual(await arrive([]), [both[1]], 'a fresh install does not clear the list');
+    assert.equal(plugin.settings.activityGoalMinutes, 45, 'other settings are left as they are');
+    plugin.onunload();
+  });
+});
+
 test('extracting a selection links its heading with a sanitized wikilink even when Markdown links are preferred', async () => {
   await withEnvironment(async () => {
     const app = harness.createMockApp();

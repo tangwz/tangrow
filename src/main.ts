@@ -92,6 +92,7 @@ import { normalizeRecentOpened, recordRecentOpened, renameRecentOpened, removeRe
 import { stampHeadingDate } from './note-tools';
 import { hasValidSupportFolder, portableCollisionKey, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
 import { moveSupportFolder } from './support-migration';
+import { activityMonth, combineActivity, formatActivityDays, mergeCopies, pruneLocalActivity, readActivityRecord } from './activity-records';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
 import { isActivityNote } from './activity-data';
 import { ReportSource } from './report-source';
@@ -166,6 +167,9 @@ const dateTime = moment as unknown as (input?: number | string | Date) => { form
 interface SavedData { version: number; settings: Settings; onboardingCompleted: boolean; focus: FocusSession | null; scratch: string; composer: ComposerState; submissions: DraftSubmissions; recoveryDrafts: StoredRecoveryDraft[]; captureUriIds: CaptureUriId[]; recentOpened: string[]; activity: EditingActivityState; cardReviews: CardReviewQueue[]; tasksSince?: string; tagPreferences?: TagPreferences; taskViewState?: TaskViewState; engine: StoredRuns; flomo?: FlomoState }
 interface PersistenceCoordinator { owner?: symbol; tail: Promise<void> }
 type WorkbenchCards = Awaited<ReturnType<SidebarHost['loadWorkbenchCards']>>;
+const LOCAL_ACTIVITY_KEY = 'tangrow:editing-activity:v1';
+/** Rare enough not to keep a synced note changing while someone writes. */
+const ACTIVITY_FLUSH_MS = 5 * 60_000;
 const PERSISTENCE_COORDINATOR = Symbol.for('tangrow.persistence-coordinator');
 
 interface TaskLabelRead { file: TFile; path: string; mtime: number; size: number; revision?: string }
@@ -338,7 +342,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private taskViewPrefs: TaskViewState = readTaskViewState(undefined);
   private taskViewIndex?: { tasks: TaskSummary[]; scope: string; data: TaskViewData };
   private tagTrees = new Map<string, { source: unknown; key: string; tree: TagNode[] }>();
-  private editingActivity = createActivityState();
+  /** Editing time earlier versions kept in `data.json`. It is saved unchanged, so those versions still find it. */
+  private sharedActivity = createActivityState();
+  /** This device's own time that its notes may not hold yet, in this device's storage. */
+  private localActivity = createActivityState();
+  private activityUnsaved = false;
+  private activityFlushTimer: number | undefined;
   private lastActivityEvent: number | null = null;
   private activityTimer: number | undefined;
   private watchedWindows = new WeakSet<Window>();
@@ -445,7 +454,10 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
         if (queue) this.cardReviews.set(queue.day, queue);
       }
     }
-    this.editingActivity = normalizeActivityState(stored?.activity);
+    this.sharedActivity = normalizeActivityState(stored?.activity);
+    const local = this.app.loadLocalStorage(LOCAL_ACTIVITY_KEY) as unknown;
+    this.localActivity = local ? normalizeActivityState(local) : { version: 1, startedAt: this.sharedActivity.startedAt, buckets: [] };
+    this.activityUnsaved = this.localActivity.buckets.length > 0;
     let engineData = stored?.engine;
     if (!OWNER_BUILD && engineData != null && !readableRuns(engineData)) {
       this.localHistory = new UnreadableHistory(stored, () => this.loadData());
@@ -712,6 +724,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       }
     }, 1000));
     this.app.workspace.onLayoutReady(() => {
+      if (this.activityUnsaved) this.flushActivity();
       if (!this.alive) return;
       this.updateRecentOpened(normalizeRecentOpened(this.recentOpened, this.recentFileExists));
       this.cachedSnapshot = null;
@@ -791,7 +804,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     }
     window.clearTimeout(this.scratchTimer);
     window.clearTimeout(this.refreshTimer);
-    window.clearTimeout(this.activityTimer);
+    if (this.activityTimer !== undefined) this.saveLocalActivity();
+    window.clearTimeout(this.activityFlushTimer);
     this.lastActivityEvent = null;
     this.listeners.clear();
     this.composerListeners.clear();
@@ -1221,7 +1235,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return app[PERSISTENCE_COORDINATOR] ??= { tail: Promise.resolve() };
   }
   private persistenceSnapshot(): SavedData {
-    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.editingActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
+    return structuredClone({ version: 5, settings: this.settings, onboardingCompleted: this.onboardingCompleted, focus: this.focus, scratch: this.scratch, composer: this.composer, submissions: this.submissions, recoveryDrafts: [...this.recoveryDrafts.values()], captureUriIds: this.captureUriIds, recentOpened: this.recentOpened, activity: this.sharedActivity, cardReviews: [...this.cardReviews.values()], tasksSince: this.tasksSince, tagPreferences: this.tagPrefs, taskViewState: this.taskViewPrefs, engine: this.engine.toJSON(), flomo: this.flomo });
   }
   private saveSnapshot(target?: 'bot' | 'both', engineWrite = false): Promise<void> {
     const snapshot = this.persistenceSnapshot();
@@ -2102,11 +2116,16 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const source = await this.reportSource.collect(settings);
     const now = Date.now();
     const data = aggregateReport(source.records, settings, now, { range, folders: source.folders });
+    const activity = combineActivity(this.sharedActivity, [
+      ...source.records.flatMap(({ frontmatter }) => readActivityRecord(frontmatter) ?? []),
+      { device: this.engineDevice(), buckets: new Map(this.localActivity.buckets.map(({ start, ms }) => [start, ms])) }
+    ], now);
     return {
       data,
       records: source.records,
       cards: settings.knowledgeEnabled ? buildCardReport(source.records, data.notes, source.linksReady, now) : undefined,
-      activity: summarizeActivity(this.editingActivity, range, now),
+      activity: summarizeActivity(activity.state, range, now),
+      activityDevices: activity.devices,
       generatedAt: now,
       quality: { unreadable: source.unreadable, linksReady: source.linksReady }
     };
@@ -2283,6 +2302,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.registerDomEvent(win.document, 'visibilitychange', () => {
       this.lastActivityEvent = null;
       if (win.document.visibilityState === 'visible') this.access.onResume('foreground');
+      else if (this.activityUnsaved) { this.saveLocalActivity(); this.flushActivity(); }
     });
   }
   /** Typing now: a note changed in an editor within the last few seconds, or an editor or text field has focus. */
@@ -2301,14 +2321,74 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     this.watchWindow(doc.defaultView ?? window);
     const now = Date.now();
     if (this.lastActivityEvent !== null && now >= this.lastActivityEvent && now - this.lastActivityEvent < 1000) return;
-    const result = addEditingActivity(this.editingActivity, now, this.lastActivityEvent);
-    this.editingActivity = result.state;
+    const result = addEditingActivity(this.localActivity, now, this.lastActivityEvent);
+    if (result.state !== this.localActivity) this.activityUnsaved = true;
+    this.localActivity = result.state;
     this.lastActivityEvent = result.lastEventMs;
-    if (this.activityTimer !== undefined) return;
-    this.activityTimer = window.setTimeout(() => {
-      this.activityTimer = undefined;
-      void this.persist().catch((error) => { if (this.alive) new Notice(this.error(error)); });
-    }, 2000);
+    this.activityTimer ??= window.setTimeout(() => this.saveLocalActivity(), 2000);
+    this.activityFlushTimer ??= window.setTimeout(() => this.flushActivity(), ACTIVITY_FLUSH_MS);
+  }
+  private saveLocalActivity(): void {
+    window.clearTimeout(this.activityTimer);
+    this.activityTimer = undefined;
+    try { this.app.saveLocalStorage(LOCAL_ACTIVITY_KEY, this.localActivity); }
+    catch (error) { console.error('Tangrow could not keep editing activity', error); }
+  }
+  private flushActivity(): void {
+    window.clearTimeout(this.activityFlushTimer);
+    this.activityFlushTimer = undefined;
+    void this.exclusive(() => this.writeActivityRecords()).catch((error) => console.error('Tangrow could not save editing activity', error));
+  }
+  /**
+   * Copies this device's time into its own note for each month. The local copy holds totals, not additions, so
+   * repeating a write changes nothing. Until the companion folder exists the time stays on this device.
+   */
+  private async writeActivityRecords(): Promise<void> {
+    const device = this.engineDevice();
+    if (!this.alive || !this.activityUnsaved || !this.localActivity.buckets.length || device === 'local' || !this.access.canUse()
+      || !hasValidSupportFolder(this.settings) || !(this.app.vault.getAbstractFileByPath(this.settings.supportFolder) instanceof TFolder)) return;
+    const written = this.localActivity;
+    const months = new Map<string, Array<[number, number]>>();
+    for (const { start, ms } of written.buckets) {
+      const month = activityMonth(start);
+      months.set(month, [...months.get(month) ?? [], [start, ms]]);
+    }
+    const folder = `${this.settings.supportFolder}/Records/Activity`;
+    await this.ensureFolder(folder);
+    for (const [month, buckets] of months) {
+      const path = `${folder}/${month}-${device}.md`;
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (!existing) {
+        const fields = { tangrow_kind: 'activity', tangrow_device: device, tangrow_month: month, tangrow_activity: formatActivityDays(new Map(buckets)) };
+        await this.app.vault.create(path, `---\n${stringifyYaml(fields)}---\n\n# ${this.t('Editing activity')} ${month}\n\n${this.t('Editing time of one device, in UTC quarter hours and milliseconds. Tangrow updates this note and adds up all devices in reports.')}\n`);
+        continue;
+      }
+      if (!(existing instanceof TFile)) throw new Error('An unrelated file occupies this activity record path. Existing content was preserved.');
+      const saved = readActivityRecord(this.app.metadataCache.getFileCache(existing)?.frontmatter);
+      if (saved?.device === device && buckets.every(([start, ms]) => (saved.buckets.get(start) ?? 0) >= ms)) continue;
+      await this.app.fileManager.processFrontMatter(existing, (fields: Record<string, unknown>) => {
+        const record = readActivityRecord(fields);
+        if (record?.device !== device) throw new Error('An unrelated file occupies this activity record path. Existing content was preserved.');
+        fields.tangrow_activity = formatActivityDays(mergeCopies(record.buckets, buckets));
+      });
+    }
+    this.activityUnsaved = this.localActivity !== written;
+    this.localActivity = pruneLocalActivity(this.localActivity);
+    this.saveLocalActivity();
+  }
+  /**
+   * Another device's `data.json` arrived. Its habit list replaces the one in memory, which the next save would
+   * otherwise write back over it. An empty list is what a fresh install writes, so it never clears existing habits.
+   */
+  async onExternalSettingsChange(): Promise<void> {
+    await this.exclusive(async () => {
+      if (!this.alive || !this.dataLoaded) return;
+      const stored = await this.loadData() as Partial<SavedData> | null;
+      const { habits } = readSettings(stored?.settings);
+      if (!this.alive || !habits.length || JSON.stringify(habits) === JSON.stringify(this.settings.habits)) return;
+      this.settings = { ...this.settings, habits };
+      this.notify();
+    });
   }
   async updateFolderSetting(key: FolderSettingKey, path: string): Promise<void> {
     const folder = safeFolder(path);

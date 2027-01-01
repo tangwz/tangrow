@@ -85,7 +85,7 @@ export const ITEMS: readonly SettingItem[] = [
   { id: 'externalCapture', section: 'sidebar', name: 'Allow captures from system links', description: 'Off by default. When on, any app or web page can open obsidian://tangrow-capture to add a new capture to your inbox. It cannot read, open, or change existing notes.' },
   { id: 'externalCaptureSteps', section: 'sidebar', name: 'Shortcut setup steps', description: 'Ask for Input, URL Encode, then Open URLs with obsidian://tangrow-capture.' },
   { id: 'knowledgeEnabled', section: 'sidebar', name: 'Enable knowledge features', description: 'Show knowledge navigation, card review, and card reports.' },
-  { id: 'trackEditingActivity', section: 'reports', name: 'Enable local editing activity', description: 'Only editing event times are counted. Note text and keyboard contents are not stored.' },
+  { id: 'trackEditingActivity', section: 'reports', name: 'Enable local editing activity', description: 'Only editing event times are counted, in a note for each device in the companion folder. Note text and keyboard contents are not stored.' },
   { id: 'activityGoalMinutes', section: 'reports', name: 'Daily activity target', description: 'Use an activity goal from 1 to 1440 whole minutes.' },
   { id: 'reportExcludedFolders', section: 'reports', name: 'Excluded folders, one per line', description: 'Use at most 100 relative folder exclusions.' },
   { id: 'setup', section: 'maintenance', name: 'Set up companion Bases', description: 'Create missing files only. Existing Bases and notes are never overwritten.' },

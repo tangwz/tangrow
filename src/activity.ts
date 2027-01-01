@@ -1,6 +1,7 @@
 import { dayKey, recentDays } from './model';
 
-const BUCKET_MS = 15 * 60_000;
+export const ACTIVITY_BUCKET_MS = 15 * 60_000;
+const BUCKET_MS = ACTIVITY_BUCKET_MS;
 const IDLE_THRESHOLD_MS = 60_000;
 const MAX_EDIT_GAP_MS = 30_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;
