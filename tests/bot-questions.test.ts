@@ -643,10 +643,13 @@ test('a question about a past decision offers one-turn history before folders an
   view.destroy();
 });
 
-for (const move of [false, true]) test(`approval and undo announce counts and respect focus (move=${move})`, async () => {
+for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) test(`approval and undo announce counts and respect focus: ${scenario}`, async () => {
+  const delayed = scenario.includes('conflict');
+  const move = scenario.startsWith('move');
   const { bot } = await setup();
   const document = { activeElement: null as ViewElement | null };
   class FocusElement extends ViewElement {
+    removeAttribute(key: string) { delete this.attributes[key]; }
     get dataset() { return { tangrowTaskResult: this.attributes['data-tangrow-task-result'] }; }
     set inert(value: boolean) {
       if (value && document.activeElement && this.contains(document.activeElement)) document.activeElement = null;
@@ -676,9 +679,16 @@ for (const move of [false, true]) test(`approval and undo announce counts and re
     id, target: 'Tasks.md', line: 1, kind: 'edit-task', original: '- [ ] ' + id,
     replacement: '- [ ] ' + id + ' ⏳ 2027-01-02', edit: { kind: 'date', marker: '⏳', date: '2027-01-02' }
   }}));
+  let release!: () => void;
   const tasks = {
     revision: () => ++revision,
-    list: () => [{ id: state === 'pending' ? 'proposal' : 'group', state, edits, selected: new Set(['first', 'second']), undoable: state === 'applied' }],
+    list: () => [{ id: state === 'pending' ? 'proposal' : 'group', state,
+      edits: delayed && state !== 'pending' ? [edits[0], { ...edits[1], paused: true, reason: 'conflict' }] : edits,
+      selected: new Set(['first', 'second']), undoable: state === 'applied' }],
+    conflictReader: () => async () => {
+      await new Promise<void>(resolve => { release = resolve; });
+      return { rows: new Map([['second', { current: '- [ ] second edited' }]]), unavailable: new Set() };
+    },
     async apply() {
       await Promise.resolve();
       state = 'applied';
@@ -705,15 +715,25 @@ for (const move of [false, true]) test(`approval and undo announce counts and re
     const target = root.all().find(el => el.tag === 'button' && el.text === label)!;
     target.focus();
     target.click();
-    if (move) input.focus();
+    if (move && (!delayed || label === 'Undo')) input.focus();
   };
+  async function finishConflict() {
+    assert.ok(root.text.includes('Checking the task line…'));
+    if (move) input.focus();
+    release();
+    await nextFrame();
+    assert.ok(root.text.includes('second edited'));
+  }
   click('Allow once');
   assert.ok(regions.every(el => !el.text));
   await nextFrame();
   const status = regions.find(el => el.text === 'Changes applied: 1. Not applied: 1.');
   assert.ok(status);
+  if (delayed) await finishConflict();
+  assert.equal(status.text, 'Changes applied: 1. Not applied: 1.');
   assert.ok(document.activeElement === (move ? input : root.all().find(el => el.textContent === 'Undo')));
   view.refreshTasks();
+  if (delayed) await finishConflict();
   assert.ok(document.activeElement === (move ? input : root.all().find(el => el.textContent === 'Undo')));
   click('Undo');
   await nextFrame();

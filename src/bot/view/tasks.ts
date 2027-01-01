@@ -106,6 +106,11 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
     const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
     card.empty();
     if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry, context);
+    // A partial approval can finish before its conflict rows and Undo button are ready.
+    if (context.status) {
+      card.setAttribute('tabindex', '-1');
+      card.setAttribute('data-tangrow-task-result', current.id);
+    }
     note(card, t('Checking the task line…')).setAttribute('role', 'status');
     const denied = () => { if (turn === generation) hide(); };
     let group: Awaited<ReturnType<ConflictReader>>;
@@ -239,6 +244,10 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
         { undone: undone.length, skipped: skipped.length }) };
     }));
     undo.setAttribute('data-tangrow-task-result', id);
+    if (status && group) {
+      card.removeAttribute('data-tangrow-task-result');
+      if (card.ownerDocument.activeElement === card) undo.focus({ preventScroll: true });
+    }
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
 }
