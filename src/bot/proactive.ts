@@ -18,7 +18,7 @@ import { plan } from './work-plan';
 import { preparationChoices, readGrant, running, sameGrant } from './gate';
 
 type Source = NonNullable<Draft['preparation']>['source'];
-interface Candidate { row: Row; source: Source; missing: boolean }
+interface Candidate { row: Row; source: Source; missing: boolean; resume?: Draft }
 const minute = 60000;
 // A task that failed before any request left waits this long, and so does
 // every task once several have failed in a row.
@@ -91,6 +91,13 @@ export class Proactive {
     // Tasks not tried yet go first, then the one that failed longest ago.
     const first = (list: Candidate[]) => list.reduce<Candidate | undefined>((a, b) => !a || tried(b) < tried(a) ? b : a, undefined);
     const tags: Candidate[] = [];
+    const held = new Map<string, Draft>();
+    for (const d of previous) if (d.preparation?.held && d.preparation.day < day && d.state === 'decision' && !d.dismissed) {
+      held.set(rowKey(d.patch.path, d.patch.after), d);
+      const current = byRow.get(taskKey(d.patch));
+      const raw = current && index.original(current);
+      if (raw && raw !== d.patch.after && raw === scheduledDraft(this.host, d, d.patch.after).original) held.set(rowKey(d.patch.path, raw), d);
+    }
     for (const draft of previous) {
       const { path, after } = draft.patch;
       for (const original of new Set([after, draft.filedLine])) {
@@ -105,6 +112,9 @@ export class Proactive {
       }
     }
     for (const row of this.delegate.candidates('')) {
+      const resume = held.get(rowKey(row.path, row.original));
+      if (resume && allowed(row.path) && !suspiciousTask(row.original) && !paused && !recent(this.failed.get(rowKey(row.path, row.original)) ?? -Infinity)
+        && (resume.preparation!.source === 'tag' ? choice.autoTag : choice.proactive)) return { row, source: resume.preparation!.source, missing: false, resume };
       if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(rowKey(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;
@@ -179,7 +189,7 @@ export class Proactive {
         const now = clock.now();
         const next = this.pick(previous, now, auth.folders);
         if (!next) return;
-        const { row, source, missing } = next;
+        const { row, source, missing, resume } = next;
         const revision = this.host.note(row.path)?.revision;
         const valid = () => {
           if (!current() || this.delegate.tag !== tag || !this.briefs.approved) return false;
@@ -219,10 +229,11 @@ export class Proactive {
           const next = item?.sent === false ? crypto.randomUUID() : undefined;
           const charge = await budget(this.host, day, {
             job: 'other', active, limit: () => schedule(this.host).limit,
-            stageDraft: next ? shared => stageDraft(shared, item.id, version, next) : undefined
+            stageDraft: next ? shared => stageDraft(shared, item.id, version, next, resume?.id) : undefined
           });
           if (charge.granted) { stopped = true; this.streak.count = 0; }
           if (charge.granted && next) { item.sent = true; committed(next); }
+          if (!charge.granted && active() && item?.preparation) item.preparation.held = true;
           if (!charge.granted || !active()) { stopped = true; throw new Error('Preparation deferred'); }
         };
         const interrupt = this.interrupt;
@@ -235,7 +246,7 @@ export class Proactive {
             && dayKey(clock.now().getTime()) === day;
         };
         const auto: Automatic = { now: now.getTime(), valid, signal, preparation: { day, source, missing }, step };
-        try { await this.delegate.prepare(row, auto); }
+        try { await this.delegate.prepare(row, auto, resume); }
         catch (error) {
           // Pausing, a change of access or note, and the user's own request
           // (which aborts `auto.signal`) interrupt a task. It has not failed.

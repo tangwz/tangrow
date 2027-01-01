@@ -9,6 +9,10 @@ import { briefPage, prepareBrief } from '../src/bot/brief';
 import { Scheduler } from './bot-scheduler';
 import { drafts, persist, markOpened } from '../src/bot/drafts';
 import { app } from './fixtures/bot-app';
+import { ViewElement } from './fixtures/bot-view';
+import { showDraft } from '../src/bot/view/assignment-body';
+import { translator } from '../src/bot/view/labels';
+import type { ViewHost } from '../src/bot/host';
 
 const path = 'Work/Plan.md';
 async function fixture(rows: string[], options = { autoTag: true, proactive: true }, folders = ['Work']) {
@@ -156,6 +160,78 @@ test('six steps use shared budget and interruption never auto-replays a partial 
   await restart.delegate.restore();
   await restart.proactive.tick();
   assert.equal(calls.length, 6);
+});
+
+test('an assignment stopped by the daily budget says so and continues the next day (#358, #359)', async () => {
+  const { state, tick, bot, host, calls } = await fixture(['Outline #bot']);
+  bot.briefs.configure({ limit: 20 });
+  for (let i = 0; i < 16; i++) await budget(host, host.today(), { job: 'other', limit: () => 20, active: () => true });
+  state.loop = true;
+  await tick(2);
+  assert.equal(calls.length, 4);
+  assert.equal((await budget(host, host.today())).used, 20);
+  const held = bot.delegate.list[0]!;
+  assert.equal(held.state, 'decision');
+  assert.deepEqual(held.preparation, { day: '2026-12-25', source: 'tag', missing: false, step: 4, held: true });
+  const root = new ViewElement();
+  showDraft(root as unknown as HTMLElement, { revealSource() {} } as unknown as ViewHost, translator(() => 'en'), held, undefined);
+  const text = root.all().map(element => element.text);
+  assert.ok(text.includes('Today\'s background requests are used up. Preparation stopped here and continues tomorrow.'));
+  assert.ok(!text.some(line => /Check the connection/.test(line)), 'not reported as a connection failure');
+  bot.stop();
+  const restart = createBot(host)!;
+  restart.start();
+  await restart.delegate.restore();
+  state.now.setDate(26);
+  state.loop = false;
+  const send = host.request!;
+  host.request = (connection, req, dispatch, background) => req.system.startsWith('Rank') ? send(connection, req, dispatch, background) : new Promise(() => {});
+  void restart.proactive.tick();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  host.request = send;
+  let fresh = Promise.resolve();
+  host.pile = { ...host.pile!, preparing: job => { const task = fresh.then(job); fresh = task.then(() => {}, () => {}); return task; } };
+  const again = createBot(host)!;
+  again.start();
+  await again.delegate.restore();
+  assert.deepEqual(again.delegate.list.map(d => [d.id, d.preparation?.held]), [[held.id, true]], 'the held draft survives a continuation cut off before it was charged');
+  const settled = () => again.delegate.list.length === 1 && again.delegate.list[0]!.state === 'returned';
+  for (let i = 0; i < 50 && !settled(); i++) { await again.proactive.tick(); await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(calls.length, 5, 'after a restart, the next day it continues with a new request');
+  assert.deepEqual(again.delegate.list.map(d => [d.state, d.preparation?.held]), [['returned', undefined]], 'the finished draft replaces the held one');
+});
+
+test('a continuation charged before a crash retires the held draft, so the task is not replayed (#368)', async () => {
+  const { state, tick, bot, host, calls } = await fixture(['Outline #bot']);
+  bot.briefs.configure({ limit: 20 });
+  for (let i = 0; i < 16; i++) await budget(host, host.today(), { job: 'other', limit: () => 20, active: () => true });
+  state.loop = true;
+  await tick(2);
+  const held = bot.delegate.list[0]!;
+  assert.equal(held.preparation?.held, true);
+  state.now.setDate(26);
+  const send = host.request!;
+  let charged = 0;
+  host.request = async (connection, req, dispatch, background) => {
+    if (req.system.startsWith('Rank')) return send(connection, req, dispatch, background);
+    await dispatch();
+    charged++;
+    return new Promise(() => {});
+  };
+  void bot.proactive.tick();
+  for (let i = 0; i < 20 && !charged; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(charged, 1);
+  assert.ok(bot.delegate.list.every(d => d.id !== held.id), 'the running window drops the held draft once charged');
+  host.request = send;
+  let fresh = Promise.resolve();
+  host.pile = { ...host.pile!, preparing: job => { const task = fresh.then(job); fresh = task.then(() => {}, () => {}); return task; } };
+  const again = createBot(host)!;
+  again.start();
+  await again.delegate.restore();
+  assert.ok(again.delegate.list.every(d => d.id !== held.id), 'the held draft was retired with the charge');
+  const before = calls.length;
+  for (let i = 0; i < 3; i++) { await again.proactive.tick(); await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.equal(calls.length, before, 'nothing is replayed automatically');
 });
 
 test('no opt-in means no work even with an eligible tag and explicit brief refresh', async () => {

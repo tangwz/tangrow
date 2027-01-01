@@ -522,6 +522,7 @@
   "No action recorded": "没有记录到操作",
   "To retry, review access and start again.": "如需重试，请重新确认范围后再开始。",
   "The model request failed. Check the connection, then review access and start again to retry.": "模型请求失败。请检查连接，重新确认范围后再开始。",
+  "Today's background requests are used up. Preparation stopped here and continues tomorrow.": "今天的后台请求额度用完了，准备停在这一步，明天自动接着做。",
   "Task lines and titles": "任务行和标题",
   "What should I prepare?": "需要我准备什么？",
   "Find tasks": "查找任务",

@@ -255,9 +255,9 @@ export class Delegate extends EventTarget {
   async preview(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive', reply?: Reply) {
     return this.plan(goal, row, resume, kind, undefined, reply && structuredClone(reply));
   }
-  async prepare(row: Row, auto: Automatic) {
+  async prepare(row: Row, auto: Automatic, resume?: Draft) {
     if (!auto.valid()) fail();
-    const plan = await this.plan(row.original, row, undefined, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto);
+    const plan = await this.plan(row.original, row, resume, auto.preparation.source === 'tag' ? 'tag' : 'proactive', auto);
     return plan.decide('once', []);
   }
   private async plan(goal: string, row?: Row, resume?: Draft, kind?: 'relay' | 'proactive' | 'tag', auto?: Automatic, reply?: Reply) {
@@ -280,7 +280,7 @@ export class Delegate extends EventTarget {
     const instructionText = step?.text ?? goal;
     let patch: AssignmentPatch;
     let snapshot: string | null | undefined;
-    if (resume) patch = this.locate(resume.patch);
+    if (resume) patch = auto && row ? { ...this.locate(resume.patch, row.original), original: row.original, after: row.original } : this.locate(resume.patch);
     else if (row) {
       if (!this.candidates('').some(r => r.path === row.path && r.line === row.line && r.original === row.original)) fail();
       const after = tagged(row.original, tag);
@@ -390,14 +390,14 @@ export class Delegate extends EventTarget {
         await port.apply({ kind: 'verify', patch: active.patch }, { ...destination, tag: active.patch.tag }, fresh);
         return { draft: active };
       }
-      const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
+      const item: Draft = { id: (!auto && resume?.id) || crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
         relayParent: parent?.id ?? resume?.relayParent ?? resume?.relaySource,
         relaySource: generated?.id, outcome: resume?.outcome?.blocks.length || resume?.outcome?.question ? resume.outcome : undefined,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
-        preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
+        preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false, held: undefined }),
         state: 'working', ...(auto && { sent: false }), reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
         starting: !resume && !auto, goal: instructionText, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
-      const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))],
+      const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(auto && d.id === resume?.id) && !(active?.starting && d === active))],
         { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {
         const prior = this.items;
@@ -476,7 +476,7 @@ export class Delegate extends EventTarget {
           await auto?.step(item, this.version, next => {
             if (epoch !== this.epoch) return;
             this.version = next;
-            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items];
+            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items.filter(d => d.id !== resume?.id)];
           });
           if (auto) { await verify(); access.verifyNow(); }
           await dispatch();

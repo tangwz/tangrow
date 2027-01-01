@@ -17,7 +17,7 @@ export interface Draft {
   // A clarification may be based on different sources than the retained draft.
   previous?: Pick<Draft, 'outcome' | 'recipient' | 'revisions'>;
   patch: AssignmentPatch;
-  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number };
+  preparation?: { day: string; source: 'tag' | 'today' | 'tomorrow'; missing?: boolean; step?: number; held?: true };
   // Only an explicit false proves that no request could have left this device.
   sent?: boolean;
   opened?: boolean;
