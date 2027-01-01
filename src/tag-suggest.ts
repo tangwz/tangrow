@@ -212,7 +212,8 @@ export class TagSuggest {
     this.basis = this.field.value;
     const nodes = this.source();
     this.items = suggestTags(nodes, query);
-    this.exact = query && !query.endsWith('/') ? findTag(nodes, query) : undefined;
+    const whole = this.mode === 'value' || this.range.end === caret;
+    this.exact = whole && query && !query.endsWith('/') ? findTag(nodes, query) : undefined;
     this.active = this.exact ? -1 : 0;
     if (!this.items.length && !query.endsWith('/')) return this.hide();
     this.render(query.endsWith('/'));

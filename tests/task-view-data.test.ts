@@ -395,6 +395,11 @@ test('Enter keeps a tag typed in full even when a longer tag shares its prefix; 
     field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
     keydown(field, 'Enter');
     assert.equal(field.value, '核对照片归档 #生活/照片 ');
+    field.value = '#生活/照片整理 done';
+    field.selectionStart = '#生活/照片'.length;
+    field.dispatchEvent(Object.assign(new Event('input'), { isComposing: false }));
+    keydown(field, 'Enter');
+    assert.equal(field.value, '#生活/照片整理 done', 'a caret inside a longer tag does not cut it to the prefix');
     suggest.dispose();
   }
 });
