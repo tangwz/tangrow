@@ -9,6 +9,7 @@ import { splitCard } from './split';
 import { relayCard, stepLabel } from './relay';
 import { followCard } from './follow-up';
 import { taskActions } from './tasks';
+import { detailAnswer } from './tomorrow';
 import { BotPanel } from './panel';
 import { botIcon, candyIcon } from './icon';
 import { singleTab } from './tab';
@@ -172,6 +173,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true,
         bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined);
+      if (!disposed && bot.followUps) detailAnswer(parent, bot.followUps, t, item);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);
       if (!bot.delegate?.enabled) return;

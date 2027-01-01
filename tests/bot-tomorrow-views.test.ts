@@ -18,6 +18,39 @@ const next = () => new Promise<void>(resolve => setImmediate(resolve));
 const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
+test('task detail restores its own tomorrow receipt after redraw and reopening, without transferring it to another task', async () => {
+  const { registerTab } = await import('../src/bot/view');
+  const change = { target: 'Work.md', line: 3, original: '- [ ] Read ⏳ 2026-12-01', replacement: '- [ ] Read ⏳ 2026-12-26' };
+  let undone = false;
+  const tasks = { list: () => [{ id: 'receipt', tomorrow: 'confirmed', state: undone ? 'undone' : 'applied',
+    undoable: !undone, edits: [{ change, restored: undone }] }], undo: async () => { undone = true; } } as unknown as TaskCards;
+  const actions = new FollowActions();
+  actions.last = { id: 'receipt', result: 'applied', row: 'read' };
+  const host = { ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en' } as unknown as ViewHost;
+  const tab = registerTab(host, { followUps: { actions, tasks, find: () => undefined } } as unknown as Bot);
+  const row = { path: 'Work.md', line: 3, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const render = (item = row) => {
+    const root = new ViewElement();
+    tab.taskActions(element(root), item, 'later');
+    return root;
+  };
+  assert.equal(buttons(render({ ...row, label: 'Other ⏳ 2026-12-26' }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, path: 'Else.md' }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, status: '/' }), 'Undo').length, 0);
+  let detail = render();
+  assert.match(detail.text, /Undo within 7 days/u);
+  detail = render();
+  assert.equal(buttons(detail, 'Undo').length, 1);
+  buttons(detail, 'Undo')[0]!.click();
+  await next();
+  assert.ok(undone);
+  detail = render({ ...row, label: 'Read ⏳ 2026-12-01' });
+  assert.match(detail.text, /Undo result/u);
+  assert.equal(buttons(detail, 'Undo').length, 0);
+  tab.dispose();
+});
+
 for (const source of ['main', 'brief']) for (const applied of [true, false]) {
   test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + (applied ? 'applied and undone' : 'unchanged'), async () => {
     const day = '2026-12-26';

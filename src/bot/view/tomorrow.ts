@@ -1,4 +1,6 @@
 import { parseTaskDisplay } from '../../task-display';
+import { TASK_LINE } from '../../task-tools';
+import type { TaskLineRef } from '../../task-edit';
 import type { TaskCard } from '../../engine/task-review';
 import type { TaskCards } from '../host';
 import type { FollowUps } from '../follow-up';
@@ -57,4 +59,14 @@ export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate
   const last = service.actions?.last;
   if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry);
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
+}
+
+export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: TaskLineRef & { path: string }) {
+  const entry = service.actions.receipt(service.tasks);
+  const change = entry?.edits[0]?.change;
+  if (!change || change.target !== item.path || change.line !== item.line) return;
+  const current = entry.state === 'undone' ? change.original : change.replacement;
+  const match = TASK_LINE.exec(current);
+  if (!match || match[2] !== item.status || match[4] !== item.label) return;
+  tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks!, entry);
 }
