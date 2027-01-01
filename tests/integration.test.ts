@@ -99,7 +99,7 @@ interface TestPlugin extends MockPlugin {
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   CapturePanel: new (host: TestPlugin, surface: 'immersive' | 'window' | 'sidebar' | 'today') => {
-    mount(container: GateElement): void; destroy(): void; editor: GateElement;
+    mount(container: GateElement): void; destroy(): void; refresh(): void; editor: GateElement;
   };
   TangrowSidebar: new (leaf: unknown, host: TestPlugin) => TestSidebar;
   QuickAddModal: new (host: TestPlugin, kind: QuickKind, text: string, source?: CardSource, onDismiss?: () => void) => {
