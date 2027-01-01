@@ -3257,6 +3257,28 @@ test('sidebar captures start with the composer and a week, with an expandable mo
   });
 });
 
+test('the capture timeline redraws its AI actions when the AI-excluded folders change (#353)', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    app.vault.seedFile('00-Inbox/Private.md', '---\ntangrow_kind: capture\n---\nKeep this local.\n');
+    const panel = new harness.CapturePanel(plugin, 'sidebar');
+    const root = new GateElement();
+    panel.mount(root);
+    try {
+      const organize = () => root.all().some((element) => element.getAttribute('aria-label') === 'Organize');
+      const excluded = () => root.all().some((element) => element.textContent === 'Excluded from AI');
+      assert.ok(organize() && !excluded());
+      plugin.settings.aiExcludedFolders = ['00-Inbox'];
+      panel.refresh();
+      assert.ok(!organize() && excluded());
+      plugin.settings.aiExcludedFolders = [];
+      panel.refresh();
+      assert.ok(organize() && !excluded());
+    } finally { panel.destroy(); }
+  });
+});
+
 test('today capture mounts a one-line composer and saves through the shared draft', async () => {
   await withWindow(async () => {
     const { plugin, app } = createPlugin();
