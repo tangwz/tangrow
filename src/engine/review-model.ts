@@ -21,6 +21,12 @@ export interface ReviewItem {
 
 const CONFIDENCE_ORDER: Record<Confidence, number> = { high: 0, medium: 1, low: 2 };
 
+/** A proposed note's body as the user reads it: a Wiki page's receipt is bookkeeping, so it is left out. */
+export function newNoteText(change: Extract<Change, { kind: 'create-note' }>): string {
+  const block = change.fields.tangrow_kind === 'wiki' ? readManagedBlock(change.body) : null;
+  return block ? `${change.body.slice(0, block.start)}${readWikiReceipt(block.content).content}${change.body.slice(block.end)}` : change.body;
+}
+
 export interface ReviewInput {
   proposal: Pick<Proposal, 'changes'>;
   sources: ReadonlyArray<{ path: string; suspicious?: boolean }>;

@@ -1177,6 +1177,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
 .tangrow-ai-change-kind { color: var(--text-muted); }
 .tangrow-ai-change-flag { color: var(--text-warning); }
 .tangrow-ai-change-detail { font-family: var(--font-monospace); font-size: var(--font-ui-smaller); color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tangrow-ai-change-body { margin-inline-start: 24px; padding-inline-start: 8px; border-inline-start: 2px solid var(--background-modifier-border); font-size: var(--font-ui-small); line-height: var(--line-height-normal); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .tangrow-ai-change-reason { font-size: var(--font-ui-smaller); color: var(--text-muted); overflow-wrap: anywhere; }
 .tangrow-ai-change-needs { font-size: var(--font-ui-smaller); color: var(--text-accent); overflow-wrap: anywhere; }
 .tangrow-ai-count { align-self: center; font-size: var(--font-ui-smaller); color: var(--text-muted); }

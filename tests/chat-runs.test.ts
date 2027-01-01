@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { filterCommands, findCommand, suggestCommand, suggestedActions } from '../src/ai-commands';
-import { nextOutcome, readStoredRun, runHistory, storedRun, type ChatRun } from '../src/chat-runs';
+import { nextOutcome, proposedText, readStoredRun, runHistory, storedRun, type ChatRun } from '../src/chat-runs';
 import { ChatSession } from '../src/chat-sessions';
 import { translate } from '../src/i18n';
 
@@ -128,4 +128,16 @@ test('paused writes are part of the status a follow-up question sees', () => {
   const result = { created: 1, modified: 0, changes: [{ id: 'c', kind: 'create-note', target: 'N.md' }] };
   const history = runHistory(run({ result, outcome: { open: false, expired: false, dismissed: false, sets: [{ id: 'cs1', done: 0, paused: 1, undone: false, skipped: 0 }] } } as Partial<ChatRun>), labels)!;
   assert.ok(history.answer.includes('Applied 0 · 1 paused'), history.answer);
+});
+
+test('an open proposal shows the text it would write, without repeating the title and cut when long', () => {
+  const base = { id: 'c', target: '50-Zettel/Ask first.md', reason: '', sources: [], confidence: 'high' as const };
+  const note = (body: string, fields: Record<string, unknown> = { tangrow_kind: 'card' }) => proposedText({ ...base, kind: 'create-note', objectId: 'o', fields, body });
+  assert.deepEqual(note('# Ask first\n\nOpen with the question.\n'), { text: 'Open with the question.', more: false });
+  assert.deepEqual(note('# Another heading\n\nBody'), { text: '# Another heading\n\nBody', more: false });
+  assert.equal(note('# Ask first\n'), null);
+  const long = note('字'.repeat(1300))!;
+  assert.deepEqual([long.text.length, long.more], [1200, true]);
+  assert.deepEqual(proposedText({ ...base, kind: 'append-section', heading: 'Review', text: 'A good day.' }), { text: 'A good day.', more: false });
+  assert.equal(proposedText({ ...base, kind: 'mark-processed', at: '2026-12-09T00:00:00Z' }), null);
 });
