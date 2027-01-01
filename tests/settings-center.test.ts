@@ -3268,7 +3268,7 @@ test('a fourth device can open its rejected activation from the gate and review 
   const dates = new Intl.DateTimeFormat('en', { dateStyle: 'medium' });
   assert.deepEqual(root.querySelector('ul')!.children.map((item) => item.textContent),
     devices.map(({ platform, lastRenewedAt }) => `${platform} · Last used ${dates.format(lastRenewedAt * 1000)}`));
-  assert.equal(byText('Device limit reached. Release one of your old devices, wait until it has gone 45 days without renewal, or contact the seller.').hidden, false);
+  assert.equal(byText('All computer slots are in use. Release an old computer, wait until it has gone 45 days without renewal, or contact the seller. Releasing a phone or tablet frees no slot.').hidden, false);
   assert.equal(byText('Release this device').hidden, true);
 });
 
@@ -3510,7 +3510,14 @@ test('activation shows the device limit response and releasing this device requi
   await Promise.resolve();
   assert.equal(byText('3/3').tagName, 'SPAN');
   assert.equal(root.querySelector('ul')?.children.length, 3);
-  assert.equal(byText('Device limit reached. Release one of your old devices, wait until it has gone 45 days without renewal, or contact the seller.').hidden, false);
+  assert.equal(byText('All computer slots are in use. Release an old computer, wait until it has gone 45 days without renewal, or contact the seller. Releasing a phone or tablet frees no slot.').hidden, false);
+
+  access.deviceList = { deviceLimit: 3, devices, mobileDevices: [{ platform: 'iOS', lastRenewedAt, isCurrent: true }] };
+  access.deviceLimitReached = false;
+  access.change('active');
+  assert.equal(byText('Computers 3/3 · Phones and tablets 1').tagName, 'SPAN');
+  assert.equal(root.querySelector('ul')?.children.length, 4);
+  assert.match(root.querySelector('ul')!.children[3]!.textContent, /iOS \(this device\)/);
 
   access.deviceList = { deviceLimit: 3, devices: [{ platform: 'iOS', lastRenewedAt, isCurrent: true }] };
   access.deviceLimitReached = false;
