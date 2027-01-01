@@ -83,6 +83,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
 
   let busy = false;
   let disposed = false;
+  let messageKind: 'status' | 'error' | 'activation_in_progress' = 'status';
   let confirmation: ReleaseConfirmation | undefined;
   let renderedList: typeof access.deviceList | undefined;
 
@@ -108,6 +109,7 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     renew.hidden = !hasLease;
     renew.disabled = busy;
     renew.textContent = t(state === 'needs_network' ? 'Renew online' : 'Refresh linked devices');
+    if (hasLease && messageKind === 'activation_in_progress') showMessage('');
     message.hidden = !message.textContent;
     limitHelp.hidden = !full;
     const visibleList = full || hasLease ? access.deviceList : null;
@@ -126,9 +128,10 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     }
   }
 
-  function showMessage(text: string, error = false): void {
+  function showMessage(text: string, kind: typeof messageKind = 'status'): void {
+    messageKind = kind;
     message.textContent = text;
-    message.dataset.error = String(error);
+    message.dataset.error = String(kind !== 'status');
   }
 
   async function run(operation: () => AccessResult | Promise<AccessResult>, success: string, progress = ''): Promise<void> {
@@ -142,9 +145,10 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
         if (!result.ok && result.error !== 'stale') new Notice(t(accessErrorMessage(result.error)));
         return;
       }
-      showMessage(t(result.ok ? success : accessErrorMessage(result.error)), !result.ok);
+      if (result.ok) showMessage(t(success));
+      else showMessage(t(accessErrorMessage(result.error)), result.error === 'activation_in_progress' ? result.error : 'error');
     } catch (error) {
-      if (!disposed) showMessage(plugin.error(error), true);
+      if (!disposed) showMessage(plugin.error(error), 'error');
     } finally {
       busy = false;
       if (!disposed) refresh();

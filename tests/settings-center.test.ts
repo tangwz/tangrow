@@ -3515,6 +3515,56 @@ test('activation shows the device limit response and releasing this device requi
   dispose();
 });
 
+for (const leaseArrivesFirst of [false, true]) {
+  const order = leaseArrivesFirst ? 'before' : 'after';
+  test(`settings clears activation contention when another vault activates ${order} the result (#360)`, async (context) => {
+    const { access, root, navigate, row, byText, dispose } = fixture('zh-CN');
+    context.after(dispose);
+    access.change('not_started');
+    navigate('激活与更新');
+    let answer!: (result: AccessResult) => void;
+    access.activate = () => new Promise(resolve => { answer = resolve; });
+    row('redemption').querySelector('input')!.value = vector.code;
+    byText('激活本机').click();
+    const message = root.descendants().find(element => element.classes.has('tangrow-access-message'))!;
+    assert.equal(message.hidden, false);
+    assert.equal(message.dataset.error, 'false');
+
+    if (leaseArrivesFirst) access.change('active');
+    answer({ ok: false, error: 'activation_in_progress' });
+    await new Promise(resolve => setImmediate(resolve));
+    if (!leaseArrivesFirst) {
+      assert.equal(message.textContent, '正在激活本机，请等本次激活完成后再试。');
+      assert.equal(message.hidden, false);
+      assert.equal(message.dataset.error, 'true');
+      access.change('active');
+    }
+
+    assert.ok(row('entitlement').descendants().some(element => element.textContent === '已激活'));
+    assert.equal(byText('激活本机').disabled, true);
+    assert.equal(message.textContent, '');
+    assert.equal(message.hidden, true);
+    assert.equal(message.dataset.error, 'false');
+  });
+}
+
+test('settings keeps unrelated activation errors visible when another vault activates', async (context) => {
+  const { access, root, navigate, row, byText, dispose } = fixture();
+  context.after(dispose);
+  access.change('not_started');
+  navigate('Activation and updates');
+  access.activate = async () => ({ ok: false, error: 'invalid_code' });
+  row('redemption').querySelector('input')!.value = vector.code;
+  byText('Activate this device').click();
+  await new Promise(resolve => setImmediate(resolve));
+  const message = root.descendants().find(element => element.classes.has('tangrow-access-message'))!;
+  const error = message.textContent;
+  assert.equal(message.dataset.error, 'true');
+  access.change('active');
+  assert.equal(message.textContent, error);
+  assert.equal(message.hidden, false);
+});
+
 test('a failed renewal explains the error and keeps the existing lease controls available', async () => {
   for (const language of ['en', 'zh-CN'] as const) {
     const { access, plugin, navigate, row, byText, dispose } = fixture(language);
