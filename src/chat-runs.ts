@@ -5,7 +5,7 @@
 // and the last known fate is kept so the block still reads right once the records are pruned. Obsidian-free.
 
 import { readRunReport, type RunReport } from './engine/run-report';
-import { reviewItems, selectionScale } from './engine/review-model';
+import { newNoteText, reviewItems, selectionScale } from './engine/review-model';
 import type { StoredChangeSet, StoredProposal } from './engine/runs';
 import type { Change } from './engine/types';
 
@@ -129,6 +129,22 @@ export function changeDetail(change: Change): string {
   if (change.kind === 'add-task') return change.text;
   if (change.kind === 'set-property') return `${change.key}: ${Array.isArray(change.value) ? change.value.join(', ') : typeof change.value === 'object' && change.value !== null ? JSON.stringify(change.value) : String(change.value)}`;
   return '';
+}
+
+const MAX_PROPOSED_TEXT = 1200;
+
+/** The text a change would write, for a proposal still open. Never stored with the conversation; long text is cut. */
+export function proposedText(change: Change): { text: string; more: boolean } | null {
+  const raw = change.kind === 'create-note' ? newNoteText(change) : change.kind === 'append-section' ? change.text : '';
+  let text = raw.trim();
+  if (change.kind === 'create-note') {
+    // The row already shows the note's name.
+    const [first = '', ...rest] = text.split(/\r?\n/u);
+    if (first === `# ${change.target.slice(change.target.lastIndexOf('/') + 1).replace(/\.md$/iu, '')}`) text = rest.join('\n').trim();
+  }
+  if (!text) return null;
+  const characters = Array.from(text);
+  return characters.length > MAX_PROPOSED_TEXT ? { text: characters.slice(0, MAX_PROPOSED_TEXT).join('').trimEnd(), more: true } : { text, more: false };
 }
 
 /** The result as the block keeps it: counts and one line per change, or the read-only result. No note bodies. */
