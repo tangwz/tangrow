@@ -29,11 +29,17 @@ export function taskStatus(parent: HTMLElement) {
   });
 }
 
+type UndoResult = Awaited<ReturnType<TaskCards['undo']>>;
+
 function conflict(reason: TaskCard['tomorrow']) {
   return reason === 'changed' || reason === 'duplicate';
 }
 
-export function undoMessage(t: Translate, result: Awaited<ReturnType<TaskCards['undo']>>, reason?: TaskCard['tomorrow']) {
+function undoOutcome(reason: TaskCard['tomorrow']) {
+  return conflict(reason) || reason === 'expired' || reason === 'unavailable';
+}
+
+export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard['tomorrow']) {
   const counts = t('Changes undone: {undone}. Skipped: {skipped}.', { undone: result.undone.length, skipped: result.skipped.length });
   return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
 }
@@ -45,7 +51,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     const message = failure(t, tomorrow);
     const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
     // An assertive alert would interrupt the atomic announcement of counts and reason in Orca.
-    if (!status || !conflict(tomorrow)) warning.setAttribute('role', 'alert');
+    if (!status || !undoOutcome(tomorrow)) warning.setAttribute('role', 'alert');
     if (!undoable) return;
   }
   const { change, restored } = entry.edits[0]!;
@@ -61,13 +67,26 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
     if (status) status.textContent = '';
-    const result = await tasks.undo(id).catch(() => undefined);
+    let result: UndoResult | undefined;
+    try { result = await tasks.undo(id); }
+    catch { /* A rejected undo has no confirmed counts. */ }
     const updated = tasks.list().find(c => c.id === id);
-    if (status && result) status.textContent = undoMessage(t, result, updated?.tomorrow);
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status);
-    if (!updated || !result && updated.undoable && (updated.tomorrow === 'confirmed' || conflict(updated.tomorrow)))
-      note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
+    if (result) {
+      if (status) status.textContent = undoMessage(t, result, updated?.tomorrow);
+      if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
+      return;
+    }
+    // Planning failures keep their alert. A previous conflict is not this attempt's result.
+    const reason = updated?.tomorrow;
+    if (reason && reason !== 'confirmed' && !undoOutcome(reason)) return;
+    const message = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline ? failure(t, 'expired')
+      : conflict(reason) ? t('Action failed. Check the task and try again.') : failure(t, 'unavailable');
+    if (status) status.textContent = message;
+    if (reason === 'expired' || reason === 'unavailable') return;
+    const warning = note(card, message);
+    if (!status) warning.setAttribute('role', 'alert');
   });
 }
 

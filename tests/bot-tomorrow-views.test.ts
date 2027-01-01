@@ -18,8 +18,8 @@ const next = () => new Promise<void>(resolve => setImmediate(resolve));
 const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
-for (const source of ['main', 'brief']) for (const outcome of ['applied and undone', 'unchanged', 'changed', 'duplicate'] as const) {
-  test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async () => {
+for (const source of ['main', 'brief']) for (const outcome of ['applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired'] as const) {
+  test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async ctx => {
     const applied = outcome !== 'unchanged';
     const conflict = outcome === 'changed' || outcome === 'duplicate';
     const day = '2026-12-26';
@@ -30,19 +30,24 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
       edit: { kind: 'date', marker: '⏳', date: day, precise: true } };
     const file = {};
     const host = { followFile: () => ({ file, revision: 'digest' }), note: () => ({ revision: 'v1' }) } as unknown as BotHost;
+    const deadline = Date.now() + 60_000;
     let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
       revision: () => revision, submit: navigate, review: navigate,
       list: () => {
-        const undone = attempted && !conflict;
-        return !clicks ? [] : [{ id: 'receipt', tomorrow: attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged',
-          state: undone ? 'undone' : 'applied', undoable: applied && !undone, edits: [{ change, paused: !applied, restored: undone }] }];
+        const undone = attempted && outcome === 'applied and undone';
+        const expired = Date.now() >= deadline;
+        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow: expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged',
+          state: undone ? 'undone' : 'applied', undoable: applied && !undone && !expired, edits: [{ change, paused: !applied, restored: undone }] }];
       },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
+        const retry = attempted;
         attempted = id === 'receipt';
+        if (outcome === 'expired') ctx.mock.method(Date, 'now', () => deadline);
         refresh();
+        if (retry || outcome === 'storage failure' || outcome === 'expired') throw Error('Undo rejected');
         return conflict ? { undone: [], skipped: [id] } : { undone: [id], skipped: [] };
       }
     } as unknown as TaskCards;
@@ -61,15 +66,28 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
     const ui = { tasks, setIcon() {} } as unknown as ViewHost;
     const main = new ViewElement();
     const brief = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
-      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } } }) });
-    const thread = new QuestionView(element(main), ui, questions, t, navigate, navigate, undefined, navigate,
+      defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
+    const mountThread = (root: ViewElement) => new QuestionView(element(root), ui, questions, t, navigate, navigate, undefined, navigate,
       undefined, undefined, follow);
-    const page = results(element(brief), bot, t, navigate, false);
+    const mountBrief = (root: ViewElement) => results(element(root), bot, t, navigate, false);
+    const thread = mountThread(main);
+    const page = mountBrief(brief);
     function refresh() {
       revision++;
       thread.refreshTasks();
       thread.refreshFollow();
       page.render();
+    }
+    async function assertNoReplay(message: string, undoable: boolean) {
+      const fresh = source === 'main' ? new ViewElement() : Object.assign(new ViewElement(), { ownerDocument: brief.ownerDocument });
+      const reopened = source === 'main' ? mountThread(fresh) : mountBrief(fresh);
+      try {
+        await next();
+        const status = fresh.querySelectorAll('.tangrow-bot-task-status')[0]!;
+        assert.equal(status.text, '');
+        assert.ok(!fresh.all().some(el => el.attributes.role === 'alert' && el.text.includes(message)));
+        assert.equal(buttons(fresh, 'Undo').length, undoable ? 1 : 0);
+      } finally { reopened.destroy(); }
     }
     try {
       await next();
@@ -94,6 +112,15 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
         assert.ok(attempted);
         assert.ok(status && clicked.all().includes(status));
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
+        if (outcome === 'storage failure' || outcome === 'expired') {
+          const message = outcome === 'expired' ? 'The 7-day undo period has expired.'
+            : 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
+          assert.equal(status.text, message);
+          for (const view of [main, brief])
+            assert.ok(!view.all().some(el => el.attributes.role === 'alert' && el.text.includes(message)));
+          await assertNoReplay(message, outcome !== 'expired');
+          return;
+        }
         if (conflict) {
           const reason = outcome === 'changed' ? 'This task has changed. Undo left it untouched.' : 'More than one task matches. Nothing was undone.';
           for (const view of [main, brief]) {
@@ -101,6 +128,14 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
             assert.equal(buttons(view, 'Undo').length, 1);
           }
           assert.equal(status.text, 'Changes undone: 0. Skipped: 1. ' + reason);
+          const retry = buttons(clicked, 'Undo')[0]!;
+          retry.click();
+          await next();
+          assert.ok(!clicked.all().includes(retry), 'refresh replaced the retry card');
+          assert.ok(clicked.all().includes(status));
+          assert.equal(status.text, 'Action failed. Check the task and try again.');
+          assert.doesNotMatch((clicked === main ? brief : main).text, /Action failed|Changes undone/);
+          await assertNoReplay(reason, true);
           assert.equal(navigated, false);
           return;
         }

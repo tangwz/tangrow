@@ -311,6 +311,27 @@ test('undo from a saved tomorrow receipt announces only the engine-confirmed out
   }
 });
 
+test('a failed retry after manual rescheduling does not repeat the saved conflict counts', async t => {
+  const f = fixture();
+  t.mock.method(Date, 'now', () => f.state.now);
+  await f.write();
+  const status = new ViewElement();
+  const root = renderReceipt(f.reload(), f, status as unknown as HTMLElement);
+  const edited = after.replace(day, '2027-01-12');
+  f.state.text = edited;
+  const undo = async () => {
+    root.querySelectorAll('button')[0]!.click();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await undo();
+  assert.match(status.text, /Skipped: 1/);
+  const save = t.mock.method(f.host, 'saveRecord', async () => { throw Error('full'); });
+  await undo();
+  assert.equal(save.mock.callCount(), 1);
+  assert.equal(status.text, 'Action failed. Check the task and try again.');
+  assert.equal(f.state.text, edited);
+});
+
 test('after refresh the receipt identifies the exact change and offers undo, with no approval action', async () => {
   const f = fixture();
   await f.write();
