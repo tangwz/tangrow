@@ -1,5 +1,6 @@
 import { captureCreated } from './capture-data';
 import { hasValidSupportFolder } from './folders';
+import { habitProgress } from './habits';
 import { dayKey, inFolder, recentDays } from './model';
 import { collectReportAreas, collectReportProjects, collectReportResources, findOrphanNotes, isClipRecord, isReportResourceNote, reportCompletion, reportRecordStatus, reportJournalDay, reportStreak } from './report-metrics';
 import type { AggregateReportOptions, CompletionSummary, DailyTrend, ReportData, ReportRecord, ReportStatus } from './report-contract';
@@ -58,6 +59,8 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
   const focusSessions: ReportData['focusSessions'] = [];
   const seenHabits = new Set<string>();
   const activeHabitIds = new Set(settings.habits.map((habit) => habit.id));
+  const dailyHabitIds = new Set(settings.habits.filter((habit) => !habit.goal).map((habit) => habit.id));
+  const daysByHabit = new Map<string, Set<string>>();
   const habitDays = new Map<string, Set<string>>();
   const captureDays = new Map<string, number>();
   const journalDays = new Map<string, number>();
@@ -143,6 +146,10 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
       const id = `${fields.tangrow_habit_id}:${fields.tangrow_day}`;
       if (seenHabits.has(id)) continue;
       seenHabits.add(id);
+      const own = daysByHabit.get(fields.tangrow_habit_id) ?? new Set<string>();
+      own.add(fields.tangrow_day);
+      daysByHabit.set(fields.tangrow_habit_id, own);
+      if (!dailyHabitIds.has(fields.tangrow_habit_id)) continue;
       const habits = habitDays.get(fields.tangrow_day) ?? new Set<string>();
       habits.add(fields.tangrow_habit_id);
       habitDays.set(fields.tangrow_day, habits);
@@ -168,8 +175,9 @@ export function aggregateReport(records: readonly ReportRecord[], settings: Sett
     streaks: { journal: reportStreak(journalDays, now), captures: reportStreak(captureDays, now) },
     habits: {
       todayCompleted: counts.habitCheckinsToday,
-      target: activeHabitIds.size,
-      days: recentDays(14, now).map((day) => ({ day, completed: habitDays.get(day)?.size ?? 0, target: activeHabitIds.size }))
+      target: dailyHabitIds.size,
+      days: recentDays(14, now).map((day) => ({ day, completed: habitDays.get(day)?.size ?? 0, target: dailyHabitIds.size })),
+      goals: settings.habits.flatMap(({ id, goal }) => goal ? [{ id, period: goal.period, ...habitProgress(daysByHabit.get(id) ?? new Set(), goal, now) }] : [])
     }
   };
 }

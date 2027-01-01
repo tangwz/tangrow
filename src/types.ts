@@ -1,3 +1,4 @@
+import type { HabitProgress } from './habits';
 import type { App, TFile, WorkspaceLeaf } from 'obsidian';
 import type { ReportPreferences, ReportRange, ReportRecord, ReportResource, ReportSnapshot, ReportStatusChange } from './report-contract';
 import type { CardFilter, CardReport, MaterialReportRow } from './card-report-data';
@@ -29,7 +30,12 @@ export interface CardSource {
 export type ActionId = 'copy-link' | 'copy-path' | 'file-location' | 'fold' | 'unfold' | 'page-width' | 'all-width' | 'refresh' | 'cover' | 'timestamp' | 'toggle-pin' | 'settings' | 'appearance' | 'file-list' | 'stack-tabs' | 'hide-panel' | 'random-note' | 'daily-note' | 'report' | 'title-date' | 'toggle-theme' | 'task-overview';
 export type BaseId = 'notes' | 'recent' | 'projects' | 'areas' | 'resources' | 'inbox' | 'sources' | 'captures' | 'pins' | 'drafts' | 'focus' | 'habits' | 'tasks';
 
-export interface Habit { id: string; name: string }
+export type HabitPeriod = 'week' | 'month' | 'year';
+/** Check-ins wanted in each calendar period, at most one a day. */
+export interface HabitGoal { period: HabitPeriod; count: number }
+export const HABIT_GOAL_MAX: Record<HabitPeriod, number> = { week: 7, month: 31, year: 366 };
+/** Without a goal the habit is daily. */
+export interface Habit { id: string; name: string; goal?: HabitGoal }
 export interface Settings extends ReportPreferences {
   language: Locale;
   supportFolder: string;
@@ -177,7 +183,8 @@ export interface TaskViewData {
   /** Tasks whose text is still being read. */
   pending: number;
 }
-export interface HabitSummary extends Habit { completedToday: boolean; streak: number; days: boolean[] }
+/** `streak` counts days, or periods that met the goal when `progress` is set. */
+export interface HabitSummary extends Habit { completedToday: boolean; streak: number; progress?: HabitProgress; days: boolean[] }
 export interface Snapshot {
   active: NoteSummary | null;
   activePinned: boolean;
@@ -339,6 +346,7 @@ export interface SidebarHost {
   cancelFocus(): Promise<void>;
   addHabit(name: string): Promise<void>;
   checkHabit(id: string): Promise<void>;
+  setHabitGoal(id: string, goal: HabitGoal | null): Promise<void>;
   archiveHabit(id: string): Promise<void>;
   loadComposer(): ComposerState;
   loadCaptureRevision(): number;

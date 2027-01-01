@@ -4,7 +4,8 @@ import { describeError } from './i18n';
 import type { WorkspaceLeaf } from 'obsidian';
 import type { QuickKind } from './ai';
 import { quickKinds } from './quick-add';
-import type { ActionId, BaseId, Locale, NoteSummary, SidebarHost, Snapshot } from './types';
+import { PERIOD_PROGRESS, PERIOD_STREAK } from './habits';
+import { HABIT_GOAL_MAX, type ActionId, type BaseId, type HabitPeriod, type HabitSummary, type Locale, type NoteSummary, type SidebarHost, type Snapshot } from './types';
 import { CapturePanel } from './capture-panel';
 import { DraftComposition, recomposeHint, tracksComposition } from './draft-composition';
 import { AiPanel } from './ai-panel';
@@ -125,6 +126,8 @@ export class TangrowSidebar extends ItemView {
   private habitSaving = false;
   private habitInput?: HTMLInputElement;
   private habitAddButton?: HTMLButtonElement;
+  /** The goal being edited, kept here because every refresh redraws the cards. */
+  private habitGoal: { id: string; period: HabitPeriod | 'day'; count: string } | null = null;
   private focusPreset?: number;
   private customFocusDuration?: string;
   private clock?: HTMLElement;
@@ -592,7 +595,7 @@ export class TangrowSidebar extends ItemView {
           case null: {
             let signature = '';
             this.refreshSection = (snapshot) => {
-              const next = JSON.stringify([snapshot.supportReady, snapshot.habits.length, snapshot.habits.filter((habit) => habit.completedToday).length, this.host.settings.focusMinutes]);
+              const next = JSON.stringify([snapshot.supportReady, snapshot.habits.map((habit) => [!habit.goal, habit.completedToday]), this.host.settings.focusMinutes]);
               if (next === signature) return;
               signature = next;
               this.preserveFocus(() => this.renderMoreMenu(snapshot));
@@ -696,8 +699,10 @@ export class TangrowSidebar extends ItemView {
 
     const extras = group('Extras');
     page(extras, 'focus', 'Focus', 'timer', this.ui.t('{count} minutes', { count: this.ui.number(this.host.settings.focusMinutes) }));
-    const totalHabits = state.habits.length;
-    const done = state.habits.filter((habit) => habit.completedToday).length;
+    // Today's count covers daily habits; a weekly or longer goal is not due on any one day.
+    const daily = state.habits.filter((habit) => !habit.goal);
+    const totalHabits = daily.length;
+    const done = daily.filter((habit) => habit.completedToday).length;
     page(extras, 'habits', 'Habits', 'repeat', totalHabits ? `${this.ui.number(done)}/${this.ui.number(totalHabits)}` : undefined);
     const browse = group('Browse');
     page(browse, 'pins', 'Pins and recent', 'pin');
@@ -1446,7 +1451,7 @@ export class TangrowSidebar extends ItemView {
     form.addEventListener('submit', (event) => { event.preventDefault(); this.habitAddButton?.click(); });
     this.updateHabitControls();
     const list = this.pane.createDiv({ cls: 'tangrow-habit-list' });
-    this.refreshSection = (state) => {
+    this.refreshSection = (state) => this.preserveFocus(() => {
       list.empty();
       if (!state.habits.length) this.ui.empty(list, 'Start with something small', 'Try reading a page, taking a walk, or writing one paragraph.', 'calendar-check');
       for (const habit of state.habits) {
@@ -1454,11 +1459,12 @@ export class TangrowSidebar extends ItemView {
         const heading = card.createDiv({ cls: 'tangrow-habit-heading' });
         const copy = heading.createDiv();
         copy.createEl('strong', { text: habit.name });
-        copy.createDiv({ cls: 'tangrow-muted', text: this.ui.t(habit.streak === 1 ? '{count} day in a row' : '{count} days in a row', { count: this.ui.number(habit.streak) }) });
-        this.ui.button(heading, habit.completedToday ? 'Done today' : 'Check in', () => this.host.checkHabit(habit.id), {
+        copy.createDiv({ cls: 'tangrow-muted', text: this.habitStatus(habit) });
+        const check = this.ui.button(heading, habit.completedToday ? 'Done today' : 'Check in', () => this.host.checkHabit(habit.id), {
           icon: habit.completedToday ? 'circle-check' : 'circle', disabled: habit.completedToday,
           cls: habit.completedToday ? 'tangrow-checked' : ''
         });
+        check.dataset.tangrowAction = `habit-check-${habit.id}`;
         const days = card.createDiv({ cls: 'tangrow-habit-days', attr: { role: 'img', 'aria-label': this.ui.t('{name}: {count} check-ins in the last {days} days', { name: habit.name, count: this.ui.number(habit.days.filter(Boolean).length), days: this.ui.number(habit.days.length) }) } });
         for (const [index, completed] of habit.days.entries()) {
           const date = new Date();
@@ -1466,12 +1472,56 @@ export class TangrowSidebar extends ItemView {
           const day = days.createSpan({ cls: `tangrow-habit-day${completed ? ' is-complete' : ''}` });
           setTooltip(day, this.ui.t('{date}: {status}', { date: date.toLocaleDateString(this.host.settings.language), status: this.ui.t(completed ? 'checked in' : 'no check-in') }));
         }
+        if (this.habitGoal?.id === habit.id) this.renderHabitGoal(card, habit);
         const footer = card.createDiv({ cls: 'tangrow-habit-footer' });
         footer.createSpan({ cls: 'tangrow-muted', text: this.ui.t('14 days · oldest to newest') });
-        this.ui.button(footer, 'Archive', () => this.host.archiveHabit(habit.id), { icon: 'archive', cls: 'tangrow-text-button', title: 'Hide this habit. Existing check-in records are retained.' });
+        const actions = footer.createDiv({ cls: 'tangrow-habit-actions' });
+        const edit = this.ui.button(actions, 'Goal', () => {
+          this.habitGoal = this.habitGoal?.id === habit.id ? null : { id: habit.id, period: habit.goal?.period ?? 'day', count: String(habit.goal?.count ?? 3) };
+          this.refreshSection?.(this.host.snapshot());
+        }, { icon: 'target', cls: 'tangrow-text-button', title: 'Choose daily check-ins or a weekly, monthly or yearly count.' });
+        edit.dataset.tangrowAction = `habit-goal-${habit.id}`;
+        edit.setAttribute('aria-expanded', String(this.habitGoal?.id === habit.id));
+        this.ui.button(actions, 'Archive', () => this.host.archiveHabit(habit.id), { icon: 'archive', cls: 'tangrow-text-button', title: 'Hide this habit. Existing check-in records are retained.' });
       }
       this.ui.button(list, 'Browse habit history', () => this.host.openBase('habits'), { icon: 'table', cls: 'tangrow-full-width' });
+    });
+  }
+
+  private habitStatus(habit: HabitSummary): string {
+    const count = { count: this.ui.number(habit.streak) };
+    if (!habit.goal || !habit.progress) return this.ui.t(habit.streak === 1 ? '{count} day in a row' : '{count} days in a row', count);
+    const { done, target } = habit.progress;
+    const text = this.ui.t(PERIOD_PROGRESS[habit.goal.period], { done: this.ui.number(done), target: this.ui.number(target) });
+    return habit.streak ? `${text} · ${this.ui.t(PERIOD_STREAK[habit.goal.period][habit.streak === 1 ? 0 : 1], count)}` : text;
+  }
+
+  private renderHabitGoal(card: HTMLElement, habit: HabitSummary): void {
+    const draft = this.habitGoal!;
+    const form = card.createEl('form', { cls: 'tangrow-habit-goal' });
+    const period = form.createEl('select', { cls: 'dropdown', attr: { 'aria-label': this.ui.t('Goal for {name}', { name: habit.name }) } });
+    for (const [value, label] of [['day', 'Every day'], ['week', 'Each week'], ['month', 'Each month'], ['year', 'Each year']] as const) {
+      period.createEl('option', { value, text: this.ui.t(label) });
+    }
+    period.value = draft.period;
+    period.dataset.tangrowAction = `habit-period-${habit.id}`;
+    const count = form.createEl('input', { type: 'number', attr: { min: '1', step: '1', 'aria-label': this.ui.t('Check-ins in each period') } });
+    count.value = draft.count;
+    count.dataset.tangrowAction = `habit-count-${habit.id}`;
+    const unit = form.createSpan({ cls: 'tangrow-muted', text: this.ui.t('times') });
+    const sync = (): void => {
+      count.hidden = unit.hidden = draft.period === 'day';
+      if (draft.period !== 'day') count.max = String(HABIT_GOAL_MAX[draft.period]);
     };
+    sync();
+    period.addEventListener('change', () => { draft.period = period.value as typeof draft.period; sync(); });
+    count.addEventListener('input', () => { draft.count = count.value; });
+    const save = this.ui.button(form, 'Save goal', async () => {
+      await this.host.setHabitGoal(habit.id, draft.period === 'day' ? null : { period: draft.period, count: Number(draft.count) });
+      if (this.habitGoal === draft) this.habitGoal = null;
+      if (this.isMounted) this.refreshSection?.(this.host.snapshot());
+    });
+    form.addEventListener('submit', (event) => { event.preventDefault(); save.click(); });
   }
 
   private preserveFocus(render: () => void): void {

@@ -94,6 +94,7 @@ interface TestPlugin extends MockPlugin {
   finishFocus(): Promise<void>;
   addHabit(name: string): Promise<void>;
   archiveHabit(id: string): Promise<void>;
+  setHabitGoal(id: string, goal: { period: 'week' | 'month' | 'year'; count: number } | null): Promise<void>;
   checkHabit(id: string): Promise<void>;
 }
 interface Harness {
@@ -793,6 +794,27 @@ test('failed habit creation and archival roll back so a retry can succeed', asyn
   await plugin.archiveHabit(habit.id);
   assert.deepEqual(plugin.settings.habits, []);
   assert.deepEqual((plugin.savedData as { settings: Settings }).settings.habits, []);
+});
+
+test('a habit goal is validated, saved and rolled back without touching its check-ins', async () => {
+  const { plugin, app } = createPlugin();
+  const id = '123e4567-e89b-42d3-a456-426614174000';
+  plugin.settings.habits = [{ id, name: 'Run' }];
+  await plugin.checkHabit(id);
+  const record = app.vault.getMarkdownFiles().find((file) => file.path.includes('/Records/Habits/'))!;
+  const before = record.content;
+  for (const goal of [{ period: 'week' as const, count: 8 }, { period: 'month' as const, count: 0 }, { period: 'year' as const, count: 1.5 }]) {
+    await assert.rejects(plugin.setHabitGoal(id, goal), /Use a goal of/);
+  }
+  plugin.saveFailures = 1;
+  await assert.rejects(plugin.setHabitGoal(id, { period: 'week', count: 3 }), /Simulated settings write failure/);
+  assert.deepEqual(plugin.settings.habits, [{ id, name: 'Run' }]);
+  await plugin.setHabitGoal(id, { period: 'week', count: 3 });
+  assert.deepEqual((plugin.savedData as { settings: Settings }).settings.habits, [{ id, name: 'Run', goal: { period: 'week', count: 3 } }]);
+  await plugin.setHabitGoal(id, null);
+  assert.deepEqual((plugin.savedData as { settings: Settings }).settings.habits, [{ id, name: 'Run' }]);
+  await assert.rejects(plugin.setHabitGoal('gone', null), /This habit was archived/);
+  assert.equal(record.content, before);
 });
 
 test('editor actions prefer the active split, then the recent editor, then the first matching editor', async () => {

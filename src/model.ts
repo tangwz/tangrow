@@ -3,7 +3,7 @@ import { validateEndpoint } from './engine/providers/openai-compatible';
 import { AGENT_IDS, isAgentId } from './engine/providers/agent-ids';
 import { isProviderPresetId, PROVIDER_PRESET_IDS, PROVIDER_PRESETS, readProviderModel } from './engine/providers/presets';
 import { isFlomoDay } from './flomo';
-import { DEFAULT_SETTINGS, type FocusSession, type Settings } from './types';
+import { DEFAULT_SETTINGS, HABIT_GOAL_MAX, type FocusSession, type HabitGoal, type Settings } from './types';
 
 export function safeFolder(value: string): string {
   const path = value.trim().replace(/\\/g, '/').replace(/\/+$/, '');
@@ -56,6 +56,13 @@ export function streak(days: ReadonlySet<string>, time = Date.now()): number {
     date.setDate(date.getDate() - 1);
   }
   return count;
+}
+
+export function readHabitGoal(value: unknown): HabitGoal | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const { period, count } = value as Partial<HabitGoal>;
+  if (period !== 'week' && period !== 'month' && period !== 'year') return undefined;
+  return Number.isInteger(count) && count! >= 1 && count! <= HABIT_GOAL_MAX[period] ? { period, count: count! } : undefined;
 }
 
 export function readSettings(value: unknown): Settings {
@@ -170,7 +177,10 @@ export function readSettings(value: unknown): Settings {
       if (!habit || typeof habit !== 'object' || typeof habit.id !== 'string' || !/^[a-z0-9-]{1,80}$/i.test(habit.id) || typeof habit.name !== 'string' || !habit.name.trim() || habit.name.length > 100 || ids.has(habit.id)) return false;
       ids.add(habit.id);
       return true;
-    }).map(({ id, name }) => ({ id, name }));
+    }).map((habit: { id: string; name: string; goal?: unknown }) => {
+      const goal = readHabitGoal(habit.goal);
+      return { id: habit.id, name: habit.name, ...(goal ? { goal } : {}) };
+    });
   }
   return result;
 }

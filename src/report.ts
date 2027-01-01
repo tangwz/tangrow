@@ -4,6 +4,7 @@ import { baseDefinitions } from './bases';
 import { renderActivityHeatmaps, type ActivityViewState } from './activity-view';
 import { captureCreated } from './capture-data';
 import { describeError, translate, type TranslationValues } from './i18n';
+import { PERIOD_PROGRESS } from './habits';
 import { dayKey, inFolder, recentDays, safeFolder } from './model';
 import type { CompletionSummary, EditableReportStatus, ReportData, ReportDestination, ReportEntity, ReportPage, ReportRange, ReportRecord, ReportSnapshot, ReportStatus, ReportStatusChange, ReportTask, ReportTaskStatus } from './report-contract';
 import { reportTrendDay } from './report-data';
@@ -415,9 +416,10 @@ export class TangrowReport extends ItemView {
     this.detail(captures, '{count} consecutive days', { count: this.number(data.streaks.captures.current) });
     this.gain(captures, data.gains90.captures, 'notes', { role: 'captures' });
     this.heatmap(captures, data.streaks.captures.days, 'captures');
-    const habits = this.metric(records, 'Habit check-ins today', this.t('{done} / {total}', { done: this.number(data.habits.todayCompleted), total: this.number(data.habits.target) }), 'calendar-check', () => this.selectPage('actions', { focus: '[data-report-focus="today-habits"]' }));
+    const habits = this.metric(records, 'Habit check-ins today', data.habits.target || !data.habits.goals.length ? this.t('{done} / {total}', { done: this.number(data.habits.todayCompleted), total: this.number(data.habits.target) }) : '—', 'calendar-check', () => this.selectPage('actions', { focus: '[data-report-focus="today-habits"]' }));
     this.heatmap(habits, data.habits.days.map(({ day, completed, target }) => ({ day, count: completed, target })));
-    if (!data.habits.target) this.detail(habits, 'No active habits configured');
+    if (data.habits.goals.length) this.detail(habits, 'Weekly, monthly and yearly goals met: {done} / {total}', { done: this.number(data.habits.goals.filter((goal) => goal.met).length), total: this.number(data.habits.goals.length) });
+    else if (!data.habits.target) this.detail(habits, 'No active habits configured');
 
     const discovery = this.overviewGroup(parent, 'Review and discovery');
     discovery.addClass('tangrow-report-discovery');
@@ -643,6 +645,8 @@ export class TangrowReport extends ItemView {
       const label = list.createEl('label');
       const check = label.createEl('input', { type: 'checkbox' });
       label.createSpan({ text: habit.name });
+      const goal = this.snapshot!.data.habits.goals.find((item) => item.id === habit.id);
+      if (goal) label.createSpan({ cls: 'tangrow-muted', text: this.t(PERIOD_PROGRESS[goal.period], { done: this.number(goal.done), target: this.number(goal.target) }) });
       const pending = this.pendingHabits.has(habit.id);
       check.checked = completed.has(habit.id) || pending;
       check.disabled = check.checked;
