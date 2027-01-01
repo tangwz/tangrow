@@ -81,6 +81,9 @@ test('a rebuilt task form keeps the unsent search, selection, change and date un
   select.value = 'plan';
   select.dispatchEvent(new Event('change'));
   assert.equal(fresh(), true, 'new choices after a submit are kept again');
+  select.value = 'due';
+  select.dispatchEvent(new Event('change'));
+  assert.equal(fresh(), false, 'going back to the submitted choices drops the draft');
   forgetTaskForms();
   const shifted = picker(rows);
   change(boxes(shifted.root).find(box => box.parent?.text.startsWith('Task 1 '))!, true);

@@ -161,7 +161,8 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   let searchText = () => saved?.search ?? '';
   let clean = false;
   function remember() {
-    if (!clean) keepDraft(key, { more: more.open, search: searchText(), selected: [...selected].map(([at, row]) => [at, row.original]), action: action.value, date: date.value });
+    if (clean) formDrafts.delete(key);
+    else keepDraft(key, { more: more.open, search: searchText(), selected: [...selected].map(([at, row]) => [at, row.original]), action: action.value, date: date.value });
   }
   function render() {
     const requests = renderPage();
