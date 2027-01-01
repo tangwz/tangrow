@@ -69,14 +69,16 @@ export function changeReportTaskStatus(content: string, task: ReportTask, status
   return lines.join('\n');
 }
 
-export async function writeReportStatus(app: App, settings: Settings, change: ReportStatusChange): Promise<void> {
-  if (change.kind === 'task') {
-    const file = noteFile(app, settings, change.task.path);
-    if (inFolder(file.path, settings.archiveFolder)) throw new Error('This record is excluded from the report.');
-    await app.vault.process(file, (content) => changeReportTaskStatus(content, change.task, change.status));
-    await waitForReportIndex(app, change, [file.path]);
-    return;
-  }
+/** `write` changes the checkbox and returns the line the task is on afterwards: completing a repeating task adds one above it. */
+export async function writeReportTaskStatus(app: App, settings: Settings, change: Extract<ReportStatusChange, { kind: 'task' }>,
+  write: (task: ReportTask, status: ReportTaskStatus) => Promise<number>): Promise<void> {
+  const file = noteFile(app, settings, change.task.path);
+  if (inFolder(file.path, settings.archiveFolder)) throw new Error('This record is excluded from the report.');
+  const line = await write(change.task, change.status);
+  await waitForReportIndex(app, { ...change, task: { ...change.task, line } }, [file.path]);
+}
+
+export async function writeReportStatus(app: App, settings: Settings, change: Exclude<ReportStatusChange, { kind: 'task' }>): Promise<void> {
   if (!['open', 'done', 'archived'].includes(change.status)) throw new Error('Choose a valid record status.');
   if (change.kind === 'note') {
     const file = noteFile(app, settings, change.source.path);

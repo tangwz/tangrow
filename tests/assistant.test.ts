@@ -50,6 +50,7 @@ interface TestPlugin extends MockPlugin {
   snapshot(): Snapshot;
   addTask(text: string, options?: { due?: string; target?: 'overview' | 'daily' }): Promise<string>;
   completeTask(path: string, line: number): Promise<void>;
+  editTask: import('../src/types').SidebarHost['editTask'];
   aiReady(): boolean;
   agentStatus(): AgentStatus;
   agentBusy(): boolean;
@@ -313,6 +314,24 @@ test('checking a task from the sidebar edits only that line in its note', async 
   await assert.rejects(plugin.completeTask(task.path, task.line), /changed in its note/);
   await assert.rejects(plugin.completeTask('missing.md', 0), /no longer exists/);
   assert.equal(plugin.snapshot().tasks.length, 1);
+});
+
+test('undoing a repeating task still removes its next occurrence after the note is renamed', async () => {
+  const { plugin, app } = await loaded();
+  Object.assign(plugin, { access: { canUse: () => true } });
+  const body = '# Book\n- [ ] Outline 🔁 every week 📅 2026-12-10\n';
+  const note = app.vault.seedFile('20-Project/Book/Book.md', body);
+  const process = app.vault.process.bind(app.vault);
+  app.vault.process = async (file, transform) => {
+    const next = await process(file, transform);
+    queueMicrotask(() => app.metadataCache.trigger('changed', file, next));
+    return next;
+  };
+  await plugin.completeTask(note.path, 1);
+  assert.equal(note.content, '# Book\n- [ ] Outline 🔁 every week 📅 2026-12-17\n- [x] Outline 🔁 every week 📅 2026-12-10\n');
+  await app.vault.rename(note, '20-Project/Book/Plan.md');
+  await plugin.editTask(note.path, { line: 2, status: 'x', label: 'Outline 🔁 every week 📅 2026-12-10' }, { kind: 'status', done: false });
+  assert.equal(note.content, body);
 });
 
 test('a stale sidebar task cannot complete a different task whose label contains the old one', async () => {

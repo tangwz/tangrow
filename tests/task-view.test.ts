@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { TangrowTasks as TasksClass } from '../src/task-view';
 import { parseTaskDisplay } from '../src/task-display';
-import { editTaskLine, type TaskEdit, type TaskLineRef } from '../src/task-edit';
+import type { TaskEdit, TaskLineRef } from '../src/task-edit';
+import { editRecurringTaskLine, type GeneratedTask } from '../src/task-recurrence';
 import type { TaskItem } from '../src/task-lists';
 import { ViewElement } from './fixtures/bot-view';
 
@@ -37,6 +38,7 @@ interface Internals {
 function setup(initial: string) {
   let content = initial;
   let gate: Promise<void> = Promise.resolve();
+  const generated = new Map<string, GeneratedTask>();
   const host = {
     settings: { language: 'en' as const, laterTag: '以后', showComingSoon: true },
     access: { canUse: () => true },
@@ -52,7 +54,8 @@ function setup(initial: string) {
     }),
     editTask: async (_path: string, ref: TaskLineRef, edit: TaskEdit) => {
       await gate;
-      const result = editTaskLine(content, ref, edit);
+      const result = editRecurringTaskLine(content, ref, edit, new Date(2026, 11, 10), generated.has(ref.label) ? [generated.get(ref.label)!] : []);
+      if (result.generated) generated.set(result.label, result.generated);
       content = result.content;
       return result;
     }
@@ -210,4 +213,48 @@ test('consecutive edits from an older row each pass, and a row read after an out
   await view.write(row('A'), { kind: 'tag', tag: 'y', present: true });
   assert.equal(content(), '- [ ] A #y');
   assert.deepEqual(notices, []);
+});
+
+test('completing a repeating task keeps the rows below it, and edits from rows drawn earlier, on their own tasks', async () => {
+  notices.length = 0;
+  const initial = '- [ ] Top\n- [ ] R 🔁 every week 📅 2026-12-10\n- [ ] B\n- [ ] C';
+  const { view, row, content } = setup(initial);
+  const [drawn, below, last] = [row('R 🔁 every week 📅 2026-12-10'), row('B'), row('C')];
+  await view.write(below, { kind: 'tag', tag: 'x', present: true });
+  await view.write(drawn, { kind: 'status', done: true });
+  assert.equal(content(), '- [ ] Top\n- [ ] R 🔁 every week 📅 2026-12-17\n- [x] R 🔁 every week 📅 2026-12-10\n- [ ] B #x\n- [ ] C');
+  await view.write(below, { kind: 'tag', tag: 'y', present: true });
+  await view.write(last, { kind: 'status', done: true });
+  assert.match(content(), /- \[ \] B #x #y\n- \[x\] C$/);
+  // The row drawn before completion still stands for the completed task, not for the occurrence now on its old line.
+  await view.write(drawn, { kind: 'status', done: false });
+  assert.equal(content(), '- [ ] Top\n- [ ] R 🔁 every week 📅 2026-12-10\n- [ ] B #x #y\n- [x] C');
+  await view.write(below, { kind: 'tag', tag: 'y', present: false });
+  assert.match(content(), /- \[ \] B #x\n/);
+  assert.deepEqual(notices, []);
+});
+
+test('two quick presses on a repeating task complete and restore it', async () => {
+  notices.length = 0;
+  const initial = '- [ ] R 🔁 every day 📅 2026-12-10\n- [ ] B';
+  const { view, row, content, hold } = setup(initial);
+  const shown = row('R 🔁 every day 📅 2026-12-10');
+  const release = hold();
+  const writes = [view.write(shown, { kind: 'status', done: true }), view.write(shown, { kind: 'status', done: false })];
+  release();
+  await Promise.all(writes);
+  assert.equal(content(), initial);
+  assert.deepEqual(notices, []);
+});
+
+test('undo is refused in the view after the next occurrence was changed there', async () => {
+  notices.length = 0;
+  const { view, row, content } = setup('- [ ] R 🔁 every day 📅 2026-12-10');
+  const shown = row('R 🔁 every day 📅 2026-12-10');
+  await view.write(shown, { kind: 'status', done: true });
+  await view.write(row('R 🔁 every day 📅 2026-12-11'), { kind: 'tag', tag: 'x', present: true });
+  const before = content();
+  await view.write(shown, { kind: 'status', done: false });
+  assert.equal(content(), before);
+  assert.match(notices.join(), /next occurrence has changed/);
 });

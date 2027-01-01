@@ -2167,7 +2167,7 @@ button.tangrow-tasks-source {
 .tangrow-tasks-tag-input input { height: 26px; width: 160px; font-size: var(--font-ui-smaller); }
 .tangrow-tasks-keys { margin-top: 20px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .tangrow-tasks .tangrow-button:disabled,
-.tangrow-tasks .tangrow-task-check:disabled { cursor: default; opacity: 0.5; }
+.tangrow-tasks .tangrow-task-check:is(:disabled, [aria-disabled="true"]) { cursor: default; opacity: 0.5; }
 @container (max-width: 640px) {
   .tangrow-tasks-nav { display: none; }
   .tangrow-tasks-picker { display: block; }
