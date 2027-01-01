@@ -29,11 +29,13 @@ export function taskStatus(parent: HTMLElement) {
   });
 }
 
-export async function undoTask(tasks: TaskCards, id: string, t: Translate, status?: HTMLElement) {
-  if (status) status.textContent = '';
-  const result = await tasks.undo(id);
-  if (status) status.textContent = t('Changes undone: {undone}. Skipped: {skipped}.',
-    { undone: result.undone.length, skipped: result.skipped.length });
+function conflict(reason: TaskCard['tomorrow']) {
+  return reason === 'changed' || reason === 'duplicate';
+}
+
+export function undoMessage(t: Translate, result: Awaited<ReturnType<TaskCards['undo']>>, reason?: TaskCard['tomorrow']) {
+  const counts = t('Changes undone: {undone}. Skipped: {skipped}.', { undone: result.undone.length, skipped: result.skipped.length });
+  return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
 }
 
 export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
@@ -41,7 +43,9 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
-    note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message).setAttribute('role', 'alert');
+    const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
+    // An assertive alert would interrupt the atomic announcement of counts and reason in Orca.
+    if (!status || !conflict(tomorrow)) warning.setAttribute('role', 'alert');
     if (!undoable) return;
   }
   const { change, restored } = entry.edits[0]!;
@@ -56,11 +60,13 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
-    const failed = await undoTask(tasks, id, t, status).then(() => false, () => true);
+    if (status) status.textContent = '';
+    const result = await tasks.undo(id).catch(() => undefined);
     const updated = tasks.list().find(c => c.id === id);
+    if (status && result) status.textContent = undoMessage(t, result, updated?.tomorrow);
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status);
-    if (!updated || failed && updated.undoable && updated.tomorrow === 'confirmed')
+    if (!updated || !result && updated.undoable && (updated.tomorrow === 'confirmed' || conflict(updated.tomorrow)))
       note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
   });
 }

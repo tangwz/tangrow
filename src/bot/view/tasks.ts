@@ -4,7 +4,7 @@ import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 import { identicalResults, taskDiff, taskPosition } from './task-diff';
-import { tomorrowReceipt, undoTask } from './tomorrow';
+import { tomorrowReceipt, undoMessage } from './tomorrow';
 export { taskActions } from './task-picker';
 
 export class TaskCardState {
@@ -210,7 +210,11 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   if (pending || entry.state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
   if (entry.retryable) button(actions, t('Retry failed changes'), () => run(() => tasks.retry(id)));
   if (undoable) {
-    button(actions, t('Undo'), () => run(() => undoTask(tasks, id, t, status)));
+    button(actions, t('Undo'), () => run(async () => {
+      if (status) status.textContent = '';
+      const result = await tasks.undo(id);
+      if (status) status.textContent = undoMessage(t, result);
+    }));
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
 }

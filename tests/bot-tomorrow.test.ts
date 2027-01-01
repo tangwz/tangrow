@@ -285,8 +285,9 @@ test('the runtime serializes two windows, publishes one undo receipt and only ve
 });
 
 function renderReceipt(runs: EngineRuns, f: ReturnType<typeof fixture>, status?: HTMLElement) {
-  const runtime = new EngineRuntime(f.deps);
+  const runtime = new EngineRuntime({ ...f.deps, persist: async () => { f.state.disk = runtime.activeRuns(); } });
   runtime.load(runs);
+  f.host.saveRecord = record => runtime.saveRecord(record);
   const root = new ViewElement();
   renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), {
     ...taskReview(runtime, f.host, () => true), undo: (id: string) => runtime.undo(id)
@@ -301,11 +302,11 @@ test('undo from a saved tomorrow receipt announces only the engine-confirmed out
     const status = new ViewElement();
     const root = renderReceipt(f.reload(), f, status as unknown as HTMLElement);
     assert.equal(status.text, '');
-    const edited = after.replace('Task', 'Edited');
+    const edited = after.replace(day, '2027-01-12');
     if (changed) f.state.text = edited;
     root.querySelectorAll('button')[0]!.click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(status.text, changed ? 'Changes undone: 0. Skipped: 1.' : 'Changes undone: 1. Skipped: 0.');
+    assert.equal(status.text, changed ? 'Changes undone: 0. Skipped: 1. This task has changed. Undo left it untouched.' : 'Changes undone: 1. Skipped: 0.');
     assert.equal(f.state.text, changed ? edited : before);
   }
 });

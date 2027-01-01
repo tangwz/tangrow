@@ -18,8 +18,10 @@ const next = () => new Promise<void>(resolve => setImmediate(resolve));
 const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
-for (const source of ['main', 'brief']) for (const applied of [true, false]) {
-  test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + (applied ? 'applied and undone' : 'unchanged'), async () => {
+for (const source of ['main', 'brief']) for (const outcome of ['applied and undone', 'unchanged', 'changed', 'duplicate'] as const) {
+  test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async () => {
+    const applied = outcome !== 'unchanged';
+    const conflict = outcome === 'changed' || outcome === 'duplicate';
     const day = '2026-12-26';
     const row: Follow = { id: 'row', raw: '- [ ] Read ⏳ 2026-12-01', plan: '2026-12-01', path: 'Work.md', line: 3,
       list: 'today', title: 'Read', moves: 0, since: '2026-12-01', first: '2026-12-01', changed: '2026-12-01', history: [], linked: 0 };
@@ -28,17 +30,20 @@ for (const source of ['main', 'brief']) for (const applied of [true, false]) {
       edit: { kind: 'date', marker: '⏳', date: day, precise: true } };
     const file = {};
     const host = { followFile: () => ({ file, revision: 'digest' }), note: () => ({ revision: 'v1' }) } as unknown as BotHost;
-    let clicks = 0, revision = 0, undone = false, navigated = false;
+    let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
       revision: () => revision, submit: navigate, review: navigate,
-      list: () => !clicks ? [] : [{ id: 'receipt', tomorrow: applied ? 'confirmed' : 'unchanged',
-        state: undone ? 'undone' : 'applied', undoable: applied && !undone, edits: [{ change, paused: !applied, restored: undone }] }],
+      list: () => {
+        const undone = attempted && !conflict;
+        return !clicks ? [] : [{ id: 'receipt', tomorrow: attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged',
+          state: undone ? 'undone' : 'applied', undoable: applied && !undone, edits: [{ change, paused: !applied, restored: undone }] }];
+      },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
-        undone = id === 'receipt';
+        attempted = id === 'receipt';
         refresh();
-        return { undone: [id], skipped: [] };
+        return conflict ? { undone: [], skipped: [id] } : { undone: [id], skipped: [] };
       }
     } as unknown as TaskCards;
     const actions = new FollowActions();
@@ -86,10 +91,20 @@ for (const source of ['main', 'brief']) for (const applied of [true, false]) {
         const status = clicked.all().find(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true');
         buttons(clicked, 'Undo')[0]!.click();
         await next();
-        assert.ok(undone);
+        assert.ok(attempted);
         assert.ok(status && clicked.all().includes(status));
-        assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
+        if (conflict) {
+          const reason = outcome === 'changed' ? 'This task has changed. Undo left it untouched.' : 'More than one task matches. Nothing was undone.';
+          for (const view of [main, brief]) {
+            assert.ok(view.all().some(node => node.text === reason && node.attributes.role !== 'alert'), 'no competing conflict alert');
+            assert.equal(buttons(view, 'Undo').length, 1);
+          }
+          assert.equal(status.text, 'Changes undone: 0. Skipped: 1. ' + reason);
+          assert.equal(navigated, false);
+          return;
+        }
+        assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         for (const view of [main, brief]) {
           assert.equal(view.text.split('Undo result').length - 1, 1);
           assert.match(view.text, /2026-12-26 → 2026-12-01/u);
@@ -102,10 +117,11 @@ for (const source of ['main', 'brief']) for (const applied of [true, false]) {
 }
 
 test('tomorrow alerts explain the reason in both languages, without offering approval', async () => {
-  const { failure, tomorrowReceipt } = await import('../src/bot/view/tomorrow');
+  const { failure, tomorrowReceipt, undoMessage } = await import('../src/bot/view/tomorrow');
   const { registerLabels } = await import('../src/bot/view/labels');
   registerLabels();
   const zh = translator(() => 'zh-CN');
+  assert.equal(undoMessage(zh, { undone: [], skipped: ['edit'] }, 'changed'), '已撤销 0 项修改，跳过 1 项。 这条任务已被修改，撤销时保留了你的改动。');
   for (const [reason, enText, zhText] of [
     ['changed', 'task has changed', '任务已被修改'], ['duplicate', 'More than one task', '多条相同'],
     ['expired', '7-day undo period has expired', '已过 7 天'], ['history', 'could not read your organizing history', '无法读取整理记录'],
