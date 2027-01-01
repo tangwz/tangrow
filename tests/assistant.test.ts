@@ -111,7 +111,7 @@ class Element extends EventTarget {
   createSpan(options = {}): Element { return this.createEl('span', options); }
   createSvg(tag: string, options = {}): Element { return this.createEl(tag, options); }
   addClass(): void {}
-  empty(): void { this.children = []; }
+  empty(): void { this.children = []; this.textContent = ''; }
   remove(): void { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this); }
   setAttribute(key: string, value: string): void { this.attributes.set(key, value); }
   getAttribute(key: string): string | null { return this.attributes.get(key) ?? null; }
@@ -2652,6 +2652,8 @@ test('a sent note moved into an AI-excluded folder locks the conversation, even 
     await flush(); await flush();
     assert.equal(calls, 1, 'nothing more is sent');
     assert.ok(texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'));
+    await click(root, 'New conversation');
+    assert.ok(!texts(root).includes('A source is now excluded from AI. Start a new conversation to keep asking.'), 'the new conversation does not carry the old one\'s error (#345)');
   } finally { panel.destroy(); }
 });
 
