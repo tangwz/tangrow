@@ -5,6 +5,9 @@ import { translator } from '../src/bot/view/labels';
 import { renderTaskCards, taskActions, TaskCardState } from '../src/bot/view/tasks';
 import type { TaskCard } from '../src/engine/task-review';
 import { ViewElement } from './fixtures/bot-view';
+import { forgetTaskForms } from '../src/bot/view/task-picker';
+
+test.beforeEach(() => forgetTaskForms());
 
 const t = translator(() => 'en');
 const taskHost = (port: Partial<TaskCards>) => port as TaskCards;
@@ -43,6 +46,35 @@ function picker(rows = taskRows()) {
   const choose = (value: string) => { select.value = value; select.dispatchEvent(new Event('change')); };
   return { root, date, filter, choose, batches, tasks };
 }
+
+test('a rebuilt task form keeps the unsent search, selection, change and date until it is submitted (#367)', async () => {
+  const rows = taskRows().map(row => ({ ...row, path: 'Rebuild/' + row.path }));
+  const first = picker(rows);
+  first.filter('special.md');
+  change(boxes(first.root)[0]!, true);
+  first.choose('due');
+  first.date.value = '2027-02-01';
+  first.date.dispatchEvent(new Event('input'));
+  const batches: Array<readonly TaskEditRequest[]> = [];
+  const root = new ViewElement();
+  taskActions(asElement(root), t, taskHost({ manualRows: () => rows, manualBatch: async requests => { batches.push(requests); } }), rows[0]!, 'later');
+  const [menu] = root.all().filter(el => el.tag === 'details') as Array<ViewElement & { open: boolean }>;
+  assert.equal(menu!.open, true, 'the form reopens where the user left it');
+  open(menu!);
+  const inner = root.all().filter(el => el.tag === 'details')[1] as ViewElement & { open: boolean };
+  assert.equal(inner.open, true);
+  open(inner);
+  assert.equal((root.all().find(el => el.attributes.type === 'search') as ViewElement & { value: string }).value, 'special.md');
+  assert.ok(boxes(root)[0]?.checked, 'the other task stays selected');
+  assert.equal((root.all().find(el => el.tag === 'select') as ViewElement & { value: string }).value, 'due');
+  assert.equal((root.all().find(el => el.attributes.type === 'date') as ViewElement & { value: string }).value, '2027-02-01');
+  button(root, 'Review task changes · 2').click();
+  await next();
+  assert.deepEqual(batches[0]?.map(r => [r.line, r.edit.kind === 'date' && r.edit.marker, r.edit.kind === 'date' && r.edit.date]), [[0, '📅', '2027-02-01'], [74, '📅', '2027-02-01']]);
+  const fresh = new ViewElement();
+  taskActions(asElement(fresh), t, taskHost({ manualRows: () => rows }), rows[0]!, 'later');
+  assert.equal((fresh.all().find(el => el.tag === 'details') as ViewElement & { open?: boolean }).open ?? false, false, 'a submitted form starts fresh');
+});
 
 test('the picker searches all paths and titles, retains hidden selections and previews the precise diff before review', async () => {
   const { root, date, filter, choose, batches } = picker();

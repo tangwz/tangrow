@@ -13,13 +13,24 @@ const position = (row: Pick<Row, 'path' | 'line'>) => JSON.stringify([row.path, 
 const normalized = (value: string) => value.normalize('NFC').toLowerCase();
 const selectionLimit = 50;
 const pageSize = 50;
+interface FormDraft { more: boolean; search: string; selected: string[]; action: string; date: string }
+const formDrafts = new Map<string, FormDraft>();
+const draftLimit = 20;
+export function forgetTaskForms() { formDrafts.clear(); }
+function keepDraft(key: string, draft: FormDraft) {
+  formDrafts.delete(key);
+  formDrafts.set(key, draft);
+  for (const old of formDrafts.keys()) { if (formDrafts.size <= draftLimit) break; formDrafts.delete(old); }
+}
 
 export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards, item: TaskLineRef & { path: string }, later: string) {
   const menu = parent.createEl('details', { cls: 'tangrow-bot-details tangrow-bot-task-form' });
   menu.createEl('summary', { text: t('Review with Bot') });
   const form = menu.createDiv();
+  const key = JSON.stringify([item.path, item.line, item.label, item.status]);
   let initialized = false;
   menu.addEventListener('toggle', () => {
+    if (!menu.open) formDrafts.delete(key);
     if (!menu.open || initialized) return;
     const rows = tasks.manualRows();
     const first = rows.find(row => row.path === item.path && row.line === item.line
@@ -31,12 +42,19 @@ export function taskActions(parent: HTMLElement, t: Translate, tasks: TaskCards,
     }
     initialized = true;
     menu.createEl('style', { text: taskStyles });
-    editTasks(form, t, tasks, first, rows, later);
+    editTasks(form, t, tasks, first, rows, later, key);
   });
+  if (formDrafts.has(key)) menu.open = true;
 }
 
-function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row, rows: Row[], later: string) {
+function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row, rows: Row[], later: string, key: string) {
+  const saved = formDrafts.get(key);
   const selected = new Map([[position(first), first]]);
+  const byPosition = new Map(rows.map(row => [position(row), row]));
+  for (const at of saved?.selected ?? []) {
+    const row = byPosition.get(at);
+    if (row && selected.size < selectionLimit) selected.set(at, row);
+  }
   const liveRows = () => new Map(tasks.manualRows().map(item => [position(item), item.original]));
   let refreshList: ((live: Map<string, string>, offset?: number, focus?: boolean) => void) | undefined;
   const lines = new Map<string, Set<number>>();
@@ -49,6 +67,7 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   more.createEl('summary', { text: t('Include other tasks (up to 50)') });
   let loaded = false;
   more.addEventListener('toggle', () => {
+    remember();
     if (!more.open || loaded) return;
     loaded = true;
     const candidates = new Map(rows.map(row => [position(row), { row, text: normalized([parseTaskDisplay(row.label).title, row.label, row.path].join('\n')) }]));
@@ -56,6 +75,8 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     if (!candidates.size) { note(more, t('No other open tasks are available.')); return; }
     const placeholder = t('Search by task title or note path');
     const search = more.createEl('input', { attr: { type: 'search', placeholder, 'aria-label': placeholder } });
+    search.value = saved?.search ?? '';
+    searchText = () => search.value;
     const status = more.createDiv({ attr: { role: 'status' } });
     const pages = more.createDiv();
     const previous = button(pages, t('Previous page'), () => { renderPage(start - pageSize, true); });
@@ -90,19 +111,20 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
       }
       if (focus) firstBox?.focus();
     };
-    search.addEventListener('input', () => renderPage(0));
+    search.addEventListener('input', () => { renderPage(0); remember(); });
     renderPage(0);
   });
   const action = form.createEl('select', { attr: { 'aria-label': t('Task change') } });
+  const actions: string[] = [];
   for (const [key, text] of [
     ['plan', t('Change plan')], ['due', t('Change deadline')], ['clear-plan', t('Clear plan')], ['clear-due', t('Clear deadline')],
     ['later', t('Move to Later')], ['done', t('Mark complete')]
   ] as const) {
-    if (key !== 'later' || later) action.createEl('option', { text, value: key });
+    if (key !== 'later' || later) { action.createEl('option', { text, value: key }); actions.push(key); }
   }
-  action.value = 'plan';
+  action.value = saved && actions.includes(saved.action) ? saved.action : 'plan';
   const date = form.createEl('input', { cls: 'tangrow-tasks-date', attr: { type: 'date', min: DATE_INPUT_MIN, max: DATE_INPUT_MAX } });
-  date.value = dayKey();
+  date.value = saved?.date ?? dayKey();
   const preview = form.createDiv({ cls: 'tangrow-bot-task-list',
     attr: { role: 'region', 'aria-label': t('Task change preview'), tabindex: '0' } });
   const error = form.createDiv({ attr: { role: 'alert' } });
@@ -114,6 +136,7 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     form.inert = true;
     try {
       await tasks.manualBatch(requests);
+      formDrafts.delete(key);
       submitted = JSON.stringify(requests);
       submit.disabled = true;
     } catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
@@ -134,7 +157,12 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
     }
   }
 
-  function render() { return renderPage(); }
+  let searchText = () => saved?.search ?? '';
+  function remember() {
+    if (submitted !== undefined) return;
+    keepDraft(key, { more: more.open, search: searchText(), selected: [...selected.keys()], action: action.value, date: date.value });
+  }
+  function render() { const requests = renderPage(); remember(); return requests; }
   function renderPage(offset?: number, focus?: boolean) {
     date.hidden = action.value !== 'plan' && action.value !== 'due';
     date.setAttribute('aria-label', t(action.value === 'due' ? 'Change deadline' : 'Change plan'));
@@ -176,6 +204,7 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   date.addEventListener('change', render);
   action.addEventListener('change', render);
   render();
+  if (saved?.more) more.open = true;
 }
 
 const taskStyles = `
