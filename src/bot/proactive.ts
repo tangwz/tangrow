@@ -108,7 +108,8 @@ export class Proactive {
     }
     for (const row of this.delegate.candidates('')) {
       const resume = held.get(rowKey(row.path, row.original));
-      if (resume && allowed(row.path) && !suspiciousTask(row.original) && (resume.preparation!.source === 'tag' ? choice.autoTag : choice.proactive)) return { row, source: resume.preparation!.source, missing: false, resume };
+      if (resume && allowed(row.path) && !suspiciousTask(row.original) && !paused && !recent(this.failed.get(rowKey(row.path, row.original)) ?? -Infinity)
+        && (resume.preparation!.source === 'tag' ? choice.autoTag : choice.proactive)) return { row, source: resume.preparation!.source, missing: false, resume };
       if (row.original.length > 2000 || suspiciousTask(row.original) || seen.has(rowKey(row.path, row.original))) continue;
       const saved = Math.max(this.changes.get(row.path) ?? 0, modified.get(row.path) ?? Infinity);
       if (!(now.getTime() - saved >= minute)) continue;

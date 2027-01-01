@@ -184,9 +184,21 @@ test('an assignment stopped by the daily budget says so and continues the next d
   await restart.delegate.restore();
   state.now.setDate(26);
   state.loop = false;
-  for (let i = 0; i < 3 && calls.length < 5; i++) { await restart.proactive.tick(); await new Promise(resolve => setTimeout(resolve, 20)); }
+  const send = host.request!;
+  host.request = (connection, req, dispatch, background) => req.system.startsWith('Rank') ? send(connection, req, dispatch, background) : new Promise(() => {});
+  void restart.proactive.tick();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  host.request = send;
+  let fresh = Promise.resolve();
+  host.pile = { ...host.pile!, preparing: job => { const task = fresh.then(job); fresh = task.then(() => {}, () => {}); return task; } };
+  const again = createBot(host)!;
+  again.start();
+  await again.delegate.restore();
+  assert.deepEqual(again.delegate.list.map(d => [d.id, d.preparation?.held]), [[held.id, true]], 'the held draft survives a continuation cut off before it was charged');
+  const settled = () => again.delegate.list.length === 1 && again.delegate.list[0]!.state === 'returned';
+  for (let i = 0; i < 50 && !settled(); i++) { await again.proactive.tick(); await new Promise(resolve => setTimeout(resolve, 10)); }
   assert.equal(calls.length, 5, 'after a restart, the next day it continues with a new request');
-  assert.deepEqual(restart.delegate.list.map(d => [d.id, d.state, d.preparation?.held]), [[held.id, 'returned', undefined]]);
+  assert.deepEqual(again.delegate.list.map(d => [d.state, d.preparation?.held]), [['returned', undefined]], 'the finished draft replaces the held one');
 });
 
 test('no opt-in means no work even with an eligible tag and explicit brief refresh', async () => {

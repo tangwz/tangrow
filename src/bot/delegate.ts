@@ -390,18 +390,18 @@ export class Delegate extends EventTarget {
         await port.apply({ kind: 'verify', patch: active.patch }, { ...destination, tag: active.patch.tag }, fresh);
         return { draft: active };
       }
-      const item: Draft = { id: resume?.id ?? crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
+      const item: Draft = { id: (!auto && resume?.id) || crypto.randomUUID(), at: resume?.at ?? auto?.now ?? Date.now(), patch,
         relayParent: parent?.id ?? resume?.relayParent ?? resume?.relaySource,
         relaySource: generated?.id, outcome: resume?.outcome?.blocks.length || resume?.outcome?.question ? resume.outcome : undefined,
         resultId: resume?.collecting ? crypto.randomUUID() : resume?.resultId,
-        preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false }),
+        preparation: auto?.preparation ?? (resume?.preparation && { ...resume.preparation, missing: false, held: undefined }),
         state: 'working', ...(auto && { sent: false }), reply, previous: resume?.previous, questionConsent: resume?.questionConsent,
         starting: !resume && !auto, goal: instructionText, recipient: resume?.recipient, revisions: resume?.revisions, changes: [new Date().toISOString() + ' · ' + instructionText, ...(resume?.changes ?? [])] };
-      const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(active?.starting && d === active))],
+      const update = (edition?: Draft) => this.save([item, ...this.items.filter(d => d.id !== item.id && !(auto && d.id === resume?.id) && !(active?.starting && d === active))],
         { log, event: edition?.state === 'returned' ? 'returned' : undefined, guard: auto && valid, edition, stage: questionStart(host, row, item) });
       if (!lookup) {
         const prior = this.items;
-        if (auto) this.version = await persist(host, this.version, [item, ...prior.filter(d => d.id !== item.id)], valid);
+        if (auto) this.version = await persist(host, this.version, [item, ...prior], valid);
         else await update();
         try {
           if (!resume && !auto) {
