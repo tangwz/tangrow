@@ -295,6 +295,38 @@ function renderReceipt(runs: EngineRuns, f: ReturnType<typeof fixture>, status?:
   return root;
 }
 
+test('revoking access to a displayed tomorrow receipt announces the change without note details or replay', async () => {
+  const f = fixture();
+  await f.write();
+  const runtime = new EngineRuntime(f.deps);
+  runtime.load(f.reload());
+  let revoked = false;
+  const tasks = taskReview(runtime, f.host, target => !revoked || target !== path) as unknown as TaskCards;
+  const render = (status: ViewElement) => {
+    const root = new ViewElement();
+    renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), tasks, undefined, undefined, undefined, status as unknown as HTMLElement);
+    return root;
+  };
+  const status = new ViewElement();
+  assert.match(render(status).text, /Undo within/);
+  const message = 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
+  for (let i = 0; i < 2; i++) {
+    revoked = true;
+    const hidden = render(status);
+    assert.equal(status.text, message);
+    assert.equal(hidden.text, message);
+    assert.deepEqual(hidden.querySelectorAll('button'), []);
+    status.textContent = '';
+    render(status);
+    assert.equal(status.text, '');
+    const reopened = new ViewElement();
+    render(reopened);
+    assert.equal(reopened.text, '');
+    revoked = false;
+    assert.match(render(status).text, /Undo within/);
+  }
+});
+
 test('undo from a saved tomorrow receipt announces only the engine-confirmed outcome', async () => {
   for (const changed of [false, true]) {
     const f = fixture();

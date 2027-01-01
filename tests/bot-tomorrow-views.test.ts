@@ -18,7 +18,9 @@ const next = () => new Promise<void>(resolve => setImmediate(resolve));
 const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
-for (const source of ['main', 'brief']) for (const outcome of ['applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired'] as const) {
+for (const source of ['main', 'brief']) for (const outcome of [
+  'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
+] as const) {
   test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async ctx => {
     const applied = outcome !== 'unchanged';
     const conflict = outcome === 'changed' || outcome === 'duplicate';
@@ -31,6 +33,8 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
     const file = {};
     const host = { followFile: () => ({ file, revision: 'digest' }), note: () => ({ revision: 'v1' }) } as unknown as BotHost;
     const deadline = Date.now() + 60_000;
+    let external: TaskCard['tomorrow'];
+    let whilePending: string[] = [];
     let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
@@ -38,16 +42,20 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
       list: () => {
         const undone = attempted && outcome === 'applied and undone';
         const expired = Date.now() >= deadline;
-        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow: expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged',
-          state: undone ? 'undone' : 'applied', undoable: applied && !undone && !expired, edits: [{ change, paused: !applied, restored: undone }] }];
+        const tomorrow = external ?? (expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged');
+        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undone ? 'undone' : 'applied',
+          undoable: applied && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
+          edits: external === 'unavailable' ? [] : [{ change, paused: !applied, restored: undone }] }];
       },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
         const retry = attempted;
         attempted = id === 'receipt';
         if (outcome === 'expired') ctx.mock.method(Date, 'now', () => deadline);
+        if (outcome === 'unavailable') external = 'unavailable';
         refresh();
-        if (retry || outcome === 'storage failure' || outcome === 'expired') throw Error('Undo rejected');
+        whilePending = [main, brief].map(view => view.querySelectorAll('.tangrow-bot-task-status')[0]!.text);
+        if (retry || outcome === 'storage failure' || outcome === 'expired' || outcome === 'unavailable') throw Error('Undo rejected');
         return conflict ? { undone: [], skipped: [id] } : { undone: [id], skipped: [] };
       }
     } as unknown as TaskCards;
@@ -59,7 +67,7 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
       tomorrow: (item: Follow, date: string) => actions.capture(host, tasks, item, date, () => true, refresh)
     } as unknown as FollowUps;
     const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, localSignals() {},
-      page: () => ({ day: follow.today, keys: [key], visible: [{ ...row, key, group: 'ready' }], planToday: [], overdue: 0 }) });
+      page: () => ({ day: follow.today, keys: [key], visible: external === 'unavailable' ? [] : [{ ...row, key, group: 'ready' }], planToday: [], overdue: 0 }) });
     const bot = { briefs, followUps: follow, authorized: () => true, preview: () => ({ loading: false }) } as unknown as Bot;
     const questions = { subscribe: () => () => {}, load: async () => ({ turns: [], selected: [], draft: '' }),
       ready: () => true, label: () => '', failedFor: () => false, hasEarlier: () => false } as unknown as Questions;
@@ -106,19 +114,42 @@ for (const source of ['main', 'brief']) for (const outcome of ['applied and undo
         assert.equal(buttons(view, 'Undo').length, applied ? 1 : 0);
       }
       if (applied) {
-        const status = clicked.all().find(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true');
+        const status = clicked.all().find(el => el.attributes['aria-live'] === 'polite' && el.attributes['aria-atomic'] === 'true')!;
+        if (outcome === 'external changes') {
+          for (const [reason, message, undoable] of [
+            ['changed', 'This task has changed. Undo left it untouched.', true],
+            ['duplicate', 'More than one task matches. Nothing was undone.', true],
+            ['expired', 'The 7-day undo period has expired.', false],
+            ['unavailable', 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.', false]
+          ] as const) {
+            external = reason;
+            if (source === 'brief') page.render();
+            refresh();
+            assert.equal(status.text, message);
+            assert.ok(clicked.all().includes(status));
+            assert.equal((source === 'main' ? brief : main).querySelectorAll('.tangrow-bot-task-status')[0]!.text, '');
+            assert.equal(buttons(clicked, 'Undo').length, undoable ? 1 : 0);
+            if (external === 'unavailable') assert.doesNotMatch(clicked.text, /Work\.md|Read\b/);
+            status.textContent = '';
+            refresh();
+            assert.equal(status.text, '');
+            await assertNoReplay(message, undoable);
+          }
+          return;
+        }
         buttons(clicked, 'Undo')[0]!.click();
         await next();
         assert.ok(attempted);
+        assert.deepEqual(whilePending, ['', '']);
         assert.ok(status && clicked.all().includes(status));
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
-        if (outcome === 'storage failure' || outcome === 'expired') {
+        if (outcome === 'storage failure' || outcome === 'expired' || outcome === 'unavailable') {
           const message = outcome === 'expired' ? 'The 7-day undo period has expired.'
             : 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
           assert.equal(status.text, message);
           for (const view of [main, brief])
             assert.ok(!view.all().some(el => el.attributes.role === 'alert' && el.text.includes(message)));
-          await assertNoReplay(message, outcome !== 'expired');
+          await assertNoReplay(message, outcome === 'storage failure');
           return;
         }
         if (conflict) {

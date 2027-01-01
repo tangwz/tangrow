@@ -39,6 +39,32 @@ function undoOutcome(reason: TaskCard['tomorrow']) {
   return conflict(reason) || reason === 'expired' || reason === 'unavailable';
 }
 
+interface ReceiptState {
+  announced?: TaskCard['tomorrow'];
+  views: WeakMap<HTMLElement, TaskCard['tomorrow']>;
+  pending: number;
+}
+
+const receipts = new WeakMap<TaskCards, Map<string, ReceiptState>>();
+
+// All panes share the same receipt, but opening a pane is not a new outcome.
+function observeReceipt(tasks: TaskCards, { id, tomorrow }: TaskCard, status: HTMLElement | undefined, t: Translate) {
+  let states = receipts.get(tasks);
+  if (!states) receipts.set(tasks, states = new Map());
+  let state = states.get(id);
+  if (!state) states.set(id, state = { views: new WeakMap(), pending: 0 });
+  if (status) {
+    const previous = state.views.get(status);
+    if (state.announced !== tomorrow) state.announced = undefined;
+    if (!state.pending && !state.announced && previous && previous !== tomorrow && undoOutcome(tomorrow)) {
+      status.textContent = failure(t, tomorrow);
+      state.announced = tomorrow;
+    }
+    state.views.set(status, tomorrow);
+  }
+  return state;
+}
+
 export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard['tomorrow']) {
   const counts = t('Changes undone: {undone}. Skipped: {skipped}.', { undone: result.undone.length, skipped: result.skipped.length });
   return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
@@ -46,6 +72,7 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
 
 export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
+  const state = observeReceipt(tasks, entry, status, t);
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
@@ -68,9 +95,12 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     undo.disabled = true;
     if (status) status.textContent = '';
     let result: UndoResult | undefined;
+    state.pending++;
     try { result = await tasks.undo(id); }
     catch { /* A rejected undo has no confirmed counts. */ }
+    finally { state.pending--; }
     const updated = tasks.list().find(c => c.id === id);
+    state.announced = updated?.tomorrow;
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status);
     if (result) {
