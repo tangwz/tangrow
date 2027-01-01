@@ -284,7 +284,10 @@ test('pending checkboxes preserve review selections, detect identical results an
       selected.push([...after]);
       return true;
     },
-    apply: async (_id, checked) => { applied.push([...checked]); }
+    apply: async (_id, checked) => {
+      applied.push([...checked]);
+      return { changeSetId: 'result', summary: { done: [...checked], paused: [] } };
+    }
   });
   renderTaskCards(asElement(root), t, tasks, [card]);
   const allow = button(root, 'Allow once');
@@ -315,7 +318,7 @@ test('only clean results fold, while pending, failed and conflicting rows stay v
   const tasks = taskHost({
     conflict: async () => ({ current: '- [ ] Task conflict with Ana', preview: async () => { events.push('preview'); } }),
     retry: async id => { events.push('retry ' + id); },
-    apply: async () => { events.push('apply'); }
+    apply: async () => { events.push('apply'); return assert.fail('Unexpected approval'); }
   });
   const state = new TaskCardState();
   renderTaskCards(asElement(root), t, tasks, cards, state);

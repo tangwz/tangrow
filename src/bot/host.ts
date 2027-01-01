@@ -59,9 +59,11 @@ export interface TaskCards {
   submit(request: import('../task-edit').TaskLineRef & { path: string; relaySchedule?: true; edit: import('../task-edit').TaskEdit },
     saved?: (id: string) => void): Promise<void>;
   review(id: string): Promise<void>;
-  apply(id: string, selected: Set<string>): Promise<unknown>;
+  apply(id: string, selected: Set<string>): Promise<{
+    summary: { done: string[]; paused: Array<{ id: string; reason: string }> };
+  }>;
   dismiss(id: string): Promise<void>;
-  undo(id: string): Promise<unknown>;
+  undo(id: string): Promise<{ undone: string[]; skipped: string[] }>;
 }
 
 /** What the core and the view both ask of the app. The core works without a view. */

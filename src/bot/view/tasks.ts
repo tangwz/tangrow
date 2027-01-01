@@ -72,10 +72,13 @@ function renderConflict(parent: HTMLElement, t: Translate, id: string, { change 
   });
 }
 
-type BriefLink = (actions: HTMLElement, entry: TaskCard) => void;
+interface CardContext {
+  link(actions: HTMLElement, entry: TaskCard): void;
+  status?: HTMLElement;
+}
 
 function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
-  link: BriefLink, read?: ConflictReader) {
+  context: CardContext, read?: ConflictReader) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry);
   let generation = 0;
@@ -95,7 +98,7 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
     const turn = ++generation;
     const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
     card.empty();
-    if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry, link);
+    if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry, context);
     note(card, t('Checking the task line…')).setAttribute('role', 'status');
     const denied = () => { if (turn === generation) hide(); };
     let group: Awaited<ReturnType<ConflictReader>>;
@@ -113,13 +116,13 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
     if (turn !== generation || card.isConnected === false) return;
     if (!group || requireAll && group.unavailable.size) return hide();
     card.empty();
-    fillCard(parent, card, t, tasks, current, state, retry, link, group);
+    fillCard(parent, card, t, tasks, current, state, retry, context, group);
   }
   void load(entry, read);
 }
 
 function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard,
-  state: TaskCardState, retry: () => void, link: BriefLink, group?: Awaited<ReturnType<ConflictReader>>) {
+  state: TaskCardState, retry: () => void, { link, status }: CardContext, group?: Awaited<ReturnType<ConflictReader>>) {
   const { id, edits, undoable, reviewing, project } = entry;
   const pending = entry.state === 'pending';
   let selected = new Set(entry.selected ?? (project ? [project.changeId] : []));
@@ -195,14 +198,24 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   if (pending) {
     button(actions, t('Expand review'), () => run(() => tasks.review(id)));
     if (!reviewing) {
-      apply = button(actions, t('Allow once'), () => run(() => tasks.apply(id, new Set(selected))), true);
+      apply = button(actions, t('Allow once'), () => run(async () => {
+        if (status) status.textContent = '';
+        const { summary } = await tasks.apply(id, new Set(selected));
+        if (status) status.textContent = t('Changes applied: {done}. Not applied: {paused}.',
+          { done: summary.done.length, paused: summary.paused.length });
+      }), true);
       sync();
     }
   }
   if (pending || entry.state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
   if (entry.retryable) button(actions, t('Retry failed changes'), () => run(() => tasks.retry(id)));
   if (undoable) {
-    button(actions, t('Undo'), () => run(() => tasks.undo(id)));
+    button(actions, t('Undo'), () => run(async () => {
+      if (status) status.textContent = '';
+      const { undone, skipped } = await tasks.undo(id);
+      if (status) status.textContent = t('Changes undone: {undone}. Skipped: {skipped}.',
+        { undone: undone.length, skipped: skipped.length });
+    }));
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
 }
@@ -221,7 +234,8 @@ export function scheduleTaskExpiry(parent: HTMLElement, cards: TaskCard[], refre
 }
 
 export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCards,
-  cards = tasks.list(), state = taskSession(tasks), navigation?: { brief?: Bot['taskBrief']; bot: Pick<Bot, 'taskBrief'>; see(): void }) {
+  cards = tasks.list(), state = taskSession(tasks), navigation?: { brief?: Bot['taskBrief']; bot: Pick<Bot, 'taskBrief'>; see(): void },
+  status?: HTMLElement) {
   const read = tasks.conflictReader?.();
   const brief = navigation?.brief ?? navigation?.bot.taskBrief;
   function applied(card: TaskCard) {
@@ -230,13 +244,14 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
         && change.briefConsent === brief.consent && change.edit.kind === 'date'
         && change.edit.marker === '⏳' && change.edit.date === brief.day);
   }
-  const link: BriefLink = (actions, entry) => {
+  function link(actions: HTMLElement, entry: TaskCard) {
     if (!navigation || !applied(entry)) return;
     const back = button(actions, t('Back to brief'), () => {
       if (back.isConnected === false || navigation.bot.taskBrief !== brief) return;
       if (tasks.list().some(card => card.id === entry.id && applied(card))) navigation.see();
     });
-  };
+  }
+  const context = { link, status };
   const earlier = new Set(cards.filter(card => !card.project && !card.retryable
     && (card.state === 'applied' || card.state === 'undone')
     && card.edits.every(item => !item.paused && !item.skipped
@@ -248,11 +263,11 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
     const toggle = () => {
       state.earlier = details.open;
       if (!details.open) list.empty();
-      else if (!list.childElementCount) for (const card of earlier) renderCard(list, t, tasks, card, state, link, read);
+      else if (!list.childElementCount) for (const card of earlier) renderCard(list, t, tasks, card, state, context, read);
     };
     details.open = state.earlier;
     if (details.open) toggle();
     details.addEventListener('toggle', toggle);
   }
-  for (const card of cards) if (!earlier.has(card)) renderCard(parent, t, tasks, card, state, link, read);
+  for (const card of cards) if (!earlier.has(card)) renderCard(parent, t, tasks, card, state, context, read);
 }

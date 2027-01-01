@@ -1400,6 +1400,7 @@ button.tangrow-report-day:hover { outline: 1px solid var(--text-accent); outline
   min-inline-size: 0;
 }
 .tangrow-settings .tangrow-settings-model-custom input { min-inline-size: 0; }
+.tangrow-bot-view .tangrow-bot-task-status,
 .tangrow-settings .tangrow-settings-sr-only {
   position: absolute;
   inline-size: 1px;
