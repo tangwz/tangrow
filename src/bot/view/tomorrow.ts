@@ -25,7 +25,7 @@ export function failure(t: Translate, result: TaskCard['tomorrow']) {
   }
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard) {
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement, detail?: DetailTask) {
   const { tomorrow, id, undoable } = entry;
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
@@ -39,16 +39,26 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   const from = date(before.scheduled);
   const to = date(parseTaskDisplay(change.replacement).scheduled);
   note(card, [t(restored ? 'Undo result' : 'Task edit result'),
-    planText(t, change.target, change.line, restored ? to : from, restored ? from : to, date(before.due)),
+    planText(t, change.target, detail?.line ?? change.line, restored ? to : from, restored ? from : to, date(before.due)),
     undoable && t('Undo within 7 days on this device.')].filter(Boolean).join(' · '));
   if (!undoable) return;
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
-    const failed = await tasks.undo(id).then(() => false, () => true);
+    if (detail && !matchesDetail(tasks, entry, detail)) {
+      card.empty();
+      note(card, failure(t, 'changed')).setAttribute('role', 'alert');
+      return;
+    }
+    if (status) status.textContent = '';
+    const failed = await tasks.undo(id).then(result => {
+      if (status) status.textContent = t('Changes undone: {undone}. Skipped: {skipped}.',
+        { undone: result.undone.length, skipped: result.skipped.length });
+      return false;
+    }, () => true);
     const updated = tasks.list().find(c => c.id === id);
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated);
+    if (updated) tomorrowReceipt(card, t, tasks, updated, status, detail);
     if (!updated || failed && updated.undoable && updated.tomorrow === 'confirmed')
       note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
   });
@@ -61,12 +71,24 @@ export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
 }
 
-export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: TaskLineRef & { path: string }) {
-  const entry = service.actions.receipt(service.tasks);
-  const change = entry?.edits[0]?.change;
-  if (!change || change.target !== item.path || change.line !== item.line) return;
-  const current = entry.state === 'undone' ? change.original : change.replacement;
+type DetailTask = TaskLineRef & { path: string };
+
+function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask) {
+  const edit = entry.edits[0];
+  if (!edit || edit.change.target !== item.path) return false;
+  const { original, replacement } = edit.change;
+  const current = edit.restored ? original : replacement;
   const match = TASK_LINE.exec(current);
-  if (!match || match[2] !== item.status || match[4] !== item.label) return;
-  tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks!, entry);
+  if (!match || match[2] !== item.status || match[4] !== item.label) return false;
+  // Undo follows a unique full Markdown line, not the label or its former position.
+  const rows = tasks.taskLines?.(item.path)?.filter(row => row.path === item.path
+    && (row.original === original || row.original === replacement));
+  return rows?.length === 1 && rows[0]!.line === item.line && rows[0]!.original === current;
+}
+
+export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask, status?: HTMLElement) {
+  const tasks = service.tasks;
+  const entry = service.actions.receipt(tasks);
+  if (!tasks || !entry || !matchesDetail(tasks, entry, item)) return;
+  tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, tasks, entry, status, item);
 }

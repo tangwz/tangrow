@@ -109,7 +109,14 @@ export function createTasks<Read extends { lines: ReadonlyMap<number, string> },
     planTomorrow: input.engine().planTomorrow,
     ...input.taskSubmissions(() => input.bot()?.tab?.openTasks(), key => input.t(key), () => input.bot()?.briefs.unreadItem),
     manualRows: () => input.bot()?.taskAccess() ? input.manualTaskRows(input.botHost()?.index()) : [],
-    taskLines: () => {
+    taskLines: (target?: string) => {
+      if (target !== undefined) {
+        if (!canReadTask(target)) return [];
+        const file = input.vault().getAbstractFileByPath(target);
+        const labels = input.labels().get(target);
+        if (!(file instanceof TFile) || !labels || !input.currentTaskRead(labels, file)) return [];
+        return [...labels.lines].map(([line, original]) => ({ path: target, line, original }));
+      }
       const index = input.botHost()?.index();
       if (!index?.ready || !input.bot()?.taskAccess()) return [];
       const allowed = new Set(index.notes.filter(n => !input.exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));

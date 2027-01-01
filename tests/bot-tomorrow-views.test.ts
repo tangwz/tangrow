@@ -22,22 +22,45 @@ test('task detail restores its own tomorrow receipt after redraw and reopening, 
   const { registerTab } = await import('../src/bot/view');
   const change = { target: 'Work.md', line: 3, original: '- [ ] Read ⏳ 2026-12-01', replacement: '- [ ] Read ⏳ 2026-12-26' };
   let undone = false;
+  let lines = [{ path: 'Work.md', line: 3, original: change.replacement }];
+  let undoCalls = 0;
   const tasks = { list: () => [{ id: 'receipt', tomorrow: 'confirmed', state: undone ? 'undone' : 'applied',
-    undoable: !undone, edits: [{ change, restored: undone }] }], undo: async () => { undone = true; } } as unknown as TaskCards;
+    undoable: !undone, edits: [{ change, restored: undone }] }], taskLines: () => lines,
+    undo: async () => { undoCalls++; undone = true; return { undone: ['receipt'], skipped: [] }; } } as unknown as TaskCards;
   const actions = new FollowActions();
   actions.last = { id: 'receipt', result: 'applied', row: 'read' };
   const host = { ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en' } as unknown as ViewHost;
   const tab = registerTab(host, { followUps: { actions, tasks, find: () => undefined } } as unknown as Bot);
   const row = { path: 'Work.md', line: 3, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const actionStatus = new ViewElement();
   const render = (item = row) => {
     const root = new ViewElement();
-    tab.taskActions(element(root), item, 'later');
+    tab.taskActions(element(root), item, 'later', element(actionStatus));
     return root;
   };
   assert.equal(buttons(render({ ...row, label: 'Other ⏳ 2026-12-26' }), 'Undo').length, 0);
   assert.equal(buttons(render({ ...row, path: 'Else.md' }), 'Undo').length, 0);
   assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0);
   assert.equal(buttons(render({ ...row, status: '/' }), 'Undo').length, 0);
+  const beforeShift = render();
+  lines = [{ path: 'Work.md', line: 3, original: '* [ ] Read ⏳ 2026-12-26' },
+    { path: 'Work.md', line: 4, original: change.replacement }];
+  assert.equal(buttons(render(), 'Undo').length, 0, 'same label at former line belongs to another task');
+  buttons(beforeShift, 'Undo')[0]!.click();
+  await next();
+  assert.equal(undoCalls, 0, 'a stale detail cannot undo another row');
+  const shifted = render({ ...row, line: 4 });
+  assert.equal(buttons(shifted, 'Undo').length, 1, 'the original task shifted down');
+  assert.match(shifted.text, /Line 5/u);
+  lines = [...lines, { path: 'Work.md', line: 5, original: change.replacement }];
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0, 'identical rows cannot be identified uniquely');
+  assert.equal(buttons(render({ ...row, line: 5 }), 'Undo').length, 0);
+  lines[2]!.original = change.original;
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0, 'the original line already exists');
+  lines = [];
+  assert.equal(buttons(render(), 'Undo').length, 0, 'unavailable index');
+  assert.equal(undoCalls, 0);
+  lines = [{ path: 'Work.md', line: 3, original: change.replacement }];
   let detail = render();
   assert.match(detail.text, /Undo within 7 days/u);
   detail = render();
@@ -45,6 +68,8 @@ test('task detail restores its own tomorrow receipt after redraw and reopening, 
   buttons(detail, 'Undo')[0]!.click();
   await next();
   assert.ok(undone);
+  assert.equal(actionStatus.textContent, 'Changes undone: 1. Skipped: 0.');
+  lines = [{ path: 'Work.md', line: 3, original: change.original }];
   detail = render({ ...row, label: 'Read ⏳ 2026-12-01' });
   assert.match(detail.text, /Undo result/u);
   assert.equal(buttons(detail, 'Undo').length, 0);
