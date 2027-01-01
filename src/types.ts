@@ -254,6 +254,7 @@ export interface SidebarHost {
   discoverLocalAgents?(): void;
   organizeTasks(): ReadonlySet<string>;
   noteFocus(origin?: import('obsidian').WorkspaceLeaf): import('./main').NoteFocus | null;
+  aiExcluded(path: string): boolean;
   /** Organizing engine run records (proposals, change sets) and its vault host. */
   engine: import('./engine/runtime').EngineRuntime;
   engineHost: Pick<import('./engine/types').EngineHost, 'read' | 'split'>;

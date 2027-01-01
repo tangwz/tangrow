@@ -1203,7 +1203,7 @@ export class AiPanel {
 
   /** What a task can work on, for the picker and @: pending captures, notes, cards or projects. */
   private targetCandidates(kind: 'inbox' | 'note' | 'card' | 'project', query: string, limit: number): Array<{ path: string; name: string }> {
-    if (kind === 'inbox') return this.pendingCaptures().filter((capture) => capture.name.toLowerCase().includes(query.toLowerCase())).slice(0, limit);
+    if (kind === 'inbox') return this.pendingCaptures().filter((capture) => capture.name.toLowerCase().includes(query.toLowerCase()) && !this.host.aiExcluded(capture.path)).slice(0, limit);
     return this.host.searchTaskTargets?.(kind, query, limit) ?? (kind === 'note' ? this.host.searchNotes(query, limit) : []);
   }
 

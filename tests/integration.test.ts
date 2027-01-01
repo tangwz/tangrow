@@ -99,7 +99,7 @@ interface TestPlugin extends MockPlugin {
 interface Harness {
   TangrowPlugin: new (app: MockApp) => TestPlugin;
   CapturePanel: new (host: TestPlugin, surface: 'immersive' | 'window' | 'sidebar' | 'today') => {
-    mount(container: GateElement): void; destroy(): void; editor: GateElement;
+    mount(container: GateElement): void; destroy(): void; refresh(): void; editor: GateElement;
   };
   TangrowSidebar: new (leaf: unknown, host: TestPlugin) => TestSidebar;
   QuickAddModal: new (host: TestPlugin, kind: QuickKind, text: string, source?: CardSource, onDismiss?: () => void) => {
@@ -3253,6 +3253,34 @@ test('sidebar captures start with the composer and a week, with an expandable mo
       await root.clickButton('All days');
       assert.equal(journal.hidden, true);
       assert.ok(days().every((element) => element.getAttribute('aria-pressed') === 'false'));
+    } finally { panel.destroy(); }
+  });
+});
+
+test('the capture timeline redraws its AI actions when the AI-excluded folders change (#353)', async () => {
+  await withWindow(async () => {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    app.vault.seedFile('00-Inbox/Private.md', '---\ntangrow_kind: capture\n---\nKeep this local.\n');
+    const panel = new harness.CapturePanel(plugin, 'sidebar');
+    const root = new GateElement();
+    panel.mount(root);
+    try {
+      const organize = () => root.all().some((element) => element.getAttribute('aria-label') === 'Organize');
+      const excluded = () => root.all().some((element) => element.textContent === 'Excluded from AI');
+      assert.ok(organize() && !excluded());
+      plugin.settings.aiExcludedFolders = ['00-Inbox'];
+      panel.refresh();
+      assert.ok(!organize() && excluded());
+      plugin.settings.aiExcludedFolders = [];
+      panel.refresh();
+      assert.ok(organize() && !excluded());
+      plugin.settings.reportExcludedFolders = ['00-Inbox'];
+      panel.refresh();
+      assert.ok(!organize() && excluded(), 'report exclusions keep notes out of AI too');
+      plugin.settings.reportExcludedFolders = [];
+      panel.refresh();
+      assert.ok(organize() && !excluded());
     } finally { panel.destroy(); }
   });
 });

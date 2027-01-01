@@ -147,6 +147,7 @@
   "{tokens} tokens": "{tokens} token",
   "Organize": "整理",
   "Distill into cards": "提炼卡片",
+  "Excluded from AI": "已排除在 AI 之外",
   "AI suggests where this capture goes. Nothing is written until you confirm.": "AI 建议这条速记的去向。确认前不会写入任何内容。",
   "AI drafts cards from this capture. Nothing is written until you confirm.": "AI 从这条速记起草卡片。确认前不会写入任何内容。",
   "This capture is already processed.": "这条速记已处理。",

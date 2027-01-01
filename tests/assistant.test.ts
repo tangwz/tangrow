@@ -1256,6 +1256,7 @@ function panelHost(options: { access?: boolean; ready?: boolean; note?: Record<s
     revealChatQuote: async (path: string, quote: string) => { calls.push(['reveal', path, quote]); return quote !== 'gone'; },
     settings: { language: 'en', aiEnabled: true, showComingSoon: options.comingSoon ?? false },
     organizeTasks: () => new Set(options.tasks ?? ['para-file', 'distill-cards', 'daily-review', 'wiki-compile']),
+    aiExcluded: (path: string) => (options.excluded ?? new Set<string>()).has(path),
     noteFocus: () => options.note === undefined ? { path: '00-Inbox/Idea.md', name: 'Idea', kind: 'capture' }
       : options.note && options.project ? { ...options.note, project: options.project } : options.note,
     aiReady: () => options.ready ?? true,
@@ -3699,6 +3700,21 @@ test('remounting keeps the command and the target chosen with @ after opening th
   panel.mount(again);
   assert.equal(again.querySelectorAll('textarea')[0]!.value, '/file ');
   assert.ok(byLabel(again, 'Remove Old'));
+  panel.destroy();
+});
+
+test('the /file @ picker leaves out pending captures excluded from AI (#344)', async () => {
+  const { host } = panelHost({ note: null, excluded: new Set(['00-Inbox/Idea.md']) });
+  const { root, panel } = mountPanel(host);
+  const input = root.querySelectorAll('textarea')[0]!;
+  input.value = '/file @';
+  Object.assign(input, { selectionStart: input.value.length, selectionEnd: input.value.length });
+  input.dispatchEvent(new Event('input'));
+  const offered = root.byClass('tangrow-ai-menu')[0]!.querySelectorAll('button').map((button) => `${button.getAttribute('aria-label') ?? ''} ${button.textContent}`);
+  assert.ok(offered.some((text) => text.includes('Old')), 'an allowed capture is still offered');
+  assert.ok(!offered.some((text) => text.includes('Idea')), 'the excluded capture is not');
+  input.dispatchEvent(keyEvent('Enter'));
+  assert.ok(byLabel(root, 'Remove Old'));
   panel.destroy();
 });
 

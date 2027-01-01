@@ -347,7 +347,7 @@ export class CapturePanel {
     const captures = this.host.snapshot().captures;
     const fingerprint = captures.map((capture) => [capture.path, capture.created, capture.modified, capture.name, capture.processed, capture.processing]);
     const calendarSignature = JSON.stringify([this.language, this.year, this.monthIndex, this.monthExpanded, this.selectedDay, this.focusedDay, captureDay(Date.now()), fingerprint]);
-    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.selectedDay, this.captureFilter, this.tagFilter, this.limit, fingerprint, captures.map((capture) => capture.tags ?? [])]);
+    const timelineSignature = JSON.stringify([this.language, this.host.settings.showComingSoon, this.host.settings.supportFolder, this.host.settings.archiveFolder, this.host.settings.reportExcludedFolders, this.host.settings.aiExcludedFolders, this.selectedDay, this.captureFilter, this.tagFilter, this.limit, fingerprint, captures.map((capture) => capture.tags ?? [])]);
     if (this.tagSection) {
       const tree = this.host.tagTree('captures');
       const tagSignature = JSON.stringify([this.language, this.tagFilter, this.host.tagPreferences(), tree]);
@@ -843,7 +843,10 @@ export class CapturePanel {
             else new CaptureProcessingModal(this.host, capture).open();
           }, 'check-check', 'tangrow-text-button');
           // Organizing tasks (docs/AI-ENGINE.md 8.2, 8.3): suggestions only, applied in the review.
-          if (!capture.processing) {
+          if (!capture.processing && this.host.aiExcluded(capture.path)) {
+            const excluded = actions.createSpan({ cls: 'tangrow-muted', text: this.t('Excluded from AI') });
+            setTooltip(excluded, this.t('This note is excluded from AI features.'));
+          } else if (!capture.processing) {
             const organize = this.button(actions, 'Organize', async () => { await this.host.runOrganizeTask('para-file', capture.path); }, 'sparkles', 'tangrow-text-button');
             setTooltip(organize, this.t('AI suggests where this capture goes. Nothing is written until you confirm.'));
             const distill = this.button(actions, 'Distill into cards', async () => { await this.host.runOrganizeTask('distill-cards', capture.path); }, 'layers', 'tangrow-text-button');
