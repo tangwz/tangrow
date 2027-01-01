@@ -476,7 +476,7 @@ export class Delegate extends EventTarget {
           await auto?.step(item, this.version, next => {
             if (epoch !== this.epoch) return;
             this.version = next;
-            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items];
+            this.items = [{ ...item, state: signal.aborted ? 'decision' : 'working' }, ...this.items.filter(d => d.id !== resume?.id)];
           });
           if (auto) { await verify(); access.verifyNow(); }
           await dispatch();

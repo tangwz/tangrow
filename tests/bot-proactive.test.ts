@@ -221,6 +221,7 @@ test('a continuation charged before a crash retires the held draft, so the task 
   void bot.proactive.tick();
   for (let i = 0; i < 20 && !charged; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(charged, 1);
+  assert.ok(bot.delegate.list.every(d => d.id !== held.id), 'the running window drops the held draft once charged');
   host.request = send;
   let fresh = Promise.resolve();
   host.pile = { ...host.pile!, preparing: job => { const task = fresh.then(job); fresh = task.then(() => {}, () => {}); return task; } };
