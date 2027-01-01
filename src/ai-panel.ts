@@ -440,6 +440,7 @@ export class AiPanel {
         if (before) this.drafts.set(previous.id, before); else this.drafts.delete(previous.id);
       }
       this.sessionId = session.id;
+      if (this.composer) this.composer.error.textContent = '';
       if (previous && this.blank(previous) && !this.drafts.get(previous.id)?.trim() && !this.submitting.has(previous.id)) this.sessions.discard(previous);
       // Before the panel is mounted ("Ask AI" opens the panel after this), it shows nothing yet.
       if (this.root) this.sessions.view(this, session);
