@@ -71,9 +71,24 @@ test('a rebuilt task form keeps the unsent search, selection, change and date un
   button(root, 'Review task changes · 2').click();
   await next();
   assert.deepEqual(batches[0]?.map(r => [r.line, r.edit.kind === 'date' && r.edit.marker, r.edit.kind === 'date' && r.edit.date]), [[0, '📅', '2027-02-01'], [74, '📅', '2027-02-01']]);
-  const fresh = new ViewElement();
-  taskActions(asElement(fresh), t, taskHost({ manualRows: () => rows }), rows[0]!, 'later');
-  assert.equal((fresh.all().find(el => el.tag === 'details') as ViewElement & { open?: boolean }).open ?? false, false, 'a submitted form starts fresh');
+  const fresh = () => {
+    const view = new ViewElement();
+    taskActions(asElement(view), t, taskHost({ manualRows: () => rows }), rows[0]!, 'later');
+    return (view.all().find(el => el.tag === 'details') as ViewElement & { open?: boolean }).open ?? false;
+  };
+  assert.equal(fresh(), false, 'a submitted form starts fresh');
+  const select = root.all().find(el => el.tag === 'select')! as ViewElement & { value: string };
+  select.value = 'plan';
+  select.dispatchEvent(new Event('change'));
+  assert.equal(fresh(), true, 'new choices after a submit are kept again');
+  forgetTaskForms();
+  const shifted = picker(rows);
+  change(boxes(shifted.root).find(box => box.parent?.text.startsWith('Task 1 '))!, true);
+  const moved = rows.filter(row => row.line !== 1).map(row => row.line > 1 ? { ...row, line: row.line - 1 } : row);
+  const after = new ViewElement();
+  taskActions(asElement(after), t, taskHost({ manualRows: () => moved }), moved[0]!, 'later');
+  open(after.children[0]!);
+  assert.ok(after.all().some(el => el.text === 'Review task changes · 1'), 'a task that moved into a saved line is not selected');
 });
 
 test('the picker searches all paths and titles, retains hidden selections and previews the precise diff before review', async () => {

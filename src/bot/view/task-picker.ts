@@ -13,7 +13,7 @@ const position = (row: Pick<Row, 'path' | 'line'>) => JSON.stringify([row.path, 
 const normalized = (value: string) => value.normalize('NFC').toLowerCase();
 const selectionLimit = 50;
 const pageSize = 50;
-interface FormDraft { more: boolean; search: string; selected: string[]; action: string; date: string }
+interface FormDraft { more: boolean; search: string; selected: Array<[string, string]>; action: string; date: string }
 const formDrafts = new Map<string, FormDraft>();
 const draftLimit = 20;
 export function forgetTaskForms() { formDrafts.clear(); }
@@ -51,9 +51,9 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   const saved = formDrafts.get(key);
   const selected = new Map([[position(first), first]]);
   const byPosition = new Map(rows.map(row => [position(row), row]));
-  for (const at of saved?.selected ?? []) {
+  for (const [at, original] of saved?.selected ?? []) {
     const row = byPosition.get(at);
-    if (row && selected.size < selectionLimit) selected.set(at, row);
+    if (row && row.original === original && selected.size < selectionLimit) selected.set(at, row);
   }
   const liveRows = () => new Map(tasks.manualRows().map(item => [position(item), item.original]));
   let refreshList: ((live: Map<string, string>, offset?: number, focus?: boolean) => void) | undefined;
@@ -138,6 +138,7 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
       await tasks.manualBatch(requests);
       formDrafts.delete(key);
       submitted = JSON.stringify(requests);
+      clean = true;
       submit.disabled = true;
     } catch { error.textContent = t('Could not submit task changes. Check the task and access, then try again.'); }
     finally { form.inert = false; }
@@ -158,11 +159,16 @@ function editTasks(form: HTMLElement, t: Translate, tasks: TaskCards, first: Row
   }
 
   let searchText = () => saved?.search ?? '';
+  let clean = false;
   function remember() {
-    if (submitted !== undefined) return;
-    keepDraft(key, { more: more.open, search: searchText(), selected: [...selected.keys()], action: action.value, date: date.value });
+    if (!clean) keepDraft(key, { more: more.open, search: searchText(), selected: [...selected].map(([at, row]) => [at, row.original]), action: action.value, date: date.value });
   }
-  function render() { const requests = renderPage(); remember(); return requests; }
+  function render() {
+    const requests = renderPage();
+    clean = submitted !== undefined && JSON.stringify(requests) === submitted;
+    remember();
+    return requests;
+  }
   function renderPage(offset?: number, focus?: boolean) {
     date.hidden = action.value !== 'plan' && action.value !== 'due';
     date.setAttribute('aria-label', t(action.value === 'due' ? 'Change deadline' : 'Change plan'));
