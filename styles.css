@@ -2168,6 +2168,43 @@ button.tangrow-tasks-source {
 .tangrow-tasks-keys { margin-top: 20px; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 .tangrow-tasks .tangrow-button:disabled,
 .tangrow-tasks .tangrow-task-check:disabled { cursor: default; opacity: 0.5; }
+.tangrow-tasks-row[draggable="true"] { cursor: grab; }
+.tangrow-tasks-row.is-dragging { opacity: 0.5; }
+/* Kept in the layout at no height, so showing it never shifts the rows under the pointer. */
+.tangrow-tasks-days {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+.tangrow-tasks.is-dragging-task .tangrow-tasks-days {
+  height: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--tangrow-line);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  visibility: visible;
+}
+.tangrow-tasks-days .tangrow-muted { margin: 0; font-size: var(--font-ui-smaller); }
+.tangrow-tasks-day {
+  padding: 6px 12px;
+  border: 1px dashed var(--background-modifier-border-hover);
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-small);
+}
+.tangrow-tasks :is(.tangrow-tasks-day, .tangrow-tasks-nav-item, .tangrow-tasks-group).is-drop-target {
+  border-radius: var(--radius-s);
+  background: var(--tangrow-tint);
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+}
 @container (max-width: 640px) {
   .tangrow-tasks-nav { display: none; }
   .tangrow-tasks-picker { display: block; }

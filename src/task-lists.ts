@@ -195,6 +195,20 @@ function isoOffset(days: number, from = new Date()): string {
   return isoDay(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
 }
 
+/** Days offered while a task is dragged: today and the seven after it. */
+export function dragPlanDays(today: Date): string[] {
+  return Array.from({ length: 8 }, (_, days) => isoOffset(days, today));
+}
+
+/**
+ * The plan date a list or group stands for, or `null` when it names no single day: a deadline group, a month, or a
+ * project is not a day to plan for.
+ */
+export function planDateOfGroup(list: string, group: string | null, today: Date): string | null {
+  if (list === 'today' && (group === null || group === 'planned')) return isoOffset(0, today);
+  return list === 'upcoming' && group?.startsWith('day:') ? group.slice('day:'.length) : null;
+}
+
 /** Range offered by the detail's date inputs. Years typed digit by digit (0002, 0020, 0202) fall outside it. */
 export const DATE_INPUT_MIN = '1900-01-01';
 export const DATE_INPUT_MAX = '2999-12-31';

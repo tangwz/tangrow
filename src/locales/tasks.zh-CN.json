@@ -29,6 +29,8 @@
   "Open {name} at this task": "在 {name} 中打开这条任务",
   "Reopen: {task}": "重新打开：{task}",
   "Plan": "计划",
+  "Plan for": "计划到",
+  "Planned for {date}.": "已计划到 {date}。",
   "This weekend": "本周末",
   "Pick a plan date": "选择计划日期",
   "Pick a due date": "选择截止日期",
