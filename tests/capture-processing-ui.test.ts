@@ -60,6 +60,7 @@ interface Host {
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   openNote(path: string): Promise<void>;
   aiReady(): boolean;
+  aiExcluded(path: string): boolean;
   readCapture(path: string): Promise<string>;
   suggestCapture(text: string, signal?: AbortSignal): Promise<CaptureSuggestion>;
 }
@@ -101,7 +102,7 @@ function host(): Host {
   return {
     requireAccess: () => true, app: harness.createMockApp(), settings: readSettings({ language: 'en' }), processCapture: async () => null,
     openCardFromCapture: async () => false,
-    openNote: async () => undefined, aiReady: () => false, readCapture: async () => 'Source body',
+    openNote: async () => undefined, aiReady: () => false, aiExcluded: () => false, readCapture: async () => 'Source body',
     suggestCapture: async () => { throw new Error('Unexpected suggestion request'); }
   };
 }
@@ -266,6 +267,23 @@ test('the capture timeline defaults to pending, exposes resumable actions and in
   panel.renderTimeline(entries);
   assert.equal(panel.timeline.querySelectorAll('article').length, 0);
   assert.match(panel.timeline.querySelector('strong')!.textContent, /No captures match/);
+});
+
+test('a pending capture excluded from AI keeps manual processing but offers no AI actions (#350)', () => {
+  const service = host();
+  service.aiExcluded = (path) => path === '00-Inbox/Private.md';
+  const panel = new harness.CapturePanel(service);
+  const root = new Element();
+  Object.assign(panel, { root, timeline: root.createDiv(), timelineCount: root.createSpan(), footer: root.createDiv() });
+  panel.renderTimeline([capture('Private'), capture('Open')]);
+  const [first, second] = panel.timeline.querySelectorAll('article') as [Element, Element];
+  const labels = (article: Element): string[] => article.querySelectorAll('button').map((element) => element.getAttribute('aria-label') ?? element.textContent);
+  const privateEntry = first.querySelector('strong')!.textContent === 'Private' ? first : second;
+  const openEntry = privateEntry === first ? second : first;
+  assert.ok(labels(privateEntry).includes('Process capture'));
+  assert.ok(!labels(privateEntry).includes('Organize') && !labels(privateEntry).includes('Distill into cards'));
+  assert.ok(privateEntry.querySelectorAll('span').some((element) => element.textContent === 'Excluded from AI'));
+  assert.ok(labels(openEntry).includes('Organize') && labels(openEntry).includes('Distill into cards'));
 });
 
 test('showing the pending timeline reveals a new untagged capture despite stale status, date and tag filters', () => {

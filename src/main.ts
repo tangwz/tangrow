@@ -2530,6 +2530,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
    * The open Markdown note in the sidebar's window, with the text selected in it and that text's section, for a
    * one-click task to work on.
    */
+  aiExcluded(path: string): boolean { return !this.aiAllowed()(path); }
   noteFocus(origin?: WorkspaceLeaf): NoteFocus | null {
     const view = origin ? this.fileViewInWindow(origin) : this.app.workspace.getMostRecentLeaf()?.view;
     const file = view instanceof FileView ? view.file : null;

@@ -843,7 +843,10 @@ export class CapturePanel {
             else new CaptureProcessingModal(this.host, capture).open();
           }, 'check-check', 'tangrow-text-button');
           // Organizing tasks (docs/AI-ENGINE.md 8.2, 8.3): suggestions only, applied in the review.
-          if (!capture.processing) {
+          if (!capture.processing && this.host.aiExcluded(capture.path)) {
+            const excluded = actions.createSpan({ cls: 'tangrow-muted', text: this.t('Excluded from AI') });
+            setTooltip(excluded, this.t('This note is excluded from AI features.'));
+          } else if (!capture.processing) {
             const organize = this.button(actions, 'Organize', async () => { await this.host.runOrganizeTask('para-file', capture.path); }, 'sparkles', 'tangrow-text-button');
             setTooltip(organize, this.t('AI suggests where this capture goes. Nothing is written until you confirm.'));
             const distill = this.button(actions, 'Distill into cards', async () => { await this.host.runOrganizeTask('distill-cards', capture.path); }, 'layers', 'tangrow-text-button');
