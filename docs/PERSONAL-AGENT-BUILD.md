@@ -6,7 +6,7 @@
 
 **组合验收。** 在另一窗格排除来源，已经展开的授权预览、任务审批和失败回执应及时隐藏。重新勾选记忆或日志时，只在本地预览选中的来源。保存前重新核对，内容变化时回到确认。批量修改中任何一项失去授权，整组暂停展示和审批。恢复权限后重新检查，不能沿用旧窗口的批准。
 
-**证据与待验项。** 第 7 节区分原计划与 [#170](https://github.com/tangwz/tangrow/pull/170) 的分阶段记录。后续组合证据见[试用验收矩阵](BOT-TRIAL-MATRIX.md)、[跟进验收](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-FOLLOW-UP-ACCEPTANCE.md)和[主动准备与整理复验](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-PREPARATION-SOAK.md)。各记录只覆盖所列版本和场景。连接及格表仍为空，真实模型的答案质量、全天待机、实体输入法、系统读屏和跨设备同步仍需在组合版复验。
+**证据与待验项。** 第 7 节区分原计划与 [#170](https://github.com/tangwz/tangrow/pull/170) 的分阶段记录。后续组合证据见[试用验收矩阵](BOT-TRIAL-MATRIX.md)、[跟进验收](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-FOLLOW-UP-ACCEPTANCE.md)和[主动准备与整理复验](https://github.com/tangwz/tangrow/blob/4cc4117c23bafb4fadf16cc911d0fbb4ad4c0605/docs/BOT-PREPARATION-SOAK.md)。各记录只覆盖所列版本和场景。连接及格表自 2026-12-31 起列入 Claude Code 的 Opus，见[问答评测记录](BOT-EVAL-220.md)。其他连接的答案质量、全天待机、实体输入法、系统读屏和跨设备同步仍需在组合版复验。
 
 **阅读原计划。** 以下保留起草时的步骤、技术名称和当时的验收记录。先看[当前范围](PERSONAL-AGENT.md)和各项证据对应的提交，再使用原计划安排复验。
 

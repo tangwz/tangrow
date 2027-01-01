@@ -14,7 +14,7 @@ export function matchesRoute(c: Connection, grants: Authorization | null) {
   return c.id === grants?.connection && c.recipient === grants.recipient && c.model === grants.model;
 }
 
-export const passed: readonly Pick<Connection, 'id' | 'model'>[] = [];
+export const passed: readonly Pick<Connection, 'id' | 'model'>[] = [{ id: 'claude-code', model: 'opus' }];
 
 export function untested(connection: Connection) {
   return !passed.some(c => c.id === connection.id && c.model === connection.model);

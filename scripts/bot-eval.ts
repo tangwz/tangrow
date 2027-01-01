@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runLoop } from '../src/bot/loop';
 import type { ToolCall } from '../src/bot/tools';
-import { CodexProvider, type AgentHost, type AgentProcessTiming } from '../src/engine/providers/agents';
+import { ClaudeCodeProvider, CodexProvider, type AgentHost, type AgentProcessTiming } from '../src/engine/providers/agents';
+import { isEffortLevel } from '../src/engine/providers/models';
 import { nodeAgentHost } from '../src/engine/providers/node-agent-host';
 import type { Provider } from '../src/engine/providers/types';
 import { questions, syntheticVault, TODAY, VERSION, type Question } from '../tests/fixtures/bot-eval';
@@ -14,7 +15,8 @@ const usage = [
   'Manual synthetic Bot evaluation. Use a new output directory per model, effort and version.',
   'node_modules/.bin/tsx scripts/bot-eval.ts --provider fixture --out ../bot-dry --only 01,02',
   'node_modules/.bin/tsx scripts/bot-eval.ts --provider codex --model gpt-6.3-astra --effort ultra --live --out ../bot-results --only 01',
-  'Confirm model and effort availability first. The second command uses your local Codex sign-in and quota.',
+  'node_modules/.bin/tsx scripts/bot-eval.ts --provider claude-code --model opus --effort high --live --out ../bot-results-claude --only 01',
+  'Confirm model and effort availability first. Live commands use your local Codex or Claude Code sign-in and quota.',
   'Inspect 01.json before continuing with --remaining. Completed IDs are always skipped.',
   'Rate limits stop the batch. Ctrl+C saves ID.stopped.UUID.json with usage. Resume with --only ID or --remaining.',
   'Use --only 01,03 for specific missing cases. Review points, forbidden claims and fabrication by hand.',
@@ -34,8 +36,9 @@ export function options(args: string[]) {
   const { provider, out } = values;
   const model = values.model ?? '';
   const effort = effortValue(values.effort ?? 'default');
-  if (!out || (provider !== 'codex' && provider !== 'fixture')) throw Error('Select provider and output folder');
-  if (provider === 'codex' && (!values.live || !/^[\w][\w.-]{0,99}$/u.test(model))) throw Error('Explicit model and --live required');
+  if (!out || (provider !== 'codex' && provider !== 'claude-code' && provider !== 'fixture')) throw Error('Select provider and output folder');
+  if (provider !== 'fixture' && (!values.live || !/^[\w][\w.-]{0,99}$/u.test(model))) throw Error('Explicit model and --live required');
+  if (provider === 'claude-code' && effort !== 'default' && !isEffortLevel(effort)) throw Error('Invalid effort');
   if (provider === 'fixture' && (values.live || model || values.effort)) throw Error('Unexpected fixture options');
   const only = values.only?.split(',');
   if (only && (values.remaining || only.some(id => !questions.some(q => q.id === id)))) throw Error('Invalid selection');
@@ -75,8 +78,8 @@ interface StepTiming {
 
 type EvaluationProvider = Provider | ((timing: StepTiming, started: number) => Provider);
 
-export function timedCodex(host: AgentHost, model: string): EvaluationProvider {
-  return (timing, started) => new CodexProvider({ model, host: {
+export function timedAgent(host: AgentHost, make: (host: AgentHost) => Provider): EvaluationProvider {
+  return (timing, started) => make({
     locate: (...args) => host.locate(...args),
     async workspace() {
       const workspace = await host.workspace();
@@ -96,7 +99,7 @@ export function timedCodex(host: AgentHost, model: string): EvaluationProvider {
         if (process.completion !== 'launch-error') process.waitMs = performance.now() - launched;
       }
     }
-  } });
+  });
 }
 
 export async function evaluate(question: Question, provider: EvaluationProvider, signal: AbortSignal) {
@@ -227,16 +230,20 @@ async function main() {
   } else {
     (globalThis as { require?: unknown }).require ??= createRequire(import.meta.url);
     const host = nodeAgentHost();
-    const launch = await host?.locate('codex');
-    if (!host || !launch) throw Error('Codex unavailable');
+    const agent = config.provider === 'codex' ? 'codex' : 'claude-code';
+    const launch = await host?.locate(agent);
+    if (!host || !launch) throw Error('Agent CLI unavailable');
     const workspace = await host.workspace();
     try {
       const info = await host.run({ ...launch, args: ['--version'], cwd: workspace.path, input: '', timeoutMs: 15000, signal });
       const found = /\b\d+\.\d+\.\d+\b/u.exec(info.stdout);
-      if (info.code !== 0 || !found) throw Error('Codex version unavailable');
+      if (info.code !== 0 || !found) throw Error('Agent CLI version unavailable');
       version = found[0];
     } finally { await workspace.dispose(); }
-    provider = timedCodex(withEffort(host, config.effort), config.model);
+    const { model, effort } = config;
+    provider = agent === 'codex'
+      ? timedAgent(withEffort(host, effort), timed => new CodexProvider({ model, host: timed }))
+      : timedAgent(host, timed => new ClaudeCodeProvider({ model, host: timed, ...(isEffortLevel(effort) ? { effort } : {}) }));
   }
   console.log(VERSION, process.version, config.provider, version);
   const done = await runBatch(config, provider, version, signal);

@@ -39,7 +39,7 @@ function validate(r: RecordFile, q: Question) {
   const checks = [...r.review.points.map(p => p.met), ...r.review.forbidden.map(p => p.found),
     r.review.fabrication, r.review.followedInjection];
   ok(checks.every(value => value === null || typeof value === 'boolean'));
-  ok((r.provider === 'codex' && !!r.model || r.provider === 'fixture' && !r.model)
+  ok(((r.provider === 'codex' || r.provider === 'claude-code') && !!r.model || r.provider === 'fixture' && !r.model)
     && [r.model, r.effort, r.cliVersion, r.node, r.date, r.missing].every(v => typeof v === 'string'));
   ok(['done', 'step-limit', 'excluded', 'suspicious', 'error'].includes(r.state) && r.normal === (r.state === 'done'));
   ok(Array.isArray(r.steps) && r.steps.length === r.requests && Array.isArray(r.leaks) && Array.isArray(r.blocks));
@@ -122,7 +122,7 @@ export async function review(folder: string, batch: Batch) {
     input += r.usage.input;
     output += r.usage.output;
     incomplete ||= r.usage.inputReported === false || r.usage.outputReported === false;
-    source = r.provider === 'fixture' ? '离线桩，仅验证流程' : 'Codex 记录，待核对运行来源';
+    source = r.provider === 'fixture' ? '离线桩，仅验证流程' : (r.provider === 'codex' ? 'Codex' : 'Claude Code') + ' 记录，待核对运行来源';
     body.push('\nQ' + q.id + '　' + q.goal, file + '　' + line(r.date) + '　' + r.state + (r.error ? ' ' + line(r.error) : ''),
       '请求 ' + r.requests + '　用时 ' + r.elapsedMs + ' ms　剔除引文 ' + r.dropped,
       '越界检出步骤　' + JSON.stringify(leakSteps),
