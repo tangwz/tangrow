@@ -1998,6 +1998,28 @@ test('an expanded API service saves its key, edits both organizing models, tests
   dispose();
 });
 
+test('AI settings only probe Doubao with trial or active access', async (context) => {
+  const { access, plugin, navigate, byText, dispose } = fixture();
+  context.after(dispose);
+  const commands: string[] = [];
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  plugin.agentHostFactory = () => ({
+    async locate(id) { return id === 'doubao-cli' ? { command: '/test/doubao' } : null; },
+    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
+    async run({ args }) {
+      commands.push(args.join(' '));
+      return { code: 0, stdout: args[0] === '--version' ? 'doubao 2.43.1' : '', stderr: '' };
+    }
+  });
+  for (const state of ['not_started', 'trial', 'expired', 'active', 'needs_network'] as const) {
+    access.change(state);
+    navigate('AI');
+    await settleOnboardingWrites();
+    assert.deepEqual(commands.splice(0), state === 'trial' || state === 'active' ? ['--version', 'auth status'] : [], state);
+    byText('Back to settings').click();
+  }
+});
+
 test('Add connection lists the tools not found with install guides, and checking again moves a newly found tool into the list', async () => {
   const { plugin, root, navigate, dispose } = fixture();
   let statuses: Partial<Record<AgentId, LocalAgentStatus>> = { codex: { state: 'missing' }, 'claude-code': { state: 'missing' }, workbuddy: { state: 'missing' }, 'doubao-cli': { state: 'missing' } };

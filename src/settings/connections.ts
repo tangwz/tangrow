@@ -281,7 +281,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
 
   function recheck(): void {
     const kit = plugin.agentKit;
-    if (!kit || !plugin.localAgentIds.length) return;
+    // A CLI sign-in check can contact its service even without a model request.
+    if (!kit || !plugin.localAgentIds.length || !context.canEdit()) return;
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
@@ -486,6 +487,5 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   });
   context.syncs.push(() => refresh());
   draw();
-  // Opening settings checks local tools as before; a check never sends a model request.
   recheck();
 }
