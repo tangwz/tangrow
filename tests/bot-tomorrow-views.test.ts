@@ -231,7 +231,8 @@ for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('
     }
   };
   const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, page: () => undefined });
-  const bot = { briefs, authorized: () => true, preview: () => ({ loading: false }),
+  const preview = { loading: false };
+  const bot = { briefs, authorized: () => true, preview: () => preview,
     followUps: { tasks, actions, highlights: [], projects: [] } } as unknown as Bot;
   const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
     defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
@@ -266,6 +267,13 @@ for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('
     assert.equal(visible().length, 1);
     assert.ok(!visible()[0]!.attributes.role);
     assert.doesNotMatch(root.text, /Work\.md|Read\b/);
+    for (const loading of [true, false]) {
+      preview.loading = loading;
+      page.render();
+      assert.equal(root.text.includes('Loading the task index'), loading);
+      assert.equal(visible().length, 1);
+      assert.deepEqual(announcements, [message]);
+    }
     status.textContent = '';
     briefs.active = false;
     page.render();

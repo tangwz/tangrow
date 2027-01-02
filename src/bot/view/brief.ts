@@ -232,9 +232,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     lastAnswer(parent, bot.followUps, t, receipt, status);
     if (loading || pending) {
       note(parent, t('Loading the task index…')).setAttribute('role', 'status');
-      return;
     }
     if (expiryWarning) note(parent, expiryWarning);
+    if (loading || pending) return;
     if (page && drafts) {
       queueMicrotask(seen);
       if (bot.grants?.log) button(parent, t('Open today’s log'), async () => {
