@@ -422,6 +422,43 @@ test('a new task view remembers the superseded plan only for its own Bot session
   assert.ok(button(await view(port()), 'Review current version'));
 });
 
+test('mixed undo separates restored rows, approval conflicts and actual undo skips (#399)', () => {
+  const card = receipt('written', 'undone');
+  card.edits[0]!.restored = true;
+  const conflict = receipt('private').edits[0]!;
+  conflict.change.target = 'Private.md';
+  const skipped = receipt('edited').edits[0]!;
+  skipped.change.line = 3;
+  card.edits.push({ ...conflict, paused: true, reason: 'conflict' }, { ...skipped, skipped: true });
+  const root = new ViewElement();
+  renderTaskCards(asElement(root), t, taskHost({}), [card]);
+  const rows = root.querySelectorAll('.tangrow-bot-task-row');
+  assert.equal(rows.length, 2);
+  assert.match(rows[0]!.text, /Tasks\.md · 2 · Restored/);
+  assert.match(rows[0]!.text, /− - \[ \] Task written ⏳ 2026-12-28\n\+ - \[ \] Task written/);
+  assert.doesNotMatch(rows[0]!.text, /skipped/i);
+  assert.match(rows[1]!.text, /Tasks\.md · 4.*Undo skipped/s);
+  assert.doesNotMatch(rows[1]!.text, /Restored/);
+  assert.match(root.text, /Other changes not applied due to conflicts at approval: 1\./);
+  assert.doesNotMatch(root.text, /private/i);
+});
+
+for (const mixed of [false, true]) for (const count of [1, 2]) test(
+  `approval conflict summary hides task details: mixed=${mixed}, count=${count}`, () => {
+    const card = receipt('written', 'undone');
+    const conflicts = Array.from({ length: count }, (_, i) => ({
+      ...receipt('private' + i).edits[0]!, paused: true, reason: 'conflict' as const
+    }));
+    card.edits = mixed ? [...conflicts, ...card.edits] : conflicts;
+    const root = new ViewElement();
+    renderTaskCards(asElement(root), t, taskHost({}), [card]);
+    const summary = (mixed ? 'Other changes' : 'Changes') + ' not applied due to conflicts at approval: ' + count + '.';
+    assert.ok(root.text.endsWith(summary));
+    assert.equal(root.text.match(/conflicts at approval/g)?.length, 1);
+    assert.doesNotMatch(root.text, /private|skipped/i);
+    if (!mixed) assert.doesNotMatch(root.text, /Other changes|Tasks\.md|Restored/);
+  });
+
 for (const state of ['undoing', 'undone'] as const) test('paused task text stays hidden during ' + state, async () => {
   const card = receipt('written');
   const paused = receipt('unreadable').edits[0]!;
@@ -441,7 +478,8 @@ for (const state of ['undoing', 'undone'] as const) test('paused task text stays
   renderTaskCards(asElement(root), t, tasks, [{ ...card, state, undoable: state === 'undoing' }]);
   await next();
   assert.match(root.text, /Task written/);
-  assert.match(root.text, /Skipped/);
+  assert.match(root.text, /Other changes not applied due to conflicts at approval: 1\./);
+  assert.doesNotMatch(root.text, /skipped/i);
   assert.doesNotMatch(root.text, /Other\.md|Task unreadable|Review current version/);
   assert.equal(!!button(root, 'Undo'), state === 'undoing');
 });
