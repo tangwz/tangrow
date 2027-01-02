@@ -206,7 +206,7 @@ test('tomorrow alerts explain the reason in both languages, without offering app
   }
 });
 
-for (const timing of ['before', 'after']) test('brief retains a visible expiry warning when the receipt disappears ' + timing + ' undo rejects', async ctx => {
+for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('brief expiry warning follows the initiating receipt · ' + timing, async ctx => {
   const actions = new FollowActions();
   const last = { id: 'receipt', row: 'row', result: 'applied' } as const;
   actions.last = last;
@@ -214,12 +214,19 @@ for (const timing of ['before', 'after']) test('brief retains a visible expiry w
   let expired = false;
   const deadline = Date.now() + 60_000;
   const tasks = {
-    list: () => !actions.last ? [] : [{ id: actions.last.id, deadline, state: 'applied', tomorrow: expired ? 'expired' : 'confirmed',
+    list: () => !actions.last ? [] : [{ id: actions.last.id, deadline: actions.last.id === last.id ? deadline : deadline + 60_000,
+      state: 'applied', tomorrow: expired ? 'expired' : 'confirmed',
       undoable: !expired, edits: [{ change, restored: false }] }],
     async undo() {
       expired = true;
       ctx.mock.method(Date, 'now', () => deadline);
       if (timing === 'before') rollover();
+      if (timing.startsWith('switch')) {
+        expired = false;
+        actions.last = { ...last, id: 'B' };
+        page.render();
+        if (timing === 'switch then remove') rollover();
+      }
       throw Error('Expired');
     }
   };
@@ -236,9 +243,20 @@ for (const timing of ['before', 'after']) test('brief retains a visible expiry w
   try {
     await next();
     const status = root.querySelectorAll('.tangrow-bot-task-status')[0]!;
+    const announcements: string[] = [];
+    let value = '';
+    Object.defineProperty(status, 'textContent', { get: () => value, set(text: string) {
+      value = text;
+      if (text) announcements.push(text);
+    } });
     buttons(root, 'Undo')[0]!.click();
     await next();
     const message = 'The 7-day undo period has expired.';
+    if (timing.startsWith('switch')) {
+      assert.ok(!root.all().some(node => node !== status && node.textContent.includes(message)));
+      assert.deepEqual(announcements, []);
+      return;
+    }
     if (timing === 'after') {
       assert.equal(root.all().filter(node => node !== status && node.textContent.includes(message)).length, 1);
       rollover();
@@ -253,6 +271,7 @@ for (const timing of ['before', 'after']) test('brief retains a visible expiry w
     page.render();
     assert.equal(visible().length, 1);
     assert.equal(status.text, '');
+    assert.deepEqual(announcements, [message]);
     expired = false;
     actions.last = { ...last, id: 'new' };
     page.render();
