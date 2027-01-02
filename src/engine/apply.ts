@@ -309,6 +309,15 @@ function nextSeq(record: ChangeSetRecord): number {
   return max + 1;
 }
 
+// A missing target alone cannot distinguish a denied create from a note moved after creation.
+function deniedOpen(error: unknown, target: string) {
+  if (!error || typeof error !== 'object') return false;
+  const { code, syscall, path } = error as NodeJS.ErrnoException;
+  if (syscall !== 'open' || typeof path !== 'string' || !code || !['EACCES', 'EPERM', 'EBUSY', 'EROFS'].includes(code)) return false;
+  const normalized = path.replaceAll('\\', '/');
+  return normalized === target || normalized.endsWith('/' + target);
+}
+
 /** Executes or resumes a change set (steps 2–4). Safe to call again after any interruption. */
 export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, guard?: (() => boolean) | 'verify'): Promise<ApplySummary> {
   if (record.state !== 'applying') return summary(record);
@@ -432,6 +441,7 @@ export async function applyChangeSet(record: ChangeSetRecord, host: EngineHost, 
       // a write that can be recognized counts as done (an edit since then breaks the chain below, as in recovery),
       // so it keeps its undo information instead of being paused as an error.
       if (error instanceof WriteConflict || !alreadyApplied(host, record, change, await host.read(change.target))) {
+        ownerBot: if (guard && deniedOpen(error, change.target)) item.openDenied = true;
         await pause(error instanceof WriteConflict ? 'conflict' : 'error');
         continue;
       }
@@ -475,6 +485,7 @@ export function retryFailedItems(record: ChangeSetRecord): boolean {
     if (item.status === 'paused' && (item.pause === 'error' || item.pause === 'dependency')) {
       item.status = 'pending';
       delete item.pause;
+      delete item.openDenied;
       retried = true;
     }
   }

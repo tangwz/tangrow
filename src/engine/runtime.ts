@@ -21,7 +21,7 @@ import type { ModelTier } from './providers/presets';
 import type { Provider, ProviderUsage } from './providers/types';
 import type { ChangeSetRecord, ContextPlan, EngineHost } from './types';
 import { CHAT_USAGE_ID, completeUsage, monthlyUsage, readProposalUsage, summarizeUsage, usageAmounts, type UsageProviderId, type UsageRecord, type UsageSummary, type UsageTaskId, type UsageTotals } from './usage';
-import { reviewedChanges, type PileApproval } from './pile-approval';
+import { retryablePile, reviewedChanges, type PileApproval } from './pile-approval';
 import { checkedMemory, projectMove, type MemoryEdit } from './memory-patch';
 import { taskPatch, patchedContent } from './task-patch';
 import { bindTomorrowFile, planTomorrow, undoTomorrow, verifyTomorrow } from './follow-recovery';
@@ -896,6 +896,22 @@ export class EngineRuntime {
       return this.gated(async () => {
         const { proposal } = input.prepared;
         const valid = () => this.deps.canUse() && input.valid() && !proposalExpired(proposal, this.deps.now());
+        if (input.retry) {
+          const entry = this.changeSet(input.checkpoint);
+          if (!valid() || !entry || entry.source !== 'bot' || !this.ownDevice(entry)
+            || entry.proposalId !== proposal.id || entry.record.taskId !== proposal.taskId
+            || !['distill-cards', 'para-file'].includes(proposal.taskId) || !retryablePile(entry.record)
+            || entry.record.changes.length !== input.selected.length
+            || entry.record.changes.some(c => !input.selected.includes(c.id)
+              || !proposal.changes.some(original => original.id === c.id && original.target === c.target))) {
+            throw new Error('Invalid pile retry.');
+          }
+          const record = entry.record;
+          retryFailedItems(record);
+          await this.saveRecord(record);
+          const summary = await applyChangeSet(record, this.deps.host, valid);
+          return { changeSetId: record.id, summary };
+        }
         if (!valid() || this.runs.changeSets.some(entry => entry.record.id === input.checkpoint
           || (entry.proposalId === proposal.id && entry.record.changes.some(c => input.selected.includes(c.id))))) {
           throw new Error('This proposal is no longer available.');

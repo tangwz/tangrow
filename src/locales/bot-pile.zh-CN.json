@@ -35,6 +35,8 @@
   "An undone card must be drafted again.": "撤销后不能恢复，还想要这张卡片得重新起草。",
   "Edited cards kept: {n}.": "有 {n} 张你改过，没有撤。",
   "Changes were kept where the note had changed.": "笔记有变化，相关改动已保留。",
+  "Retry": "重试",
+  "Write paused. Check file permissions and locks, then retry the confirmed changes.": "写入已暂停。请检查文件权限或解除占用，再重试刚才确认的改动。",
   "Some changes are paused. Check the review before continuing.": "部分改动已暂停，请先检查确认记录。",
   "Could not confirm the change. Check the proposal and try again.": "没能确认这项改动，请检查提案后重试。",
   "Some changes could not be undone. Check the details.": "部分改动没能撤销，请点「看看」检查。",

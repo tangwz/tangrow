@@ -138,6 +138,8 @@ export type PauseReason = 'conflict' | 'source-changed' | 'dependency' | 'missin
 export interface ItemState {
   status: ItemStatus;
   pause?: PauseReason;
+  /** Opening this target failed before the write could start. */
+  openDenied?: true;
   /** Revision of the target right before this item was written. */
   before?: string | null;
   /** Predicted revision after a predictable write. */

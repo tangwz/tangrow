@@ -1,4 +1,5 @@
 // Only the selected changes cross from the device-local preview into engine history.
+import type { ChangeSetRecord } from './types';
 import type { EngineRuntime } from './runtime';
 import type { prepareBackgroundProposal } from './background-organize';
 import { withNeeds } from './registry';
@@ -11,6 +12,7 @@ export interface PileApproval {
   selected: string[];
   edits: Array<{ id: string; body: string } | { id: string; text: string }>;
   checkpoint: string;
+  retry?: boolean;
   valid(): boolean;
 }
 
@@ -55,6 +57,12 @@ export function reviewedChanges(input: PileApproval, host: ValidationHost) {
   return { ...proposal, changes: fixed };
 }
 
+export function retryablePile(record: ChangeSetRecord) {
+  const items = Object.values(record.items);
+  return record.state === 'applied' && items.some(item => item.pause === 'error')
+    && items.every(item => item.status === 'paused' && (item.pause === 'dependency' || (item.pause === 'error' && item.openDenied)));
+}
+
 /** Keep card receipts and undo on the same device and in the same history as approval. */
 export function pileHistory(engine: Pick<EngineRuntime, 'changeSet' | 'ownDevice' | 'undoable' | 'undo'>) {
   const localPile = (id: string) => {
@@ -71,7 +79,7 @@ export function pileHistory(engine: Pick<EngineRuntime, 'changeSet' | 'ownDevice
       const items = Object.entries(record.items);
       const undo: 'kept' | 'undone' | undefined = record.state === 'undone'
         ? items.some(([, item]) => item.undo === 'skipped') ? 'kept' : 'undone' : undefined;
-      return { proposalId, result: { changeSetId: id, summary: {
+      return { proposalId, result: { changeSetId: id, retryable: retryablePile(record), summary: {
         done: items.filter(([, item]) => item.status === 'done').map(([key]) => key),
         paused: items.filter(([, item]) => item.status === 'paused').map(([id]) => ({ id }))
       } }, undo };
