@@ -33,6 +33,7 @@ export function readItem(value: unknown): ItemState | null {
   }
   return {
     status: value.status as ItemStatus,
+    ...(value.openDenied === true ? { openDenied: true as const } : {}),
     ...(value.pause !== undefined ? { pause: value.pause as PauseReason } : {}),
     ...(value.before !== undefined ? { before: value.before as string | null } : {}),
     ...(value.predicted !== undefined ? { predicted: value.predicted } : {}),

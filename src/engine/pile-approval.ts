@@ -60,7 +60,7 @@ export function reviewedChanges(input: PileApproval, host: ValidationHost) {
 export function retryablePile(record: ChangeSetRecord) {
   const items = Object.values(record.items);
   return record.state === 'applied' && items.some(item => item.pause === 'error')
-    && items.every(item => item.status === 'paused' && (item.pause === 'error' || item.pause === 'dependency'));
+    && items.every(item => item.status === 'paused' && (item.pause === 'dependency' || (item.pause === 'error' && item.openDenied)));
 }
 
 /** Keep card receipts and undo on the same device and in the same history as approval. */

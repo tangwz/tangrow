@@ -684,6 +684,12 @@ test('the current day receipt survives restart and moves off the main thread the
   b.stop();
 });
 
+function denied(path: string) {
+  return Object.assign(new Error('Locked'), {
+    code: path.startsWith('Cards/') ? 'EPERM' : 'EBUSY', syscall: 'open', path: 'C:\\Vault\\' + path.replaceAll('/', '\\')
+  });
+}
+
 for (const kind of ['card', 'filing'] as const) test(kind + ' write failure retries the same approved checkpoint after restart', async () => {
   const f = await fixture();
   const bot = await f.start();
@@ -697,7 +703,7 @@ for (const kind of ['card', 'filing'] as const) test(kind + ' write failure retr
   if (item.kind === 'filing') pile.choose(item, item.rows[0]!, true);
   const method = kind === 'card' ? 'create' : 'processFrontMatter';
   const original = f.engineHost[method];
-  f.engineHost[method] = async () => { throw new Error('Locked'); };
+  f.engineHost[method] = async (path: string) => { throw denied(path); };
   const attempts: string[] = [];
   const apply = f.port.apply;
   f.port.apply = input => { attempts.push(input.checkpoint); return apply(input); };
@@ -742,7 +748,7 @@ test('retry rejects stale approvals and changed sources; skip advances durably w
   const pile = a.piles.screens[0]!.pile;
   const stale = b.piles.screens[0]!.pile;
   let writes = 0;
-  f.engineHost.create = async () => { writes++; throw new Error('Locked'); };
+  f.engineHost.create = async path => { writes++; throw denied(path); };
   await pile.decide(pile.current!, true);
   await stale.decide(stale.current!, true);
   assert.equal(stale.error, 'decision');
@@ -783,7 +789,7 @@ test('retry rechecks the target and consent before writing', async () => {
     const f = await fixture();
     const pile = (await f.start()).piles.screens[0]!.pile;
     const create = f.engineHost.create;
-    f.engineHost.create = async () => { throw new Error('Locked'); };
+    f.engineHost.create = async path => { throw denied(path); };
     await pile.decide(pile.current!, true);
     assert.ok(pile.retryCheckpoint);
     f.engineHost.create = create;
@@ -795,5 +801,33 @@ test('retry rechecks the target and consent before writing', async () => {
     assert.equal(pile.receipts.length, 0);
     if (mode === 'conflict') assert.equal(pile.retryCheckpoint, undefined);
     else assert.equal(pile.available, false);
+  }
+});
+
+test('a card moved before create threw is not retried, even without a rename notification', async () => {
+  for (const notify of [false, true]) {
+    const f = await fixture();
+    const bot = await f.start();
+    const pile = bot.piles.screens[0]!.pile;
+    const path = 'Cards/Alpha.md';
+    const moved = 'Cards/Moved.md';
+    const create = f.app.vault.create.bind(f.app.vault);
+    f.app.vault.create = async (...args) => {
+      const file = await create(...args);
+      await f.app.vault.rename(file, moved);
+      throw new Error('Lost acknowledgement');
+    };
+    await pile.decide(pile.current!, true);
+    f.app.vault.create = create;
+    bot.stop();
+    if (notify) await f.restart().renamed(path, moved);
+    f.restart();
+    const restored = (await f.start()).piles.screens[0]!.pile;
+    if (restored.retryCheckpoint) await restored.decide(restored.current!, true);
+    assert.equal(await f.engineHost.read(path), null);
+    assert.ok(await f.engineHost.read(moved));
+    assert.equal(pile.retryCheckpoint, undefined);
+    assert.equal(restored.retryCheckpoint, undefined);
+    assert.equal(restored.error, 'paused');
   }
 });
