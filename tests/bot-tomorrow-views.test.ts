@@ -203,6 +203,16 @@ for (const source of ['main', 'brief']) for (const outcome of [
           assert.match(view.text, /2026-12-26 → 2026-12-01/u);
           assert.equal(buttons(view, 'Undo').length, 0);
         }
+        if (source === 'brief') {
+          const previous = tasks.list()[0]!;
+          const nextReceipt: TaskCard = { ...previous, id: 'next', state: 'applied', undoable: true,
+            edits: previous.edits.map(edit => ({ ...edit, restored: false })) };
+          ctx.mock.method(tasks, 'list', () => [previous, nextReceipt]);
+          actions.last = { id: nextReceipt.id, row: 'next', result: 'applied' };
+          page.render();
+          assert.equal(buttons(brief, 'Undo').length, 1);
+          assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
+        }
       }
       assert.equal(navigated, false);
     } finally { page.destroy(); thread.destroy(); }
@@ -231,6 +241,95 @@ test('tomorrow alerts explain the reason in both languages, without offering app
       assert.deepEqual(root.querySelectorAll('button'), []);
     }
   }
+});
+
+for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('brief expiry warning follows the initiating receipt · ' + timing, async ctx => {
+  const actions = new FollowActions();
+  const last = { id: 'receipt', row: 'row', result: 'applied' } as const;
+  actions.last = last;
+  const change = { target: 'Work.md', line: 1, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
+  let expired = false;
+  const deadline = Date.now() + 60_000;
+  const tasks = {
+    list: () => !actions.last ? [] : [{ id: actions.last.id, deadline: actions.last.id === last.id ? deadline : deadline + 60_000,
+      state: 'applied', tomorrow: expired ? 'expired' : 'confirmed',
+      undoable: !expired, edits: [{ change, restored: false }] }],
+    async undo() {
+      expired = true;
+      ctx.mock.method(Date, 'now', () => deadline);
+      if (timing === 'before') rollover();
+      if (timing.startsWith('switch')) {
+        expired = false;
+        actions.last = { ...last, id: 'B' };
+        page.render();
+        if (timing === 'switch then remove') rollover();
+      }
+      throw Error('Expired');
+    }
+  };
+  const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, page: () => undefined });
+  const preview = { loading: false };
+  const bot = { briefs, authorized: () => true, preview: () => preview,
+    followUps: { tasks, actions, highlights: [], projects: [] } } as unknown as Bot;
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
+  const page = results(element(root), bot, t, () => {}, false);
+  function rollover() {
+    actions.last = undefined;
+    page.render();
+  }
+  try {
+    await next();
+    const status = root.querySelectorAll('.tangrow-bot-task-status')[0]!;
+    const announcements: string[] = [];
+    let value = '';
+    Object.defineProperty(status, 'textContent', { get: () => value, set(text: string) {
+      value = text;
+      if (text) announcements.push(text);
+    } });
+    buttons(root, 'Undo')[0]!.click();
+    await next();
+    const message = 'The 7-day undo period has expired.';
+    if (timing.startsWith('switch')) {
+      assert.ok(!root.all().some(node => node !== status && node.textContent.includes(message)));
+      assert.deepEqual(announcements, []);
+      return;
+    }
+    if (timing === 'after') {
+      assert.equal(root.all().filter(node => node !== status && node.textContent.includes(message)).length, 1);
+      rollover();
+    }
+    assert.equal(status.text, message);
+    const visible = () => root.all().filter(node => node !== status && node.textContent === message);
+    assert.equal(visible().length, 1);
+    assert.ok(!visible()[0]!.attributes.role);
+    assert.doesNotMatch(root.text, /Work\.md|Read\b/);
+    for (const loading of [true, false]) {
+      preview.loading = loading;
+      page.render();
+      assert.equal(root.text.includes('Loading the task index'), loading);
+      assert.equal(visible().length, 1);
+      assert.deepEqual(announcements, [message]);
+    }
+    briefs.active = false;
+    page.render();
+    assert.equal(visible().length, 1);
+    assert.equal(status.text, message);
+    assert.deepEqual(announcements, [message]);
+    expired = false;
+    actions.last = { ...last, id: 'new' };
+    page.render();
+    assert.equal(visible().length, 0);
+    assert.equal(status.text, '');
+    expired = true;
+    page.render();
+    assert.equal(status.text, message);
+    preview.loading = true;
+    page.render();
+    assert.deepEqual(announcements, [message, message]);
+    rollover();
+    assert.equal(visible().length, 0);
+  } finally { page.destroy(); }
 });
 
 test('a receipt that offers no undo names the note and line to check', async () => {

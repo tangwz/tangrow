@@ -3,6 +3,7 @@ import type { TaskCard } from '../../engine/task-review';
 import type { TaskCards } from '../host';
 import type { FollowUps } from '../follow-up';
 import { button, note } from './controls';
+import { briefUndo } from './brief-undo';
 import type { Translate } from './labels';
 
 export function planText(t: Translate, path: string, line: number, from: string | undefined, day: string | undefined, due?: string) {
@@ -104,6 +105,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
+    const owner = briefUndo(status);
     if (status) status.textContent = '';
     let result: UndoResult | undefined;
     state.pending++;
@@ -117,6 +119,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
       state.progress = undefined;
     }
     state.announced = updated?.tomorrow;
+    if (owner && owner !== briefUndo(status)) return;
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status);
     if (result) {
@@ -131,9 +134,14 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     // Planning failures keep their alert. A previous conflict is not this attempt's result.
     const reason = updated?.tomorrow;
     if (reason && reason !== 'confirmed' && !undoOutcome(reason)) return;
-    const message = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline ? failure(t, 'expired')
+    const expired = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline;
+    const message = expired ? failure(t, 'expired')
       : conflict(reason) ? t('Action failed. Check the task and try again.') : failure(t, 'unavailable');
     if (status) status.textContent = message;
+    if (expired && owner) {
+      owner.expired = message;
+      owner.render();
+    }
     if (reason === 'expired' || reason === 'unavailable') return;
     const warning = note(card, message);
     if (!status) warning.setAttribute('role', 'alert');
