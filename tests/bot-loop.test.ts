@@ -397,13 +397,16 @@ test('citation retry uses the clock for relative deadlines but not date lookup o
     'How many days until B is due?', 'How long before B is due?', 'What is due in four days?', 'What is due in twenty-one days?',
     'Which tasks are past due as of the current date?', 'Which tasks are past due?', 'What is the current date?',
     'Is B due yet?', 'Which tasks are due soon?', 'Which tasks are not yet due?', 'Has the deadline passed?',
-    'Which tasks have expired?', 'Which deadlines are approaching?', 'Is B overdue?'
+    'Which tasks have expired?', 'Which deadlines are approaching?', 'Is B overdue?',
+    'Has B reached its deadline?', 'Have we passed the due date?', 'Is B due?', 'Which tasks are due?', 'What is due?'
   ];
   for (const goal of relative) {
     assert.match(await request(goal, '2026-12-26'), /^Today is 2026-12-26\./, goal);
     assert.match(await request(goal, '2026-12-28'), /^Today is 2026-12-28\./, goal);
   }
   const factual = [
+    'List when each task is due.', 'Show the date B is due.', 'What is the amount due?', 'Which day is B due?',
+    'Show when the payments are due.', 'List the balances due.', 'What time is B due?',
     'What was the peak current?', 'What current did B draw?', 'What was the current density?', 'What caused the ocean current?',
     'What was the failure due to?', 'Was the spike due to retries?', 'When is B due?', 'What is the due date for B?', 'What date is B due?',
     '峰值电流是多少？', '峰值发生在什么时间？', 'B 的到期日是哪天？', 'B 什么时候到期？', '列出任务的截止日期。'
@@ -574,6 +577,30 @@ test('a citation retry cannot drop all evidence or cite a different value from t
     assert.equal(result.requests, 4);
     if (evidence[0]?.quote === 'B: 2.5') assert.equal(result.state, 'done');
     else assert.deepEqual([result.error, result.blocks], ['invalid-output', []]);
+  }
+});
+
+test('a retry cannot transfer a cited value between subjects or pool values from unrelated quotes', async () => {
+  for (const [a, b, wrong] of [
+    ['Plan A takes 32 days.', 'Plan B takes 19 days.', 'Plan B takes 32 days.'],
+    ['North shipped 48 units.', 'South shipped 73 units.', 'South shipped 48 units.'],
+    ['甲组用了 12 小时。', '乙组用了 7 小时。', '乙组用了 12 小时。']
+  ] as const) {
+    const run = async (text: string, ...quotes: string[]) => {
+      const f = fixture();
+      f.scope.selected = [agenda];
+      f.files.set(agenda, a + '\n' + b);
+      const miss = look(search('absent'));
+      return f.run(miss, miss, finish({ note: 'N1', quote: 'wrong' }), {
+        action: 'finish', complete: true, blocks: [{ text, evidence: quotes.map(quote => ({ note: 'N1', quote })) }]
+      });
+    };
+    for (const result of [await run(wrong, a), await run(wrong, a, b), await run(wrong, a + '\n' + b),
+      await run(b + '\n' + wrong, b, a)]) {
+      assert.deepEqual([result.requests, result.error, result.blocks], [4, 'invalid-output', []]);
+    }
+    assert.equal((await run(b, b)).blocks[0]?.text, b);
+    assert.equal((await run(a + '\n' + b, a, b)).blocks[0]?.text, a + '\n' + b);
   }
 });
 

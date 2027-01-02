@@ -13,7 +13,15 @@ function asksDeadlineStatus(goal: string) {
     || /(?:到期|截止)(?:了|[吗嗎]|[没沒]有)|(?:截止日期|期限)(?:已[经經]?)?[过過]/u.test(goal)
     || /\b(?:overdue|expired|expiring|past[ -]due|due (?:yet|soon|already)|(?:already|yet|still|almost|not) due)\b/i.test(goal)
     || /\b(?:deadlines?|due dates?) (?:have |has |are |is )?(?:passed|approaching|near|past)\b/i.test(goal)
-    || /^(?:is|are|which|what|list|show)\b(?!\s+(?:date|day|time)\b).*\bdue\s*[?.!]*$/i.test(goal.trim());
+    || /\b(?:reached|passed|missed)\s+(?:\w+\s+)?(?:deadlines?|due dates?)\b/i.test(goal)
+    || asksDueStatus(goal.trim());
+}
+
+function asksDueStatus(question: string) {
+  if (/\b(?:when|date|day|time)\b/i.test(question)) return false;
+  return /^(?:is|are)\s+.+\s+due[?.!]*$/i.test(question)
+    || /^(?:which|what)\b.*\b(?:is|are)\s+due[?.!]*$/i.test(question)
+    || /^(?:list|show)\s+(?:the\s+)?(?:tasks|items|payments|assignments)\s+due[?.!]*$/i.test(question);
 }
 
 // The lookup clock can be mistaken for a date in the note on a body-only retry.
@@ -56,17 +64,54 @@ function paragraphText(inlines: Inline[]) {
 function renderedText(text: string) {
   return parseSafeMarkdown(text, () => null).flatMap(part => {
     if (part.kind === 'code') return [part.text];
-    if (part.kind === 'table') return [...part.header, ...part.rows.flat()].map(inlineText);
+    if (part.kind === 'table') return [part.header, ...part.rows].map(row => row.map(inlineText).join(' | '));
     if (part.kind === 'list') return part.items.map(inlineText);
     return [paragraphText(part.inlines)];
   }).join('\n');
 }
 
+const values = (text: string): string[] => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
+const statement = (text: string) => text.trim().replace(/\s+/gu, ' ').replace(/[.。]$/u, '');
+
+// Only project a single value into a labelled list or table. Never join a subject
+// from one quote to a value from another, even within the same note.
+function labelledValue(line: string, quote: string) {
+  const numbers = values(quote);
+  const claims = values(line);
+  if (numbers.length !== 1 || claims.length !== 1 || claims[0] !== numbers[0]) return false;
+  const cells = line.split(/\s*\|\s*/u);
+  const [subject, value] = cells;
+  if (cells.length === 2 && subject && value && quote.startsWith(subject + ' ') && quote.endsWith(' ' + value)) {
+    const omitted = quote.slice(subject.length, -value.length).trim();
+    return !omitted || /^[a-z]+$/u.test(omitted);
+  }
+
+  // Translated labels can retain a standalone identifier across scripts.
+  const labels = quote.match(/\b[A-Z]+\b/g) ?? [];
+  const label = labels[0];
+  if (!label || labels.length !== 1 || /\p{Script=Han}/u.test(quote) || !/\p{Script=Han}/u.test(line)) return false;
+  const words = line.match(/\p{Script=Latin}+/gu) ?? [];
+  return words.length === 1 && words[0] === label && (cells.length === 1 || cells.length === 2 && cells.includes(label));
+}
+
 function unsupportedRetry(block: ResultBlock, text: string) {
   if (!block.evidence.length) return true;
-  const values = (text: string) => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
-  const cited = new Set(block.evidence.flatMap(source => values(source.quote)));
-  return values(text).some(value => !cited.has(value));
+  const quotes = block.evidence.map(source => statement(source.quote));
+  const lines = text.split('\n').map(statement).filter(Boolean);
+  if (quotes.includes(statement(text))) return false;
+  if (!values(text).length) return false;
+  const only = quotes.length === 1 ? quotes[0] : undefined;
+  const repeated = only && lines.includes(only);
+  return lines.some(line => {
+    if (quotes.includes(line)) return false;
+    const numbers = values(line);
+    if (!numbers.length) return !line.includes('|');
+    if (!only) return true;
+    // A repeated amount may be shown separately alongside its complete cited statement.
+    if (repeated && numbers.length === 1 && values(only).includes(numbers[0]!) && line.startsWith(numbers[0]!)
+      && (only.endsWith(' ' + line) || /^[\d.:]+ \(\p{Ll}+\)$/u.test(line))) return false;
+    return !labelledValue(line, only);
+  });
 }
 
 export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale'], guidance: string) {
