@@ -194,6 +194,7 @@ test('a paused decision does not hide a written card or claim the whole review s
   const source = Object.assign(new EventTarget(), { todayReview: pile });
   const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
   assert.match(root.text, /Some changes are paused/);
+  assert.doesNotMatch(root.text, /Captures filed/);
   assert.doesNotMatch(root.text, /Yesterday’s notes are ready/);
   root.all().find(e => e.text === 'See details')!.click();
   assert.match(root.text, /Cards\/Limits.md/);
@@ -205,6 +206,30 @@ test('a paused decision does not hide a written card or claim the whole review s
   });
   assert.ok(!host.exists('Cards/Limits.md'));
   assert.match(root.text, /All changes undone/);
+  off();
+});
+
+test('a blocked capture mark leaves only the confirmed card in the main summary', async () => {
+  const { pile, host } = await setup();
+  await pile.decide(pile.current!, true);
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  const capture = filing.rows[1]!;
+  const before = await host.read(capture.path);
+  pile.choose(filing, capture, true);
+  host.processFrontMatter = async () => false;
+  await pile.decide(filing, true);
+  assert.equal(await host.read(capture.path), before);
+  assert.equal(pile.error, 'paused');
+  assert.deepEqual(pile.receipts.map(row => row.kind), ['card']);
+  const root = receiptRoot();
+  const source = Object.assign(new EventTarget(), { todayReview: pile });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'zh-CN');
+  assert.match(root.text, /部分改动已暂停/);
+  assert.doesNotMatch(root.text, /速记|都有了去处|昨天的笔记理好了/);
+  assert.match(root.text, /新建了 1 张卡片。/);
+  assert.deepEqual(root.querySelectorAll('button').map(e => e.text), ['看看', '撤销']);
   off();
 });
 

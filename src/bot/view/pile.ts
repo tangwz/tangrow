@@ -73,8 +73,9 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       else if (filing?.state === 'undone') line(t('New cards: {cards}. Filing undone.', { cards: remaining }));
       else if (filing?.state === 'kept') line(t('New cards: {cards}. Some filing changes were kept.', { cards: remaining }));
       else if (filing?.partialWrites) line(t('New cards: {cards}. Filing partially applied. Changes: {n}.', { cards: remaining, n: filing.partialWrites }));
-      else line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.',
-        { cards: remaining, notes: filing?.count ?? 0 }));
+      else if (!filing) line(t('New cards: {cards}.', { cards: remaining }));
+      else line(t(filing.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.',
+        { cards: remaining, notes: filing.count }));
       const bar = actions();
       const see = button(bar, t('See details'), () => { details = !details; render(); });
       see.setAttribute('aria-expanded', String(details));

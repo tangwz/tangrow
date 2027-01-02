@@ -34,6 +34,7 @@
   "See details": "看看",
   "Undo": "撤销",
   "Undo {title}": "撤销 {title}",
+  "New cards: {cards}.": "新建了 {cards} 张卡片。",
   "New cards: {cards}. Captures filed: {notes}.": "新建了 {cards} 张卡片，{notes} 条速记都有了去处。",
   "New cards: {cards}. Notes filed: {notes}.": "新建了 {cards} 张卡片，整理了 {notes} 篇笔记。",
   "No changes made.": "没有写入。",
