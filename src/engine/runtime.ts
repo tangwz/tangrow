@@ -231,7 +231,7 @@ export class EngineRuntime {
     });
     ownerBot: this.hasAssignment = id => {
       const saved = history(this.runs, this.deps.device(), this.deps.now, () => this.deps.persist('bot')).find(id);
-      return !!saved && !saved.reverted;
+      return !!saved && !saved.reverted && saved.overviewCreated !== null;
     };
   }
 
@@ -775,6 +775,8 @@ export class EngineRuntime {
       const request = clone(action);
       return this.gated(async () => {
         const receipts = history(this.runs, this.deps.device(), this.deps.now, () => this.deps.persist('bot'));
+        // Legacy append reservations cannot distinguish a failed write from a reinserted row.
+        if (request.kind === 'check-undo' && request.patch.append) await receipts.finish(request);
         await applyAssignment(this.deps.host, request, dest, () => this.deps.canUse() && allowed(), settle, receipts.authorize);
         await receipts.finish(request);
       });

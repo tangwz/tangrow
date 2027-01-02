@@ -11,6 +11,7 @@ import type { EngineRuntime as RuntimeClass, EngineRuntimeDeps } from '../src/en
 import type { createEchoTask as CreateEchoTask, selectEchoContext as SelectEchoContext } from '../src/engine/tasks/dev-echo';
 import type { applyChangeSet as ApplyChangeSet, prepareChangeSet as PrepareChangeSet, undoChangeSet as UndoChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
+import { appendPatch, applyAssignment } from '../src/engine/assignment';
 import { projectIdUndo, projectNoteWithId } from '../src/engine/project-note';
 import { formatManagedBlock, readManagedBlock } from '../src/engine/managed-block';
 import { PROPOSAL_TTL_MS } from '../src/engine/runs';
@@ -72,6 +73,76 @@ function setup() {
   const host = new harness.ObsidianEngineHost(app as never, async (record) => { records.push(structuredClone(record)); });
   return { app, host, records };
 }
+
+test('undoing an appended assignment never flushes a stale overview editor over newer disk text', async () => {
+  for (const timing of ['before', 'after read', 'after process', 'clean']) {
+    const { app, host } = setup();
+    host.allowTaskEdit = () => true;
+    const dest = { overview: 'Work/Tasks.md', inbox: 'Inbox', tag: 'bot' };
+    const patch = appendPatch(dest.overview, null, 'outline', dest.tag);
+    const file = app.vault.seedFile(dest.overview, patch.after + '\n');
+    const view = openEditor(app, file);
+    if (timing === 'before') file.content += 'Manual note';
+    if (timing === 'after read') {
+      const read = app.vault.read.bind(app.vault);
+      app.vault.read = async target => {
+        const text = await read(target);
+        app.vault.read = read;
+        file.content += 'Manual note';
+        return text;
+      };
+    }
+    const undo = () => applyAssignment(host, { kind: 'undo', patch }, dest, () => true, async () => {
+      if (timing === 'after process') file.content += 'Manual note';
+    });
+    if (timing === 'clean') await undo();
+    else await assert.rejects(undo());
+    const expected = timing === 'before' || timing === 'after read' ? patch.after + '\n' : '';
+    assert.equal(view.getViewData(), expected);
+    assert.equal(file.content, expected + (timing === 'clean' ? '' : 'Manual note'));
+  }
+});
+
+test('assignment undo preserves a same-content replacement and late edits', async () => {
+  for (const change of ['replacement', 'replacement after reload', 'late edit', 'unchanged after reload']) {
+    const { app: { vault }, host } = setup();
+    host.allowTaskEdit = () => true;
+    const dest = { overview: 'Work/Tasks.md', inbox: 'Inbox', tag: 'bot' };
+    const patch = appendPatch(dest.overview, null, 'outline', dest.tag);
+    const runtime = new harness.EngineRuntime({
+      host, now: Date.now, id: () => crypto.randomUUID(), device: () => 'here', locale: () => 'en',
+      canUse: () => true, notify() {}, persist: async () => {}
+    });
+    const receipt = crypto.randomUUID();
+    await runtime.assignment({ kind: 'start', patch, snapshot: null, receipt }, dest, () => true);
+    const file = vault.getAbstractFileByPath(dest.overview);
+    assert.ok(file instanceof harness.TFile);
+    const undo = () => runtime.assignment({ kind: 'undo', patch, receipt }, dest, () => true);
+    if (change.endsWith('after reload')) runtime.load(runtime.toJSON());
+    if (change.startsWith('replacement')) {
+      await vault.delete(file);
+      const replacement = vault.seedFile(dest.overview, file.content);
+      replacement.stat.ctime = file.stat.ctime + (change === 'replacement' ? 0 : 1);
+      await assert.rejects(undo());
+      assert.equal(vault.getAbstractFileByPath(dest.overview), replacement);
+      assert.equal(replacement.content, file.content);
+    } else if (change === 'unchanged after reload') {
+      await undo();
+      assert.equal(file.content, '');
+    } else {
+      const read = vault.read.bind(vault);
+      let reads = 0;
+      vault.read = async target => {
+        const text = await read(target);
+        if (++reads === 2) target.content += 'Manual note';
+        return text;
+      };
+      await assert.rejects(undo());
+      assert.equal(file.content, patch.after + '\nManual note');
+    }
+    assert.deepEqual(vault.trashedPaths, []);
+  }
+});
 
 function openEditor(app: ReturnType<typeof harness.createMockApp>, file: MockFile, buffer = file.content): MockMarkdownView {
   const view = new harness.MarkdownView();

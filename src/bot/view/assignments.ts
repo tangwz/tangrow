@@ -6,7 +6,7 @@ import { relayCard, stepLabel } from './relay';
 import { collected, type Row } from '../../engine/assignment';
 import type { Draft } from '../drafts';
 import type { Bot } from '../entry';
-import { button, check, disclosure, note, assignmentAccess, folderReceipt } from './controls';
+import { button, check, disclosure, note, assignmentAccess, folderReceipt, overviewUndoNote } from './controls';
 import type { Translate } from './labels';
 import type { ViewHost } from '../host';
 
@@ -102,6 +102,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (before) parent.createEl('pre', { text: before });
       if (before !== patch.after) parent.createEl('pre', { text: '+ ' + patch.after });
       else note(parent, t('Task line unchanged'));
+      if (!resume) overviewUndoNote(parent, patch, t);
       if (!patch.append && before !== patch.after) note(parent, t('Only add the tag. No new task.'));
       if (row && !resume && !kind && goal !== row.original) button(parent, t('Not this task'), () => card(goal));
       const submit = async (lookup: boolean) => {
@@ -311,9 +312,10 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     if (item.preparation) button(parent, t('Skip this task'), async () => {
       try { await service.mark(item, true); list(); } catch { fail(); }
     });
-    if (item.patch.original !== item.patch.after && service.canUndo(item)) button(parent, t('Undo'), async () => {
-      await write(() => service.undo(item));
-    });
+    if (item.patch.original !== item.patch.after && service.canUndo(item)) {
+      overviewUndoNote(parent, item.patch, t);
+      button(parent, t('Undo'), () => write(() => service.undo(item)));
+    }
   }
   function list() {
     reset();

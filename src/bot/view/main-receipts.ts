@@ -4,7 +4,7 @@ import type { Bot } from '../entry';
 import type { ViewHost } from '../host';
 import type { MemoryPage } from '../memory';
 import { rules } from '../../engine/memory-patch';
-import { button, note } from './controls';
+import { button, note, overviewUndoNote } from './controls';
 import type { Translate } from './labels';
 import { memoryReceipt, unlinkPreview } from './memory-receipt';
 
@@ -93,6 +93,7 @@ function assignments(root: HTMLElement, bot: Bot, host: ViewHost, t: Translate, 
       if (!filed || !output) {
         note(card, patch.append ? t('Added to task overview') : '+ #' + patch.tag);
         if (patch.append) note(card, patch.after);
+        overviewUndoNote(card, patch, t);
         button(card, t('Undo'), undo);
         continue;
       }
