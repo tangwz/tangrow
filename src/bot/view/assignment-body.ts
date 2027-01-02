@@ -21,6 +21,7 @@ export function showDraft(parent: HTMLElement, host: ViewHost, t: Translate, dra
     for (const { path, quote, line } of block.evidence)
       button(parent, path, () => host.revealSource(path, quote, line));
   }
+  if (result.dropped) note(parent, t('Unverified quotes removed · {count}', { count: result.dropped }));
   if (draft.state === 'returned' || draft.state === 'filed') whenSeen(paragraphs, trial, { kind: 'openDraft', id: draft.id, returnedAt: draft.returnedAt, revisions: draft.changes.length });
   if (timedOut) note(parent, t(MODEL_TIMEOUT_MESSAGE)).setAttribute('role', 'status');
   if (requestFailed) note(parent, t(timedOut

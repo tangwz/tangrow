@@ -25,8 +25,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   let waiting: { id: string; refresh: (item: Draft) => void } | undefined;
   const reset = () => { indicators = []; relaySlots.length = 0; waiting = undefined; listing = false; parent.empty(); return ++revision; };
   const fail = () => note(parent, t('Check the task, access and destination again. A created note may remain.')).setAttribute('role', 'alert');
-  function input(value: string) {
-    const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': t('What should I prepare?') } });
+  function input(value: string, label?: string) {
+    if (label) parent.createEl('div', { cls: 'tangrow-bot-field-label', text: label });
+    const el = parent.createEl('textarea', { attr: { rows: '2', 'aria-label': label ?? t('What should I prepare?') } });
     el.value = value;
     return el;
   }
@@ -96,6 +97,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
       if (plan.priorText) {
         disclosure(parent, t('Previous draft and sources'), [plan.priorText, ...plan.priorPaths], '');
         check(parent, t('Send this draft again after checking source access'), false, on => { includeDraft = on; });
+        note(parent, t('Unchecked, Bot cannot see the previous draft and writes a new one.'));
       }
       const before = resume ? patch.after : patch.original;
       note(parent, patch.path + ' · ' + (patch.append && !resume ? t('End of task overview') : patch.line + 1));
@@ -306,7 +308,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
         button(parent, t('Choose · {text}', { text }), () => proceed({ source: 'option', text }));
       button(parent, t('You choose'), () => proceed({ source: 'delegate' }));
     }
-    const field = input('');
+    const field = input('', t('What to change'));
     const next = item.outcome?.state === 'step-limit' ? 'Review access for another round' : 'Continue with fresh access';
     button(parent, t(next), () => proceed(typedReply(field.value)));
     if (item.preparation) button(parent, t('Skip this task'), async () => {
