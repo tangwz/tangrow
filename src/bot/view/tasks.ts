@@ -72,7 +72,19 @@ function renderConflict(parent: HTMLElement, t: Translate, id: string, { change 
   });
 }
 
+function focusResultTarget(target: HTMLElement) {
+  target.focus({ preventScroll: true });
+  if (target.tagName === 'BUTTON') target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+export function focusTaskResult(list: HTMLElement, id: string) {
+  const target = Array.from(list.querySelectorAll<HTMLElement>('[data-tangrow-task-result]'))
+    .find(el => el.dataset.tangrowTaskResult === id);
+  focusResultTarget(target ?? list);
+}
+
 interface CardContext {
+  list: HTMLElement;
   link(actions: HTMLElement, entry: TaskCard): void;
   status?: HTMLElement;
 }
@@ -99,6 +111,11 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
     const requested = new Set(current.state === 'applied' ? current.edits.filter(planConflict).map(e => e.change.id) : []);
     card.empty();
     if (!requested.size) return fillCard(parent, card, t, tasks, current, state, retry, context);
+    // A partial approval can finish before its conflict rows and Undo button are ready.
+    if (context.status) {
+      card.setAttribute('tabindex', '-1');
+      card.setAttribute('data-tangrow-task-result', current.id);
+    }
     note(card, t('Checking the task line…')).setAttribute('role', 'status');
     const denied = () => { if (turn === generation) hide(); };
     let group: Awaited<ReturnType<ConflictReader>>;
@@ -122,7 +139,7 @@ function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: 
 }
 
 function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard,
-  state: TaskCardState, retry: () => void, { link, status }: CardContext, group?: Awaited<ReturnType<ConflictReader>>) {
+  state: TaskCardState, retry: () => void, { link, status, list }: CardContext, group?: Awaited<ReturnType<ConflictReader>>) {
   const { id, edits, undoable, reviewing, project } = entry;
   const pending = entry.state === 'pending';
   let selected = new Set(entry.selected ?? (project ? [project.changeId] : []));
@@ -135,8 +152,14 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   } else card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
     : t(entry.state === 'expired' ? 'Expired' : entry.state === 'undoing' ? 'Undo in progress' : entry.state === 'undone' ? 'Undo result' : 'Task edit result') });
   const error = () => note(card.isConnected === false ? parent : card, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert');
+  const undo = entry.state === 'undoing' || entry.state === 'undone';
+  let approvalConflicts = 0;
   for (const item of edits) {
     const { change, paused, skipped, reason } = item;
+    if (undo && paused && reason === 'conflict') {
+      approvalConflicts++;
+      continue;
+    }
     const row = card.createDiv({ cls: 'tangrow-bot-task-row' });
     if (group?.unavailable.has(change.target) || change.edit.kind === 'link' && group?.unavailable.has(change.edit.path)) {
       note(row, t('Cannot verify this task. Check the note and access.'));
@@ -165,19 +188,35 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
-    const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
+    const unverified = paused && undo;
     if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
     if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');
     else if (change.rowRevision && paused && reason === 'conflict')
       note(row, t('The note changed. Select the task line again and review a new preview.'));
-    else if (paused || skipped) note(row, t('Skipped. Check the current task in its note.'));
+    else if (unverified) note(row, t('This change was not applied at approval.'));
+    else if (skipped) note(row, t('Undo skipped. Check the current task in its note.'));
+    else if (paused) note(row, t('Skipped. Check the current task in its note.'));
   }
-  const run = async (action: () => Promise<unknown>) => {
+  if (approvalConflicts) note(card, t(approvalConflicts < edits.length
+    ? 'Other changes not applied due to conflicts at approval: {count}.'
+    : 'Changes not applied due to conflicts at approval: {count}.', { count: approvalConflicts }));
+  // Inert cards lose focus before the engine can publish its first revision.
+  const run = async (action: () => Promise<unknown>, keepFocus = false) => {
     if (card.inert || card.isConnected === false) return;
+    if (keepFocus) list.focus({ preventScroll: true });
     card.inert = true;
     try { await action(); }
     catch { error(); }
     finally { card.inert = false; }
+  };
+  const report = (trigger: HTMLButtonElement, operation: () => Promise<{ result: string; message: string }>) => {
+    const focused = !!status && list.ownerDocument?.activeElement === trigger;
+    return run(async () => {
+      if (status) status.textContent = '';
+      const { result, message } = await operation();
+      if (focused && list.ownerDocument.activeElement === list) focusTaskResult(list, result);
+      if (status) status.textContent = message;
+    }, focused);
   };
   if (pending) note(card, t('Nothing is written until you approve. Undo within 7 days, up to 200 groups.'));
   if (entry.retryable) note(card, t('Only failed writes will be retried. Other tasks stay unchanged.'));
@@ -198,23 +237,32 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   if (pending) {
     button(actions, t('Expand review'), () => run(() => tasks.review(id)));
     if (!reviewing) {
-      apply = button(actions, t('Allow once'), () => run(async () => {
-        if (status) status.textContent = '';
-        const { summary } = await tasks.apply(id, new Set(selected));
-        if (status) status.textContent = t('Changes applied: {done}. Not applied: {paused}.',
-          { done: summary.done.length, paused: summary.paused.length });
+      apply = button(actions, t('Allow once'), () => report(apply!, async () => {
+        const { changeSetId, summary } = await tasks.apply(id, new Set(selected));
+        return { result: changeSetId, message: t('Changes applied: {done}. Not applied: {paused}.',
+          { done: summary.done.length, paused: summary.paused.length }) };
       }), true);
       sync();
     }
   }
   if (pending || entry.state === 'expired') button(actions, t('Cancel'), () => run(() => tasks.dismiss(id)));
   if (entry.retryable) button(actions, t('Retry failed changes'), () => run(() => tasks.retry(id)));
+  if ((entry.state === 'applied' || entry.state === 'undone') && !undoable && status) {
+    card.setAttribute('tabindex', '-1');
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', t(entry.state === 'undone' ? 'Undo result' : project ? 'Project status result' : 'Task edit result'));
+    card.setAttribute('data-tangrow-task-result', id);
+  }
   if (undoable) {
-    button(actions, t('Undo'), () => run(async () => {
-      if (status) status.textContent = '';
+    const undo = button(actions, t('Undo'), () => report(undo, async () => {
       const result = await tasks.undo(id);
-      if (status) status.textContent = undoMessage(t, result);
+      return { result: id, message: undoMessage(t, result) };
     }));
+    undo.setAttribute('data-tangrow-task-result', id);
+    if (status && group) {
+      card.removeAttribute('data-tangrow-task-result');
+      if (card.ownerDocument.activeElement === card) focusResultTarget(undo);
+    }
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
 }
@@ -250,7 +298,7 @@ export function renderTaskCards(parent: HTMLElement, t: Translate, tasks: TaskCa
       if (tasks.list().some(card => card.id === entry.id && applied(card))) navigation.see();
     });
   }
-  const context = { link, status };
+  const context = { link, status, list: parent };
   const earlier = new Set(cards.filter(card => !card.project && !card.retryable
     && (card.state === 'applied' || card.state === 'undone')
     && card.edits.every(item => !item.paused && !item.skipped

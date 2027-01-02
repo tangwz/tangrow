@@ -23,8 +23,254 @@ function mockFocus(root: ViewElement, doc: { activeElement: ViewElement | null }
   ctx.mock.method(ViewElement.prototype, 'focus', function (this: ViewElement) { doc.activeElement = this; });
 }
 
+test('task detail restores its own tomorrow receipt after redraw and reopening, without transferring it to another task', async () => {
+  const { registerTab } = await import('../src/bot/view');
+  const change = { target: 'Work.md', line: 3, original: '- [ ] Read ⏳ 2026-12-01', replacement: '- [ ] Read ⏳ 2026-12-26' };
+  let undone = false;
+  let lines = [{ path: 'Work.md', line: 3, original: change.replacement }];
+  let undoCalls = 0;
+  const tasks = { list: () => [{ id: 'receipt', tomorrow: 'confirmed', state: undone ? 'undone' : 'applied',
+    undoable: !undone, edits: [{ change, restored: undone }] }], taskLines: () => lines,
+    undo: async () => { undoCalls++; undone = true; return { undone: ['receipt'], skipped: [] }; } } as unknown as TaskCards;
+  const actions = new FollowActions();
+  actions.last = { id: 'receipt', result: 'applied', row: 'read' };
+  const host = { ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en' } as unknown as ViewHost;
+  const tab = registerTab(host, { followUps: { actions, tasks, find: () => undefined } } as unknown as Bot);
+  const row = { path: 'Work.md', line: 3, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const actionStatus = new ViewElement();
+  const render = (item = row) => {
+    const root = new ViewElement();
+    tab.taskActions(element(root), item, 'later', element(actionStatus));
+    return root;
+  };
+  assert.equal(buttons(render({ ...row, label: 'Other ⏳ 2026-12-26' }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, path: 'Else.md' }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0);
+  assert.equal(buttons(render({ ...row, status: '/' }), 'Undo').length, 0);
+  const beforeShift = render();
+  lines = [{ path: 'Work.md', line: 3, original: '* [ ] Read ⏳ 2026-12-26' },
+    { path: 'Work.md', line: 4, original: change.replacement }];
+  assert.equal(buttons(render(), 'Undo').length, 0, 'same label at former line belongs to another task');
+  buttons(beforeShift, 'Undo')[0]!.click();
+  await next();
+  assert.equal(undoCalls, 0, 'a stale detail cannot undo another row');
+  const shifted = render({ ...row, line: 4 });
+  assert.equal(buttons(shifted, 'Undo').length, 1, 'the original task shifted down');
+  assert.match(shifted.text, /Line 5/u);
+  lines = [...lines, { path: 'Work.md', line: 5, original: change.replacement }];
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0, 'identical rows cannot be identified uniquely');
+  assert.equal(buttons(render({ ...row, line: 5 }), 'Undo').length, 0);
+  lines[2]!.original = change.original;
+  assert.equal(buttons(render({ ...row, line: 4 }), 'Undo').length, 0, 'the original line already exists');
+  lines = [];
+  assert.equal(buttons(render(), 'Undo').length, 0, 'unavailable index');
+  assert.equal(undoCalls, 0);
+  lines = [{ path: 'Work.md', line: 3, original: change.replacement }];
+  let detail = render();
+  assert.match(detail.text, /Undo within 7 days/u);
+  detail = render();
+  assert.equal(buttons(detail, 'Undo').length, 1);
+  buttons(detail, 'Undo')[0]!.click();
+  await next();
+  assert.ok(undone);
+  assert.equal(actionStatus.textContent, 'Changes undone: 1. Skipped: 0.');
+  lines = [{ path: 'Work.md', line: 3, original: change.original }];
+  detail = render({ ...row, label: 'Read ⏳ 2026-12-01' });
+  assert.match(detail.text, /Undo result/u);
+  assert.equal(buttons(detail, 'Undo').length, 0);
+  tab.dispose();
+});
+
+for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker', 'replaced during gap'] as const) {
+  test('task detail after a move · ' + outcome, async () => {
+    const { detailAnswer } = await import('../src/bot/view/tomorrow');
+    const change = { target: 'Work.md', line: 3, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
+    const item = { path: change.target, line: 4, label: 'Read ⏳ 2026-12-26', status: ' ' };
+    let reason: TaskCard['tomorrow'] = 'confirmed';
+    let redacted = false, pruned = false, unchanged = true;
+    let lines = [{ ...item, original: change.replacement }];
+    const actions = new FollowActions();
+    actions.last = { id: 'receipt', result: 'applied', row: 'read' };
+    const tasks = {
+      list: () => pruned ? [] : [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
+        edits: redacted ? [] : [{ change, restored: false }] }],
+      taskLines: () => lines,
+      taskSnapshot: () => () => unchanged
+    };
+    const service = { actions, tasks } as unknown as FollowUps;
+    const render = (status: ViewElement, row = item) => {
+      const root = new ViewElement();
+      detailAnswer(element(root), service, t, row, element(status));
+      return root;
+    };
+    const status = new ViewElement();
+    const switched = new ViewElement();
+    assert.equal(buttons(render(status), 'Undo').length, 1);
+    render(switched);
+    render(switched, { ...item, path: 'Other.md' });
+    if (outcome === 'different marker') {
+      reason = 'unavailable';
+      lines = [{ ...item, original: '* [ ] ' + item.label }, { ...item, line: 5, original: change.replacement }];
+      assert.equal(render(status).text, '');
+      assert.equal(status.text, '', 'a readable different row cannot inherit the warning');
+    }
+    if (outcome === 'index gap' || outcome === 'replaced during gap') {
+      unchanged = outcome !== 'replaced during gap';
+      lines = [];
+      assert.equal(render(status).text, '');
+      assert.equal(status.text, '');
+    }
+    reason = outcome === 'expired' ? 'expired' : 'unavailable';
+    redacted = reason === 'unavailable';
+    if (redacted) lines = [];
+    const fresh = new ViewElement();
+    render(fresh);
+    assert.equal(fresh.text, '');
+    if (redacted) {
+      render(switched, { ...item, path: 'Other.md' });
+      assert.equal(switched.text, '');
+    }
+    const root = render(status);
+    assert.equal(buttons(root, 'Undo').length, 0);
+    if (outcome === 'expired') {
+      assert.match(root.text, /Line 5 · The 7-day undo period has expired/u);
+      assert.doesNotMatch(root.text, /Line 4/u);
+      assert.equal(status.text, 'The 7-day undo period has expired.');
+      status.textContent = '';
+      pruned = true;
+      lines = [];
+      assert.equal(render(status).text, '', 'never name an unverified row');
+      lines = [{ ...item, original: change.replacement }];
+      const settled = render(status);
+      assert.match(settled.text, /Line 5 · The 7-day undo period has expired/u);
+      assert.equal(buttons(settled, 'Undo').length, 0);
+      assert.equal(render(new ViewElement()).text, '');
+      lines = [{ ...item, original: '* [ ] ' + item.label }];
+      assert.equal(render(status).text, '', 'a replacement row cannot inherit a pruned warning');
+    } else if (outcome === 'different marker' || outcome === 'replaced during gap') {
+      assert.equal(root.text, '');
+      assert.equal(status.text, '', 'redaction cannot revive a previous row');
+    } else {
+      assert.equal(root.text, status.text);
+      assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+    }
+    status.textContent = '';
+    const refreshed = render(status);
+    if (outcome === 'unavailable' || outcome === 'index gap') {
+      assert.equal(refreshed.text, root.text);
+      assert.equal(render(status, { ...item, line: 6 }).text, '');
+      assert.equal(render(status).text, '');
+    }
+    assert.equal(status.text, '');
+  });
+}
+
+test('detail separates identical access announcements across recovery and new receipts', async () => {
+  const { detailAnswer } = await import('../src/bot/view/tomorrow');
+  const item = { path: 'Work.md', line: 3, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const change = { target: item.path, line: item.line, original: '- [ ] Read', replacement: '- [ ] ' + item.label };
+  const actions = new FollowActions();
+  actions.last = { id: 'first', result: 'applied', row: 'read' };
+  let allowed = true, indexed = true;
+  const tasks = {
+    list: () => [{ id: actions.last!.id, tomorrow: allowed ? 'confirmed' : 'unavailable',
+      edits: allowed ? [{ change }] : [], undoable: allowed }],
+    taskLines: () => indexed && allowed ? [{ ...item, original: change.replacement }] : [],
+    taskSnapshot: () => () => indexed || undefined
+  };
+  const service = { actions, tasks } as unknown as FollowUps;
+  const status = new ViewElement();
+  const writes: string[] = [];
+  let node: { text: string } | undefined;
+  Object.defineProperties(status, {
+    firstChild: { get: () => node },
+    lastChild: { get: () => node },
+    textContent: { get: () => node?.text ?? '', set: (text: string) => {
+      writes.push(text);
+      node = text ? { text } : undefined;
+    } }
+  });
+  const render = () => detailAnswer(element(new ViewElement()), service, t, item, element(status));
+  const warning = 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
+  render();
+  allowed = false;
+  render();
+  render();
+  assert.deepEqual(writes, [warning]);
+  for (const id of ['first', 'second']) {
+    writes.length = 0;
+    actions.last.id = id;
+    allowed = true;
+    render();
+    render();
+    indexed = false;
+    render();
+    allowed = false;
+    render();
+    assert.deepEqual(writes, [''], 'retire only the previous warning on verified confirmation');
+    indexed = true;
+    render();
+    render();
+    assert.deepEqual(writes, ['', warning]);
+  }
+  for (const result of ['Changes undone: 1. Skipped: 0.', warning]) {
+    status.textContent = result;
+    writes.length = 0;
+    allowed = true;
+    render();
+    assert.deepEqual(writes, [], 'another result owns the live region');
+    allowed = false;
+    render();
+  }
+});
+
+test('a hidden Candy pane cannot consume the exclusion warning before the task detail redraws', async () => {
+  const { FollowUps } = await import('../src/bot/follow-up');
+  const { detailAnswer, lastAnswer } = await import('../src/bot/view/tomorrow');
+  const { taskReview } = await import('../src/engine/task-review');
+  const { exclusionReason } = await import('../src/engine/context');
+  const item = { path: 'Work/Read.md', line: 2, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const change = { id: 'edit', kind: 'edit-task', target: item.path, line: item.line, original: '- [ ] Read',
+    replacement: '- [ ] ' + item.label, edit: { kind: 'date' } };
+  const record = { id: 'receipt', taskId: 'edit-task', state: 'applied', followUp: {}, changes: [change],
+    items: { edit: { status: 'done' } }, appliedAt: new Date().toISOString() };
+  const engine = { changeSets: () => [{ source: 'bot', record }], proposals: () => [],
+    ownDevice: () => true, undoable: () => true, retryable: () => false };
+  const aiExcludedFolders: string[] = [];
+  const allowed = (path: string) => !exclusionReason(path, null, { aiExcludedFolders });
+  const tasks = { ...taskReview(engine as never, {} as never, allowed),
+    taskSnapshot: () => () => true,
+    taskLines: () => allowed(item.path) ? [{ ...item, original: change.replacement }] : [] };
+  const service = new FollowUps({ tasks } as unknown as BotHost, new EventTarget() as ConstructorParameters<typeof FollowUps>[1], {} as never);
+  service.actions.last = { id: record.id, row: 'read', result: 'applied' };
+  const sidebar = Object.assign(new ViewElement(), { checkVisibility: (): boolean => false });
+  const status = new ViewElement();
+  const paintSidebar = () => lastAnswer(element(new ViewElement()), service, t, service.actions.receipt(service.tasks), element(sidebar));
+  const paintDetail = () => {
+    const root = new ViewElement();
+    detailAnswer(element(root), service, t, item, element(status));
+    return root;
+  };
+  paintSidebar();
+  assert.equal(buttons(paintDetail(), 'Undo').length, 1);
+  // Settings invalidate follow-ups synchronously; the task view redraws on a timer.
+  service.addEventListener('change', paintSidebar);
+  Object.assign(service, { dirty: false });
+  aiExcludedFolders.push(item.path);
+  service.invalidate();
+  assert.equal(tasks.list()[0]?.edits.length, 0);
+  assert.equal(paintDetail().text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+  assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+  assert.equal(sidebar.text, '');
+  status.textContent = '';
+  sidebar.checkVisibility = () => true;
+  paintSidebar();
+  paintDetail();
+  assert.equal(sidebar.text + status.text, '');
+});
+
 for (const source of ['main', 'brief']) for (const outcome of [
-  'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
+  'applied and undone', 'readback failure', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
 ] as const) {
   test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async ctx => {
     const applied = outcome !== 'unchanged';
@@ -40,6 +286,8 @@ for (const source of ['main', 'brief']) for (const outcome of [
     const deadline = Date.now() + 60_000;
     let external: TaskCard['tomorrow'];
     let whilePending: string[] = [];
+    let undoing = false;
+    let progress: ViewElement[] = [];
     let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
@@ -48,13 +296,25 @@ for (const source of ['main', 'brief']) for (const outcome of [
         const undone = attempted && outcome === 'applied and undone';
         const expired = Date.now() >= deadline;
         const tomorrow = external ?? (expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged');
-        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undone ? 'undone' : 'applied',
-          undoable: applied && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
+        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undoing ? 'undoing' : undone ? 'undone' : 'applied',
+          undoable: applied && !undoing && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
           edits: external === 'unavailable' ? [] : [{ change, paused: !applied, restored: undone }] }];
       },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
         const retry = attempted;
+        if (outcome === 'applied and undone' || outcome === 'readback failure') {
+          undoing = true;
+          refresh();
+          progress = [main, brief].flatMap(view => view.all().filter(node =>
+            node.attributes.role === 'alert' || node.textContent === 'Undo in progress'));
+          if (outcome === 'readback failure') {
+            attempted = true;
+            whilePending = [main, brief].map(view => view.querySelectorAll('.tangrow-bot-task-status')[0]!.text);
+            throw Error('Unverified undo');
+          }
+          undoing = false;
+        }
         attempted = id === 'receipt';
         if (outcome === 'expired') ctx.mock.method(Date, 'now', () => deadline);
         if (outcome === 'unavailable') external = 'unavailable';
@@ -155,6 +415,17 @@ for (const source of ['main', 'brief']) for (const outcome of [
         assert.deepEqual(whilePending, ['', '']);
         assert.ok(status && clicked.all().includes(status));
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
+        if (outcome === 'readback failure') {
+          const message = 'Could not confirm the change. Check the note before trying again.';
+          assert.equal(status.text, message);
+          assert.deepEqual(progress.map(node => node.text), [message, message]);
+          for (const view of [main, brief]) {
+            assert.doesNotMatch(view.text, /Undo in progress|Work\.md|Line 4/);
+            assert.ok(!view.all().some(node => node.attributes.role === 'alert'));
+          }
+          await assertNoReplay(message, false);
+          return;
+        }
         if (outcome === 'storage failure' || outcome === 'expired' || outcome === 'unavailable') {
           const message = outcome === 'expired' ? 'The 7-day undo period has expired.'
             : 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
@@ -182,11 +453,23 @@ for (const source of ['main', 'brief']) for (const outcome of [
           assert.equal(navigated, false);
           return;
         }
+        assert.deepEqual(progress.map(node => node.text), ['Undo in progress', 'Undo in progress']);
+        assert.ok(progress.every(node => !node.attributes.role));
         assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         for (const view of [main, brief]) {
           assert.equal(view.text.split('Undo result').length - 1, 1);
           assert.match(view.text, /2026-12-26 → 2026-12-01/u);
           assert.equal(buttons(view, 'Undo').length, 0);
+        }
+        if (source === 'brief') {
+          const previous = tasks.list()[0]!;
+          const nextReceipt: TaskCard = { ...previous, id: 'next', state: 'applied', undoable: true,
+            edits: previous.edits.map(edit => ({ ...edit, restored: false })) };
+          ctx.mock.method(tasks, 'list', () => [previous, nextReceipt]);
+          actions.last = { id: nextReceipt.id, row: 'next', result: 'applied' };
+          page.render();
+          assert.equal(buttons(brief, 'Undo').length, 1);
+          assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         }
       }
       assert.equal(navigated, false);
@@ -267,6 +550,95 @@ test('tomorrow alerts explain the reason in both languages, without offering app
       assert.deepEqual(root.querySelectorAll('button'), []);
     }
   }
+});
+
+for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('brief expiry warning follows the initiating receipt · ' + timing, async ctx => {
+  const actions = new FollowActions();
+  const last = { id: 'receipt', row: 'row', result: 'applied' } as const;
+  actions.last = last;
+  const change = { target: 'Work.md', line: 1, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
+  let expired = false;
+  const deadline = Date.now() + 60_000;
+  const tasks = {
+    list: () => !actions.last ? [] : [{ id: actions.last.id, deadline: actions.last.id === last.id ? deadline : deadline + 60_000,
+      state: 'applied', tomorrow: expired ? 'expired' : 'confirmed',
+      undoable: !expired, edits: [{ change, restored: false }] }],
+    async undo() {
+      expired = true;
+      ctx.mock.method(Date, 'now', () => deadline);
+      if (timing === 'before') rollover();
+      if (timing.startsWith('switch')) {
+        expired = false;
+        actions.last = { ...last, id: 'B' };
+        page.render();
+        if (timing === 'switch then remove') rollover();
+      }
+      throw Error('Expired');
+    }
+  };
+  const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, page: () => undefined });
+  const preview = { loading: false };
+  const bot = { briefs, authorized: () => true, preview: () => preview,
+    followUps: { tasks, actions, highlights: [], projects: [] } } as unknown as Bot;
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
+  const page = results(element(root), bot, t, () => {}, false);
+  function rollover() {
+    actions.last = undefined;
+    page.render();
+  }
+  try {
+    await next();
+    const status = root.querySelectorAll('.tangrow-bot-task-status')[0]!;
+    const announcements: string[] = [];
+    let value = '';
+    Object.defineProperty(status, 'textContent', { get: () => value, set(text: string) {
+      value = text;
+      if (text) announcements.push(text);
+    } });
+    buttons(root, 'Undo')[0]!.click();
+    await next();
+    const message = 'The 7-day undo period has expired.';
+    if (timing.startsWith('switch')) {
+      assert.ok(!root.all().some(node => node !== status && node.textContent.includes(message)));
+      assert.deepEqual(announcements, []);
+      return;
+    }
+    if (timing === 'after') {
+      assert.equal(root.all().filter(node => node !== status && node.textContent.includes(message)).length, 1);
+      rollover();
+    }
+    assert.equal(status.text, message);
+    const visible = () => root.all().filter(node => node !== status && node.textContent === message);
+    assert.equal(visible().length, 1);
+    assert.ok(!visible()[0]!.attributes.role);
+    assert.doesNotMatch(root.text, /Work\.md|Read\b/);
+    for (const loading of [true, false]) {
+      preview.loading = loading;
+      page.render();
+      assert.equal(root.text.includes('Loading the task index'), loading);
+      assert.equal(visible().length, 1);
+      assert.deepEqual(announcements, [message]);
+    }
+    briefs.active = false;
+    page.render();
+    assert.equal(visible().length, 1);
+    assert.equal(status.text, message);
+    assert.deepEqual(announcements, [message]);
+    expired = false;
+    actions.last = { ...last, id: 'new' };
+    page.render();
+    assert.equal(visible().length, 0);
+    assert.equal(status.text, '');
+    expired = true;
+    page.render();
+    assert.equal(status.text, message);
+    preview.loading = true;
+    page.render();
+    assert.deepEqual(announcements, [message, message]);
+    rollover();
+    assert.equal(visible().length, 0);
+  } finally { page.destroy(); }
 });
 
 test('a receipt that offers no undo names the note and line to check', async () => {

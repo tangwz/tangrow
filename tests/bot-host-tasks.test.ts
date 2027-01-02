@@ -192,3 +192,21 @@ test('manualRows checks access first while taskLines reads the live index first 
   assert.deepEqual(events, ['access', 'index', 'index', 'access']);
   assert.ok(pending.tasks.some(task => task.path === 'Hidden/B.md'));
 });
+
+test('a task snapshot detects a same-label marker switch without returning excluded note content', async t => {
+  const { app: { vault }, host, bot, plugin } = await setup(t);
+  const tasks = host.ui!.tasks!;
+  const file = vault.seedFile(row.path, '- [ ] Read');
+  t.mock.method(bot, 'taskAccess', () => true);
+  host.index();
+  await Promise.resolve();
+  const unchanged = tasks.taskSnapshot!(row.path)!;
+  plugin.settings = { ...plugin.settings, aiExcludedFolders: ['Work'] };
+  assert.equal(tasks.taskSnapshot!(row.path), undefined);
+  assert.deepEqual(tasks.taskLines!(row.path), []);
+  assert.equal(unchanged(), true);
+  await vault.process(file, () => '* [ ] Read');
+  host.index();
+  await Promise.resolve();
+  assert.equal(unchanged(), false);
+});

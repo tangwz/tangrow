@@ -47,7 +47,7 @@ interface TaskInputs<Read, Index, Rows> {
   openEngineReview(id: string): Promise<void>;
 }
 
-export function createTasks<Read extends { lines: ReadonlyMap<number, string> }, Index extends TaskIndex, Rows>(
+export function createTasks<Read extends { lines: ReadonlyMap<number, string>; revision?: string }, Index extends TaskIndex, Rows>(
   input: TaskInputs<Read, Index, Rows>
 ) {
   const settle = async () => {
@@ -104,12 +104,32 @@ export function createTasks<Read extends { lines: ReadonlyMap<number, string> },
       return labels && input.currentTaskRead(labels, file) ? labels.lines.get(line) : undefined;
     }
   });
+  function taskRevision(path: string) {
+    const file = input.vault().getAbstractFileByPath(path);
+    const labels = input.labels().get(path);
+    return file instanceof TFile && labels && input.currentTaskRead(labels, file) ? labels.revision : undefined;
+  }
   const cards = () => ({
     ...review,
     planTomorrow: input.engine().planTomorrow,
     ...input.taskSubmissions(() => input.bot()?.tab?.openTasks(), key => input.t(key), () => input.bot()?.briefs.unreadItem),
     manualRows: () => input.bot()?.taskAccess() ? input.manualTaskRows(input.botHost()?.index()) : [],
-    taskLines: () => {
+    taskSnapshot: (path: string) => {
+      const revision = canReadTask(path) && taskRevision(path);
+      if (!revision) return;
+      return () => {
+        const current = taskRevision(path);
+        return current === undefined ? undefined : current === revision;
+      };
+    },
+    taskLines: (target?: string) => {
+      if (target !== undefined) {
+        if (!canReadTask(target)) return [];
+        const file = input.vault().getAbstractFileByPath(target);
+        const labels = input.labels().get(target);
+        if (!(file instanceof TFile) || !labels || !input.currentTaskRead(labels, file)) return [];
+        return [...labels.lines].map(([line, original]) => ({ path: target, line, original }));
+      }
       const index = input.botHost()?.index();
       if (!index?.ready || !input.bot()?.taskAccess()) return [];
       const allowed = new Set(index.notes.filter(n => !input.exclusionReason(n.path, n.fields, index.exclusions)).map(n => n.path));

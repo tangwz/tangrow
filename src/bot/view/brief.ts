@@ -1,4 +1,5 @@
 import { whenSeen } from './trial-visible';
+import { trackBriefUndo } from './brief-undo';
 import { MODEL_TIMEOUT_MESSAGE, ProviderError } from '../../engine/providers/types';
 import { dayKey } from '../../model';
 import { BLOCK_ID } from '../../task-edit';
@@ -213,7 +214,10 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
     const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
-    const state = JSON.stringify([bot.followUps.actions?.last, receipt, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
+    const last = bot.followUps.actions?.last;
+    const expiredUndo = trackBriefUndo(status, approved && connected, last, render, t('The 7-day undo period has expired.'));
+    const expiryWarning = receipt ? undefined : expiredUndo;
+    const state = JSON.stringify([last, receipt, expiryWarning, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryReason, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
@@ -228,8 +232,9 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     }
     if (loading || pending) {
       note(parent, t('Loading the task index…')).setAttribute('role', 'status');
-      return;
     }
+    if (expiryWarning) note(parent, expiryWarning);
+    if (loading || pending) return;
     if (page && drafts) {
       queueMicrotask(seen);
       if (bot.grants?.log) button(parent, t('Open today’s log'), async () => {

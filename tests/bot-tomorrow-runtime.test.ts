@@ -5,6 +5,10 @@ import { EngineRuntime, type EngineRuntimeDeps } from '../src/engine/runtime';
 import { revisionOfParts } from '../src/engine/revision';
 import { emptyRuns } from '../src/engine/runs';
 import { taskReview } from '../src/engine/task-review';
+import type { TaskCards } from '../src/bot/host';
+import { tomorrowReceipt } from '../src/bot/view/tomorrow';
+import { translator } from '../src/bot/view/labels';
+import { ViewElement } from './fixtures/bot-view';
 
 const path = 'Work/Tasks.md';
 const line = '- [ ] Send report #plan  ';
@@ -325,6 +329,32 @@ test('a rejected undo never stages an inverse and an uncertain one cannot be rep
       if (mode !== 'credential') assert.ok(!checkpoints.includes('undoing'), mode);
     }
   }
+});
+
+test('unverified undo after restart warns without task details or another write', async () => {
+  const { host, state, click, undo, card, reload, engine } = setup();
+  await click();
+  host.saveTask = async () => false;
+  await assert.rejects(undo());
+  reload();
+  await engine.recover();
+  assert.equal(card().state, 'undoing');
+  const tasks = { list: () => [card()], undo } as unknown as TaskCards;
+  const status = new ViewElement();
+  const render = () => {
+    const root = new ViewElement();
+    tomorrowReceipt(root as unknown as HTMLElement, translator(() => 'en'), tasks, card(), status as unknown as HTMLElement);
+    return root;
+  };
+  const warning = render();
+  assert.equal(warning.text, 'Could not confirm the change. Check the note before trying again.');
+  assert.ok(warning.all().some(node => node.attributes.role === 'alert'));
+  assert.deepEqual(warning.querySelectorAll('button'), []);
+  const refreshed = render();
+  assert.equal(refreshed.text, warning.text);
+  assert.ok(!refreshed.all().some(node => node.attributes.role === 'alert'));
+  assert.equal(status.text, '');
+  assert.equal(state.writes, 2);
 });
 
 test('a stale undo credential refuses before even reading the file', async () => {
