@@ -3496,6 +3496,20 @@ test('while a task runs in one conversation, another cannot ask or run, and is t
   panel.destroy();
 });
 
+test('manual distillation reports no reviewable drafts without attributing filtered output to the model', async (t) => {
+  const { plugin, app, reply, prompts } = await organizingPlugin(t);
+  const note = seed(app, 'Notes/實測24-B.md', '---\ntangrow_kind: literature\n---\n# 實測24-B\n\n- [ ] 週五下午買牛奶。');
+  t.mock.method(plugin, 'openEngineReview', async () => assert.fail('no candidate to review'));
+  reply({ cards: [{ title: '週五下午買牛奶', body: 'Draft.', confidence: 'high', reason: 'Useful', connections: [], duplicateOf: '' }] });
+  for (const [language, message] of [['en', 'No card drafts are available for review.'], ['zh-CN', '没有可供审阅的卡片草稿。']] as const) {
+    plugin.settings.language = language;
+    assert.equal(await plugin.runOrganizeTask('distill-cards', note.path), true);
+    assert.equal(harness.notices.at(-1), message);
+    assert.equal(plugin.engine.pendingCount(), 0);
+  }
+  assert.equal(prompts.length, 2);
+});
+
 test('organizing from outside the panel opens the review and starts no conversation', async (t) => {
   const { plugin, app, reply } = await organizingPlugin(t);
   const reviews: Array<string | undefined> = [];

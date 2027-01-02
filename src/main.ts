@@ -1399,7 +1399,12 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const outcome = await this.organize(taskId, path, { ...target, onStep: (step) => { if (step.step === 'generating') new Notice(this.t(working[taskId])); } });
     if (outcome.state === 'cancelled') return false;
     if (!this.alive) return true;
-    if (outcome.state === 'empty') { new Notice(this.t(READ_ONLY_TASKS.has(taskId) ? 'The model found nothing to report.' : 'The model suggested no changes.')); return true; }
+    if (outcome.state === 'empty') {
+      const message = taskId === 'distill-cards' ? 'No card drafts are available for review.'
+        : READ_ONLY_TASKS.has(taskId) ? 'The model found nothing to report.' : 'The model suggested no changes.';
+      new Notice(this.t(message));
+      return true;
+    }
     await this.openEngineReview(outcome.proposalId ?? undefined);
     return true;
   }
