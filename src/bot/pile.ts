@@ -122,6 +122,7 @@ export class Pile {
     this.items = itemsOf(structuredClone(prepared));
   }
   get current() { return this.items[this.index]; }
+  get hasFiling() { return this.items.some(item => item.kind === 'filing'); }
   get position() { return this.index + 1; }
   get total() { return this.items.length || this.history.length; }
   get receipts(): readonly Readonly<Receipt>[] { return this.history; }

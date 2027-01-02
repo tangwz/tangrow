@@ -166,7 +166,8 @@ test('main receipt waits for the last decision, stays unique, tracks undo, and u
   await pile.decide(pile.current!, false);
   source.dispatchEvent(new Event('change'));
   assert.equal(root.children.length, 1);
-  assert.match(root.text, /Yesterday’s notes are ready/);
+  assert.match(root.text, /Yesterday’s notes · Filing skipped/);
+  assert.doesNotMatch(root.text, /Yesterday’s notes are ready/);
   root.all().find(e => e.text === 'See details')!.click();
   await pile.undo(pile.receipts[0]);
   assert.equal(root.all().filter(e => e.tag === 's').length, 1);
@@ -206,6 +207,36 @@ test('a paused decision does not hide a written card or claim the whole review s
   });
   assert.ok(!host.exists('Cards/Limits.md'));
   assert.match(root.text, /All changes undone/);
+  off();
+});
+
+test('skipping a retryable filing does not claim the whole batch is ready or resubmit the capture', async () => {
+  const { pile, bridge, host } = await setup();
+  await pile.decide(pile.current!, true);
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  const capture = filing.rows[1]!;
+  const before = await host.read(capture.path);
+  pile.choose(filing, capture, true);
+  const selections: string[][] = [];
+  bridge.decide = async ({ selected }) => {
+    selections.push(selected);
+    return selected.length ? { changeSetId: 'locked', retryable: true,
+      summary: { done: [], paused: selected.map(id => ({ id })) } } : null;
+  };
+  await pile.decide(filing, true);
+  assert.equal(pile.retryCheckpoint, 'locked');
+  await pile.decide(filing, false);
+  assert.deepEqual(selections, [capture.changes.map(change => change.id), []]);
+  assert.equal(await host.read(capture.path), before);
+  const root = receiptRoot();
+  const source = Object.assign(new EventTarget(), { todayReview: pile });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'zh-CN');
+  assert.doesNotMatch(root.text, /理好了|都有了去处/);
+  assert.match(root.text, /昨天的笔记 · 已跳过归档/);
+  assert.match(root.text, /新建了 1 张卡片。/);
+  assert.deepEqual(root.querySelectorAll('button').map(e => e.text), ['看看', '撤销']);
   off();
 });
 
@@ -292,6 +323,7 @@ test('a late filing receipt keeps the main feed at the end unless reading older 
       piles.todayReview = pile;
       piles.dispatchEvent(new Event('change'));
     }
+    assert.match(feed.text, /Yesterday’s notes are ready/);
     assert.match(feed.text, /Captures filed: 1/);
     assert.deepEqual(feed.querySelectorAll('button').map(e => e.text), ['See details', 'Undo']);
     assert.equal(feed.scrollTop, scrollTop === 200 ? 420 : scrollTop);
