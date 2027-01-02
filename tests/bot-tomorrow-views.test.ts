@@ -19,7 +19,7 @@ const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
 for (const source of ['main', 'brief']) for (const outcome of [
-  'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
+  'applied and undone', 'readback failure', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
 ] as const) {
   test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async ctx => {
     const applied = outcome !== 'unchanged';
@@ -35,6 +35,8 @@ for (const source of ['main', 'brief']) for (const outcome of [
     const deadline = Date.now() + 60_000;
     let external: TaskCard['tomorrow'];
     let whilePending: string[] = [];
+    let undoing = false;
+    let progress: ViewElement[] = [];
     let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
@@ -43,13 +45,25 @@ for (const source of ['main', 'brief']) for (const outcome of [
         const undone = attempted && outcome === 'applied and undone';
         const expired = Date.now() >= deadline;
         const tomorrow = external ?? (expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged');
-        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undone ? 'undone' : 'applied',
-          undoable: applied && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
+        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undoing ? 'undoing' : undone ? 'undone' : 'applied',
+          undoable: applied && !undoing && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
           edits: external === 'unavailable' ? [] : [{ change, paused: !applied, restored: undone }] }];
       },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
         const retry = attempted;
+        if (outcome === 'applied and undone' || outcome === 'readback failure') {
+          undoing = true;
+          refresh();
+          progress = [main, brief].flatMap(view => view.all().filter(node =>
+            node.attributes.role === 'alert' || node.textContent === 'Undo in progress'));
+          if (outcome === 'readback failure') {
+            attempted = true;
+            whilePending = [main, brief].map(view => view.querySelectorAll('.tangrow-bot-task-status')[0]!.text);
+            throw Error('Unverified undo');
+          }
+          undoing = false;
+        }
         attempted = id === 'receipt';
         if (outcome === 'expired') ctx.mock.method(Date, 'now', () => deadline);
         if (outcome === 'unavailable') external = 'unavailable';
@@ -143,6 +157,17 @@ for (const source of ['main', 'brief']) for (const outcome of [
         assert.deepEqual(whilePending, ['', '']);
         assert.ok(status && clicked.all().includes(status));
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
+        if (outcome === 'readback failure') {
+          const message = 'Could not confirm the change. Check the note before trying again.';
+          assert.equal(status.text, message);
+          assert.deepEqual(progress.map(node => node.text), [message, message]);
+          for (const view of [main, brief]) {
+            assert.doesNotMatch(view.text, /Undo in progress|Work\.md|Line 4/);
+            assert.ok(!view.all().some(node => node.attributes.role === 'alert'));
+          }
+          await assertNoReplay(message, false);
+          return;
+        }
         if (outcome === 'storage failure' || outcome === 'expired' || outcome === 'unavailable') {
           const message = outcome === 'expired' ? 'The 7-day undo period has expired.'
             : 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
@@ -170,6 +195,8 @@ for (const source of ['main', 'brief']) for (const outcome of [
           assert.equal(navigated, false);
           return;
         }
+        assert.deepEqual(progress.map(node => node.text), ['Undo in progress', 'Undo in progress']);
+        assert.ok(progress.every(node => !node.attributes.role));
         assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         for (const view of [main, brief]) {
           assert.equal(view.text.split('Undo result').length - 1, 1);

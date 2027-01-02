@@ -43,6 +43,7 @@ interface ReceiptState {
   announced?: TaskCard['tomorrow'];
   views: WeakMap<HTMLElement, TaskCard['tomorrow']>;
   pending: number;
+  progress?: HTMLElement[];
 }
 
 const receipts = new WeakMap<TaskCards, Map<string, ReceiptState>>();
@@ -73,7 +74,17 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
 export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
   const state = observeReceipt(tasks, entry, status, t);
-  if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
+  if (tomorrow === 'confirmed' && entry.state === 'undoing') {
+    // The stored checkpoint also survives a failed readback and a restart.
+    if (state.pending) (state.progress ??= []).push(note(card, t('Undo in progress')));
+    else {
+      const warning = note(card, failure(t, 'unverified'));
+      if (!state.announced) warning.setAttribute('role', 'alert');
+      state.announced = tomorrow;
+    }
+    return;
+  }
+  if (tomorrow !== 'confirmed') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
     const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
@@ -100,12 +111,21 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     catch { /* A rejected undo has no confirmed counts. */ }
     finally { state.pending--; }
     const updated = tasks.list().find(c => c.id === id);
+    const unverified = updated?.state === 'undoing' && updated.tomorrow === 'confirmed';
+    if (!state.pending) {
+      if (unverified) for (const progress of state.progress ?? []) progress.textContent = failure(t, 'unverified');
+      state.progress = undefined;
+    }
     state.announced = updated?.tomorrow;
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status);
     if (result) {
       if (status) status.textContent = undoMessage(t, result, updated?.tomorrow);
       if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
+      return;
+    }
+    if (unverified) {
+      if (status) status.textContent = failure(t, 'unverified');
       return;
     }
     // Planning failures keep their alert. A previous conflict is not this attempt's result.
