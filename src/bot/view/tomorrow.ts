@@ -23,12 +23,62 @@ export function failure(t: Translate, result: TaskCard['tomorrow']) {
   }
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard) {
+export function taskStatus(parent: HTMLElement) {
+  return parent.createDiv({
+    cls: 'tangrow-bot-task-status', attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }
+  });
+}
+
+type UndoResult = Awaited<ReturnType<TaskCards['undo']>>;
+
+function conflict(reason: TaskCard['tomorrow']) {
+  return reason === 'changed' || reason === 'duplicate';
+}
+
+function undoOutcome(reason: TaskCard['tomorrow']) {
+  return conflict(reason) || reason === 'expired' || reason === 'unavailable';
+}
+
+interface ReceiptState {
+  announced?: TaskCard['tomorrow'];
+  views: WeakMap<HTMLElement, TaskCard['tomorrow']>;
+  pending: number;
+}
+
+const receipts = new WeakMap<TaskCards, Map<string, ReceiptState>>();
+
+// All panes share the same receipt, but opening a pane is not a new outcome.
+function observeReceipt(tasks: TaskCards, { id, tomorrow }: TaskCard, status: HTMLElement | undefined, t: Translate) {
+  let states = receipts.get(tasks);
+  if (!states) receipts.set(tasks, states = new Map());
+  let state = states.get(id);
+  if (!state) states.set(id, state = { views: new WeakMap(), pending: 0 });
+  if (status) {
+    const previous = state.views.get(status);
+    if (state.announced !== tomorrow) state.announced = undefined;
+    if (!state.pending && !state.announced && previous && previous !== tomorrow && undoOutcome(tomorrow)) {
+      status.textContent = failure(t, tomorrow);
+      state.announced = tomorrow;
+    }
+    state.views.set(status, tomorrow);
+  }
+  return state;
+}
+
+export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard['tomorrow']) {
+  const counts = t('Changes undone: {undone}. Skipped: {skipped}.', { undone: result.undone.length, skipped: result.skipped.length });
+  return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
+}
+
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
+  const state = observeReceipt(tasks, entry, status, t);
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
-    note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message).setAttribute('role', 'alert');
+    const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
+    // An assertive alert would interrupt the atomic announcement of counts and reason in Orca.
+    if (!status || !undoOutcome(tomorrow)) warning.setAttribute('role', 'alert');
     if (!undoable) return;
   }
   const { change, restored } = entry.edits[0]!;
@@ -43,18 +93,36 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
     undo.disabled = true;
-    const failed = await tasks.undo(id).then(() => false, () => true);
+    if (status) status.textContent = '';
+    let result: UndoResult | undefined;
+    state.pending++;
+    try { result = await tasks.undo(id); }
+    catch { /* A rejected undo has no confirmed counts. */ }
+    finally { state.pending--; }
     const updated = tasks.list().find(c => c.id === id);
+    state.announced = updated?.tomorrow;
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated);
-    if (!updated || failed && updated.undoable && updated.tomorrow === 'confirmed')
-      note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
+    if (updated) tomorrowReceipt(card, t, tasks, updated, status);
+    if (result) {
+      if (status) status.textContent = undoMessage(t, result, updated?.tomorrow);
+      if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
+      return;
+    }
+    // Planning failures keep their alert. A previous conflict is not this attempt's result.
+    const reason = updated?.tomorrow;
+    if (reason && reason !== 'confirmed' && !undoOutcome(reason)) return;
+    const message = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline ? failure(t, 'expired')
+      : conflict(reason) ? t('Action failed. Check the task and try again.') : failure(t, 'unavailable');
+    if (status) status.textContent = message;
+    if (reason === 'expired' || reason === 'unavailable') return;
+    const warning = note(card, message);
+    if (!status) warning.setAttribute('role', 'alert');
   });
 }
 
 // A vault change can unmount the question before the click finishes.
-export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard) {
+export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement) {
   const last = service.actions?.last;
-  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry);
+  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent));
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
 }

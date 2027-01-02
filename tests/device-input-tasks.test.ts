@@ -8,6 +8,7 @@ import type { AccessState } from '../src/access';
 import type { SidebarHost } from '../src/types';
 import { memoryStorage, testWebLocks, type MockApp, type Plugin } from './obsidian-mock';
 import { ViewElement } from './fixtures/bot-view';
+import { registerTab } from '../src/bot/view';
 
 const repository = path.resolve(import.meta.dirname, '..');
 const bundle = await build({
@@ -273,6 +274,49 @@ test('opening a system-link capture preserves the task filter and pending review
     await review.onClose();
     plugin.onunload();
   }
+});
+
+test('task detail keeps the tomorrow undo announcement mounted across a full redraw (#370)', async t => {
+  const { plugin, app } = setup(t);
+  const original = '- [ ] 整理照片 ⏳ 2020-01-01';
+  const { path } = app.vault.seedFile('清单.md', original);
+  const view = new TangrowTasks({} as never, plugin);
+  const root = new Element();
+  Object.assign(view, { contentEl: root });
+  const change = { target: path, line: 0, original, replacement: original.replace('2020-01-01', '2020-01-05') };
+  const receipt = { id: 'plan', tomorrow: 'confirmed', state: 'applied', undoable: true, edits: [{ change }] };
+  const followUps = {
+    today: '2020-01-04',
+    find: () => ({ path, line: 0, list: 'today', first: '2020-01-01', since: '2020-01-01', history: [] }),
+    tomorrow: () => async () => 'applied',
+    actions: { last: { id: receipt.id }, receipt: () => receipt },
+    tasks: {
+      list: () => [receipt],
+      undo: async () => {
+        view.refreshLanguage();
+        return { undone: [receipt.id], skipped: [] };
+      }
+    }
+  };
+  const tab = registerTab({
+    ItemView: class {}, registerIcon() {}, registerView() {}, language: () => 'en'
+  } as never, { followUps, authorized: () => false } as never);
+  Object.assign(plugin, { bot: { tab } });
+  await view.onOpen();
+  try {
+    await setImmediate();
+    t.mock.timers.tick(120);
+    root.querySelector('.tangrow-tasks-text')!.click();
+    const click = (text: string) => root.querySelectorAll('button').find(el => el.text === text)!.click();
+    click('Do it tomorrow');
+    await setImmediate();
+    const status = root.querySelector('.tangrow-bot-task-status')!;
+    assert.equal(status.attributes.role, 'status');
+    click('Undo');
+    await setImmediate();
+    assert.equal(status.textContent, 'Changes undone: 1. Skipped: 0.');
+    assert.ok(root.contains(status), 'the announcing node survived the redraw');
+  } finally { await view.onClose(); }
 });
 
 test('opening and closing task details swaps one panel in place instead of redrawing every row (#324)', async t => {

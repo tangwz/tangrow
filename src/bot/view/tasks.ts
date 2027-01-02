@@ -4,7 +4,7 @@ import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 import { identicalResults, taskDiff, taskPosition } from './task-diff';
-import { tomorrowReceipt } from './tomorrow';
+import { tomorrowReceipt, undoMessage } from './tomorrow';
 export { taskActions } from './task-picker';
 
 export class TaskCardState {
@@ -80,7 +80,7 @@ interface CardContext {
 function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
   context: CardContext, read?: ConflictReader) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
-  if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry);
+  if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry, context.status);
   let generation = 0;
   function hide() {
     generation++;
@@ -212,9 +212,8 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   if (undoable) {
     button(actions, t('Undo'), () => run(async () => {
       if (status) status.textContent = '';
-      const { undone, skipped } = await tasks.undo(id);
-      if (status) status.textContent = t('Changes undone: {undone}. Skipped: {skipped}.',
-        { undone: undone.length, skipped: skipped.length });
+      const result = await tasks.undo(id);
+      if (status) status.textContent = undoMessage(t, result);
     }));
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
