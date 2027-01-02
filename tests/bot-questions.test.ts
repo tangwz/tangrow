@@ -643,8 +643,10 @@ test('a question about a past decision offers one-turn history before folders an
   view.destroy();
 });
 
-for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) test(`approval and undo announce counts and respect focus: ${scenario}`, async () => {
+const focusScenarios = ['stay', 'move', 'conflict', 'move during conflict', 'conflict first', 'move before approval returns (conflict first)'];
+for (const scenario of focusScenarios) test(`approval and undo announce counts and respect focus: ${scenario}`, async () => {
   const delayed = scenario.includes('conflict');
+  const conflictFirst = scenario.includes('conflict first');
   const move = scenario.startsWith('move');
   const { bot } = await setup();
   const document = { activeElement: null as ViewElement | null };
@@ -680,6 +682,7 @@ for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) tes
     replacement: '- [ ] ' + id + ' ⏳ 2027-01-02', edit: { kind: 'date', marker: '⏳', date: '2027-01-02' }
   }}));
   let release!: () => void;
+  let finishApply!: () => void;
   const tasks = {
     revision: () => ++revision,
     list: () => [{ id: state === 'pending' ? 'proposal' : 'group', state,
@@ -693,6 +696,7 @@ for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) tes
       await Promise.resolve();
       state = 'applied';
       view.refreshTasks();
+      if (conflictFirst) await new Promise<void>(resolve => { finishApply = resolve; });
       return { changeSetId: 'group', summary: { done: ['first'], paused: [{ id: 'second', reason: 'conflict' }] } };
     },
     async undo() {
@@ -717,21 +721,27 @@ for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) tes
     target.click();
     if (move && (!delayed || label === 'Undo')) input.focus();
   };
-  async function finishConflict() {
+  async function finishConflict(beforeApply = false) {
     assert.ok(root.text.includes('Checking the task line…'));
     if (move) input.focus();
     release();
     await nextFrame();
     assert.ok(root.text.includes('second edited'));
     const undo = root.all().find(el => el.tag === 'button' && el.text === 'Undo')!;
+    if (beforeApply) {
+      assert.equal(undo.scrolled, undefined);
+      finishApply();
+      await nextFrame();
+    }
     assert.deepEqual(undo.scrolled, move ? undefined : { block: 'nearest', inline: 'nearest' });
   }
   click('Allow once');
   assert.ok(regions.every(el => !el.text));
   await nextFrame();
+  if (conflictFirst) await finishConflict(true);
   const status = regions.find(el => el.text === 'Changes applied: 1. Not applied: 1.');
   assert.ok(status);
-  if (delayed) await finishConflict();
+  if (delayed && !conflictFirst) await finishConflict();
   assert.equal(status.text, 'Changes applied: 1. Not applied: 1.');
   assert.ok(document.activeElement === (move ? input : root.all().find(el => el.textContent === 'Undo')));
   view.refreshTasks();
