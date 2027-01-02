@@ -1,4 +1,6 @@
 import type { Bot } from '../entry';
+import { button, note } from './controls';
+import type { Translate } from './labels';
 
 type Prior = ReturnType<Bot['memory']['previousLog']>;
 export type DateRetry = 'auto' | 'manual';
@@ -42,4 +44,37 @@ export function briefMemory(bot: Bot, repaint: () => void) {
     return current;
   }
   return { get, clear };
+}
+
+export function todayLogButton(parent: HTMLElement, bot: Bot, t: Translate, current: (el: HTMLButtonElement) => boolean) {
+  let queued = false;
+  let opening = false;
+  const allowed = (): boolean => current(log) && !!bot.grants?.log && bot.briefs.approved && bot.authorized();
+  async function open() {
+    if (opening || !allowed()) return;
+    if (bot.preview().loading) {
+      queued = parent.ownerDocument.activeElement === log;
+      return;
+    }
+    queued = false;
+    opening = true;
+    try {
+      const opened = await bot.openLog().catch(() => false);
+      if (!opened && allowed() && !bot.preview().loading) note(parent, t('No log available today.'));
+    } finally { opening = false; }
+  }
+  const log = button(parent, t('Open today’s log'), open);
+  log.addEventListener('blur', () => { queued = false; });
+  log.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.keyCode === 229
+      || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Enter can reach this button without a subsequent native click.
+    event.preventDefault();
+    if (!event.repeat) log.click();
+  });
+  return { log, resume() {
+    if (!queued) return;
+    queued = false;
+    if (parent.ownerDocument.activeElement === log) void open();
+  } };
 }

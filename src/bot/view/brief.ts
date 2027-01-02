@@ -16,7 +16,7 @@ import { lastAnswer, taskStatus } from './tomorrow';
 import { scheduleTaskExpiry } from './tasks';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
-import { briefMemory, type DateRetry } from './brief-memory';
+import { briefMemory, todayLogButton, type DateRetry } from './brief-memory';
 import type { Translate } from './labels';
 
 type Task = BriefPage['visible'][number];
@@ -131,7 +131,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
   parent.empty();
   const status = taskStatus(parent);
   const header = parent.createDiv();
-  let todayLog: HTMLButtonElement | undefined;
+  let todayLog: ReturnType<typeof todayLogButton> | undefined;
   const briefs = bot.briefs;
   let clearExpiry: (() => void) | undefined;
   let expanded = false;
@@ -220,13 +220,15 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const expiryWarning = receipt ? undefined : expiredUndo;
     const state = JSON.stringify([last, receipt, expiryWarning, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryReason, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
+    // The task index can hide the brief for one paint without changing log access.
+    if (!approved || !connected || !bot.grants?.log || (!pending && !page)) todayLog = undefined;
+    if (page && !loading && bot.grants?.log) todayLog ??= todayLogButton(parent, bot, t, el => !disposed && el === todayLog?.log);
+    if (!pending) todayLog?.resume();
     if (state === previous) return;
     previous = state;
     clearExpiry?.();
     clearExpiry = receipt?.undoable ? scheduleTaskExpiry(parent, [receipt], render) : undefined;
-    // The task index can hide the brief for one paint without changing log access.
-    if (!approved || !connected || !bot.grants?.log || (!pending && !page)) todayLog = undefined;
-    for (const child of Array.from(parent.children)) if (child !== status && child !== header && child !== todayLog) child.remove();
+    for (const child of Array.from(parent.children)) if (child !== status && child !== header && child !== todayLog?.log) child.remove();
     header.empty();
     header.createEl('h3', { text: t('Results') });
     if (!approved || !connected) {
@@ -240,10 +242,6 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     if (loading || pending) return;
     if (page && drafts) {
       queueMicrotask(seen);
-      if (bot.grants?.log) todayLog ??= button(parent, t('Open today’s log'), async () => {
-        if (disposed || !todayLog || !bot.grants?.log || !briefs.approved || !bot.authorized()) return;
-        if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
-      });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
       const body: HTMLElement[] = [];
       note(parent, readyAt(page, t));
