@@ -2797,6 +2797,53 @@ test('a same-position handwritten copy with identical bytes but a new file versi
   }
 });
 
+for (const change of ['reload', 'blur', 'destroy'] as const) {
+  test('brief rechecks the daily log request after reading · ' + change, async ctx => {
+    const { bot, host, files } = await fixture();
+    ctx.after(() => bot.stop());
+    const opened: string[] = [];
+    host.revealSource = async file => { opened.push(file); };
+    files.set(log(day), 'Today');
+    const index = host.index;
+    let ready = true;
+    host.index = () => ({ ...index(), ready });
+    const doc = Object.assign(new EventTarget(), { activeElement: null as ViewElement | null,
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } } });
+    const root = Object.assign(new ViewElement(), { ownerDocument: doc });
+    const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, localSignals() {},
+      page: () => ({ day, keys: [], visible: [], planToday: [], overdue: 0 }) });
+    const view = results(root as unknown as HTMLElement, { ...bot, briefs } as unknown as typeof bot, translator(() => 'en'), assert.fail, false);
+    ctx.after(() => view.destroy());
+    const next = () => new Promise(resolve => setImmediate(resolve));
+    await next();
+    const button = root.querySelectorAll('button').find(el => el.text === 'Open today’s log')!;
+    assert.ok(button);
+    doc.activeElement = button;
+    const read = host.read;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    host.read = async file => {
+      if (file === log(day) && ++reads === 1) await held;
+      return read(file);
+    };
+    button.click();
+    assert.equal(reads, 1);
+    if (change === 'reload') { ready = false; view.render(); }
+    if (change === 'blur') { doc.activeElement = null; button.dispatchEvent(new Event('blur')); }
+    if (change === 'destroy') view.destroy();
+    release();
+    await next();
+    assert.deepEqual(opened, []);
+    ready = true;
+    view.render();
+    view.render();
+    await next();
+    assert.deepEqual(opened, change === 'reload' ? [log(day)] : []);
+    assert.doesNotMatch(root.text, /No log available today/);
+  });
+}
+
 test('previous log uses actual earlier dates and independent read access, never indexes after opt-out', async () => {
   const { bot, host, files, state } = await fixture();
   const opened: string[] = [];

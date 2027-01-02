@@ -47,24 +47,31 @@ export function briefMemory(bot: Bot, repaint: () => void) {
 }
 
 export function todayLogButton(parent: HTMLElement, bot: Bot, t: Translate, current: (el: HTMLButtonElement) => boolean) {
-  let queued = false;
-  let opening = false;
+  let request: { reading: boolean; focused: boolean } | undefined;
+  const focused = (): boolean => parent.ownerDocument.activeElement === log;
   const allowed = (): boolean => current(log) && !!bot.grants?.log && bot.briefs.approved && bot.authorized();
-  async function open() {
-    if (opening || !allowed()) return;
-    if (bot.preview().loading) {
-      queued = parent.ownerDocument.activeElement === log;
-      return;
+  async function resume() {
+    const pending = request;
+    if (!pending || pending.reading) return;
+    const valid = () => request === pending && allowed() && (!pending.focused || focused());
+    if (!valid()) { request = undefined; return; }
+    if (bot.preview().loading) return;
+    pending.reading = true;
+    const opened = await bot.openLog(undefined, () => valid() && !bot.preview().loading).catch(() => false);
+    if (request !== pending) return;
+    if (!opened && valid()) {
+      // A second index refresh can invalidate the path while the note is being read.
+      if (bot.preview().loading) { pending.reading = false; return; }
+      note(parent, t('No log available today.'));
     }
-    queued = false;
-    opening = true;
-    try {
-      const opened = await bot.openLog().catch(() => false);
-      if (!opened && allowed() && !bot.preview().loading) note(parent, t('No log available today.'));
-    } finally { opening = false; }
+    request = undefined;
   }
-  const log = button(parent, t('Open today’s log'), open);
-  log.addEventListener('blur', () => { queued = false; });
+  const log = button(parent, t('Open today’s log'), () => {
+    if (request || !allowed()) return;
+    request = { reading: false, focused: focused() };
+    return resume();
+  });
+  log.addEventListener('blur', () => { request = undefined; });
   log.addEventListener('keydown', event => {
     if (event.key !== 'Enter' || event.defaultPrevented || event.isComposing || event.keyCode === 229
       || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -72,9 +79,5 @@ export function todayLogButton(parent: HTMLElement, bot: Bot, t: Translate, curr
     event.preventDefault();
     if (!event.repeat) log.click();
   });
-  return { log, resume() {
-    if (!queued) return;
-    queued = false;
-    if (parent.ownerDocument.activeElement === log) void open();
-  } };
+  return { log, resume };
 }

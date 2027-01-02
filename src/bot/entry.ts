@@ -148,10 +148,11 @@ function controller(host: BotHost) {
       if (!expected) return;
       await renames.rename(() => gate.renameGrant(expected), root, oldPath, path, folder, sameItem);
     },
-    async openLog(previous?: { date: string; path: string }) {
+    async openLog(previous?: { date: string; path: string }, current?: () => boolean) {
       if (previous && notes.previousLog()?.path !== previous.path) return false;
       const path = await notes.logPath(previous?.date);
       if (!path || !host.revealSource || (previous && (previous.path !== path || notes.previousLog()?.path !== path))) return false;
+      if (current && !current()) return false;
       await host.revealSource(path);
       return true;
     },
