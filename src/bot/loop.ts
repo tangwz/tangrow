@@ -167,7 +167,8 @@ function unsupportedRetry(block: ResultBlock) {
   if (!block.evidence.length) return true;
   const values = (text: string) => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
   const cited = new Set(block.evidence.flatMap(source => values(source.quote)));
-  return values(block.text).some(value => !cited.has(value));
+  const text = block.text.replace(/^ {0,3}\d{1,9}[.)][ \t]+/gm, '');
+  return values(text).some(value => !cited.has(value));
 }
 
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
@@ -228,8 +229,8 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed, input.onLongRules);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
-    const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
-      + input.goal + '\n' + dataMessage(pending, input.locale) }];
+    const request = 'Today is ' + input.today + '.\nUser request:\n' + input.goal + '\n';
+    const messages: EngineMessage[] = [{ role: 'user', content: request + dataMessage(pending, input.locale) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
     const system = systemPrompt(input.locale, limit) + (input.taskData ? [
       ' Draft content only. Never send, contact people or act outside the vault. Explain that the user must send drafts personally.',
@@ -299,12 +300,19 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
       const failedCitations = answered && recovering && outcome.dropped > rejectedBefore
         && outcome.blocks.every(block => !block.evidence.length);
-      if (answered && recovering && (failedCitations || citationRetry && outcome.blocks.some(unsupportedRetry)
+      const gapOnly = citationRetry && answered && object(json) && json.complete === false && !!outcome.missing
+        && outcome.dropped === rejectedBefore && outcome.blocks.length === 1 && !outcome.blocks[0]!.evidence.length;
+      if (answered && recovering && (failedCitations || citationRetry && !gapOnly && outcome.blocks.some(unsupportedRetry)
         || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
       } else if (answered) {
+        if (gapOnly) {
+          outcome.blocks = [{ text: input.locale === 'zh-CN' ? '无法从指定笔记中核实所问信息。'
+            : 'I could not verify the requested information from the selected notes.', evidence: [] }];
+          outcome.missing = '';
+        }
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
@@ -320,7 +328,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (failedCitations) {
           citationRetry = true;
           messages.splice(0, messages.length,
-            { role: 'user', content: 'User request:\n' + input.goal + '\n' + dataMessage(tools.citationExcerpts(), input.locale) },
+            { role: 'user', content: request + dataMessage(tools.citationExcerpts(), input.locale) },
             { role: 'user', content: input.locale === 'zh-CN'
               ? '上次引文与正文不符。请根据指定笔记重新回答原问题，action="finish"，calls=[]。每一项答案都要有对应的原句作证；quote 只复制正文，不含标题或编号。没有直接依据的部分，第一句说明无法确定，complete=false，missing 写明缺项。'
               : 'The previous citations did not match the note text. Answer the original question again with action="finish", calls=[]. Support each claim with an exact quote from the body, without titles or IDs. State any unsupported part first, set complete=false and identify the gap in missing.' });

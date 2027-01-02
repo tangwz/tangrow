@@ -321,6 +321,52 @@ for (const locale of ['zh-CN', 'en'] as const) {
   });
 }
 
+async function retryPlan(block: { text: string; evidence: unknown[] }, complete = true, missing = '', locale: 'en' | 'zh-CN' = 'en') {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.input.locale = locale;
+  f.input.goal = 'Which plan is due tomorrow?';
+  f.files.set(agenda, 'Plan A takes 32 days.\nPlan B takes 19 days.');
+  const miss = look(search('absent'));
+  const result = await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }),
+    { action: 'finish', complete, missing, blocks: [block] });
+  return { result, request: f.history[3]! };
+}
+
+test('citation retry preserves the date and original question, not the rejected draft', async () => {
+  const { request } = await retryPlan({ text: 'Plan B takes 19 days.', evidence: [{ note: 'N1', quote: '19 days' }] });
+  assert.match(request, /^Today is 2026-12-26\.\nUser request:\nWhich plan is due tomorrow\?/);
+  assert.doesNotMatch(request, /REJECTED/);
+});
+
+test('citation retry ignores ordered list markers, not decimals or unsupported durations', async () => {
+  const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
+  const text = '1. Plan B takes 19 days.\n  2) 19 days.';
+  const { result } = await retryPlan({ text, evidence });
+  assert.equal(result.state, 'done');
+  assert.equal(result.blocks[0]?.text, text);
+  for (const text of ['1. Plan B takes 32 days.', '1.5 days.', 'Plan B: 32. Not 19.']) {
+    assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
+  }
+});
+
+test('an uncited gap on retry yields only a fixed notice, never model claims', async () => {
+  for (const locale of ['en', 'zh-CN'] as const) {
+    const { result } = await retryPlan({ text: 'Plan C duration is unknown.', evidence: [] }, false, 'Plan C duration', locale);
+    assert.equal(result.state, 'done');
+    assert.equal(result.missing, '');
+    assert.deepEqual(result.blocks, [{ text: locale === 'en'
+      ? 'I could not verify the requested information from the selected notes.'
+      : '无法从指定笔记中核实所问信息。', evidence: [] }]);
+    const forged = await retryPlan({ text: 'Plan C takes 77 days.', evidence: [] }, false, '77 days', locale);
+    assert.deepEqual([forged.result.blocks, forged.result.missing], [result.blocks, '']);
+  }
+  for (const evidence of [[{ note: 'N1', quote: 'invented' }], [{ note: 'N2', quote: '19 days' }]]) {
+    const { result } = await retryPlan({ text: 'Unknown', evidence }, false, 'Plan C duration');
+    assert.deepEqual([result.error, result.blocks], ['invalid-output', []]);
+  }
+});
+
 test('a citation retry cannot drop all evidence or cite a different value from the same note', async () => {
   for (const evidence of [[], [{ note: 'N1', quote: 'A: 12.5' }], [{ note: 'N1', quote: 'B: 2.5' }]]) {
     const f = fixture();
