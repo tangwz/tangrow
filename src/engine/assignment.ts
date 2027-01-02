@@ -61,7 +61,7 @@ function visibleTask(host: EngineHost, text: string, line: number, done = false)
 // Only a short-lived controller approval can reach this path. Never replay a
 // write on restart. File creation precedes linking so a race cannot leave a dangling link.
 export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>,
-  authorize?: (action: AssignmentAction, created?: boolean) => Promise<boolean>) {
+  authorize?: (action: AssignmentAction, created?: boolean) => Promise<boolean | (() => Promise<void>)>) {
   if (action.kind === 'split' || action.kind === 'undo-split') {
     const { patch, lines, snapshot } = action;
     // The clicked parent is a precondition, never a destination for child rows.
@@ -129,17 +129,24 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     || !rows || row === undefined || (!restored && actual !== expected)
     || (kind !== 'start' && rows.filter(r => r.replace(/\r$/u, '') === actual).length !== 1)) throw new WriteConflict();
   if (kind === 'verify') return action.verifySaved ? confirm(current, true) : undefined;
-  if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
     if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length) throw new WriteConflict();
     // A matching open editor can be stale. Only undo on disk and never flush the editor during read-back.
     const next = current.slice(0, -suffix.length);
-    const guard = Object.assign(allowed, { diskOnly: true, abort(): never { throw new WriteConflict(); } });
-    if (!await host.replace(path, current, next, guard)) throw new WriteConflict();
+    const refused = new WriteConflict();
+    const guard = Object.assign(allowed, { diskOnly: true, abort(): never { throw refused; } });
+    const release = await authorize?.(action);
+    try {
+      if (!await host.replace(path, current, next, guard)) throw refused;
+    } catch (error) {
+      if (error === refused && typeof release === 'function') await release();
+      throw error;
+    }
     await settle?.();
     return confirm(next, true);
   }
+  if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   let replacement = kind === 'undo' ? original : after;
   if ('output' in action) {
     const out = action.output;

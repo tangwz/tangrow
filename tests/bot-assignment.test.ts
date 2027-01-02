@@ -636,6 +636,52 @@ test('a returned draft and its authorized journal receipt commit together', asyn
   assert.equal(reload.list[0]?.state, 'decision');
 });
 
+test('assignment detail retries a refused append undo but not a row reinserted after commit', async () => {
+  const { assignments } = await import('../src/bot/view/assignments');
+  const { ViewElement } = await import('./fixtures/bot-view');
+  for (const reinsert of [true, false]) {
+    const { delegate, host, engine, files, state } = await fixture();
+    files.delete(overview);
+    let writes = 0;
+    const replace = engine.replace;
+    engine.replace = async (...args) => {
+      if (!await replace(...args)) return false;
+      writes++;
+      return true;
+    };
+    engine.saveTask = async (path, expected) => files.get(path) === expected;
+    const runtime = new EngineRuntime({
+      host: { ...engine, resolveLink: () => null, exists: path => files.has(path) }, now: Date.now,
+      id: () => crypto.randomUUID(), device: () => 'here', locale: () => 'en',
+      canUse: () => true, notify() {}, persist: async () => {}
+    });
+    host.assignment!.retained = id => runtime.hasAssignment(id);
+    host.assignment!.apply = (a, dest, valid) => runtime.assignment(a, dest, valid, async () => {
+      if (a.kind === 'undo' && reinsert) files.set(overview, a.patch.after + '\n');
+    });
+    const { draft } = await (await delegate.preview('outline')).decide('once', ['Work']);
+    const text = files.get(overview);
+    state.fail = !reinsert;
+    await assert.rejects(delegate.undo(draft!));
+    state.fail = false;
+    runtime.load(runtime.toJSON());
+    const bot = createBot(host)!;
+    await bot.delegate.restore();
+    const item = bot.delegate.list[0]!;
+    assert.ok(item.undoing);
+    const card = new ViewElement();
+    const ui = { setIcon() {}, language: () => 'en' } as unknown as NonNullable<BotHost['ui']>;
+    const close = assignments(card as unknown as HTMLElement, bot, ui, key => key, '', undefined, false, undefined, item.id);
+    const retry = card.querySelectorAll('button').find(b => b.text === 'Undo');
+    assert.equal(!!retry, !reinsert);
+    close();
+    if (reinsert) await assert.rejects(bot.delegate.undo(item));
+    else await bot.delegate.undo(item);
+    assert.equal(files.get(overview), reinsert ? text : '');
+    assert.equal(writes, 1);
+  }
+});
+
 test('a crash after undo retires the draft without repeating a task write', async () => {
   for (const append of [true, false]) {
     const { delegate, row, files, host } = await fixture();

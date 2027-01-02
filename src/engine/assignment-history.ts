@@ -10,7 +10,7 @@ export interface AssignmentReceipt {
   at: number;
   digest: string;
   reverting?: true;
-  /** A finished inverse is ordinary bounded history, never a second approval. */
+  /** A spent inverse is ordinary bounded history, never a second approval. */
   reverted?: true;
 }
 
@@ -63,6 +63,12 @@ export function history(runs: EngineRuns, device: string, now: () => number, sav
         if (!saved) await store(next);
       } else {
         if (!saved) throw new WriteConflict();
+        if (action.kind === 'undo' && action.patch.append) {
+          // Once the row is removed, an identical row may be a new manual edit.
+          // Spend the receipt before writing; only a proven refusal can restore it.
+          await store({ ...saved, reverting: true, reverted: true });
+          return () => store(saved);
+        }
         if (!saved.reverting) await store({ ...saved, reverting: true });
       }
       return !!saved?.reverting;
