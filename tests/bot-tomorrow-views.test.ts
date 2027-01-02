@@ -176,6 +176,16 @@ for (const source of ['main', 'brief']) for (const outcome of [
           assert.match(view.text, /2026-12-26 → 2026-12-01/u);
           assert.equal(buttons(view, 'Undo').length, 0);
         }
+        if (source === 'brief') {
+          const previous = tasks.list()[0]!;
+          const nextReceipt: TaskCard = { ...previous, id: 'next', state: 'applied', undoable: true,
+            edits: previous.edits.map(edit => ({ ...edit, restored: false })) };
+          ctx.mock.method(tasks, 'list', () => [previous, nextReceipt]);
+          actions.last = { id: nextReceipt.id, row: 'next', result: 'applied' };
+          page.render();
+          assert.equal(buttons(brief, 'Undo').length, 1);
+          assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
+        }
       }
       assert.equal(navigated, false);
     } finally { page.destroy(); thread.destroy(); }

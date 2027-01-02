@@ -214,7 +214,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const recorded = daily?.count ?? 0;
     const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
     const last = bot.followUps.actions?.last;
-    const expiredUndo = trackBriefUndo(status, approved && connected, last, render);
+    const expiredUndo = trackBriefUndo(status, approved && connected, last, render, t('The 7-day undo period has expired.'));
     const expiryWarning = receipt ? undefined : expiredUndo;
     const state = JSON.stringify([last, receipt, expiryWarning, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryReason, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
