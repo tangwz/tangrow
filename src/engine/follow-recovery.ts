@@ -13,10 +13,10 @@ const files = new WeakMap<StoredChangeSet, () => boolean>();
 
 // Pin the live object per operation. Sync can recreate the note between clicks.
 export function bindTomorrowFile(entry: StoredChangeSet, host: EngineHost) {
-  const path = entry.record.changes[0]!.target;
-  const file = host.taskFile?.(path);
-  const sameFile = () => !!file && file === host.taskFile?.(path);
-  files.set(entry, sameFile);
+  const target = () => entry.record.changes[0]!.target;
+  const file = host.taskFile?.(target());
+  const sameFile = () => !!file && file === host.taskFile?.(target());
+  if (file) files.set(entry, sameFile);
   return sameFile;
 }
 
@@ -156,7 +156,8 @@ export async function verifyTomorrow(entry: StoredChangeSet, host: EngineHost) {
   const change = record.changes[0], proof = record.followUp;
   if (!proof || change?.kind !== 'edit-task' || !['applying', 'undoing'].includes(record.state)) return false;
   if (host.taskReady?.(change) === 'busy') return false;
-  const sameFile = bindTomorrowFile(entry, host);
+  // A deferred check follows renames but must not adopt a replacement at the old path.
+  const sameFile = files.get(entry) ?? bindTomorrowFile(entry, host);
   const read = sameFile() && await host.readForWrite?.(change.target).catch(() => undefined);
   if (!read || read.fromEditor || read.content === null || !await confirmed(host, change.target, read.content, sameFile).catch(() => false)) return false;
   const matched = digest(read.content) === proof.expected;

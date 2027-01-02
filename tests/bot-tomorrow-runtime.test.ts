@@ -103,6 +103,43 @@ test('an uncertain tomorrow write cannot be staged again, even after another tas
   assert.equal(await plan(line, 4), 'applied');
 });
 
+for (const recovered of [false, true]) {
+  test('an unresolved tomorrow edit follows a rename · recovered: ' + recovered, async () => {
+    const { engine, host, state, click, reload } = setup();
+    const replace = host.replace;
+    host.replace = async () => { throw Error('Disconnected'); };
+    assert.equal(await click(), 'unverified');
+    host.replace = replace;
+    if (recovered) {
+      reload();
+      await engine.recover();
+    }
+    state.path = 'Work/New.md';
+    await engine.renamed(path, state.path);
+    assert.equal(await engine.planTomorrow({ ...request, path: state.path }, () => true), 'unverified');
+    assert.equal(state.disk.changeSets.length, 1);
+    assert.equal(state.writes, 0);
+  });
+}
+
+test('deferred verification cannot transfer an unresolved edit to a replacement file', async () => {
+  const { engine, host, state, click, reload } = setup();
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await click(), 'unverified');
+  host.replace = replace;
+  reload();
+  state.busy = true;
+  await engine.recover();
+  state.file = structuredClone(state.file);
+  state.busy = false;
+  engine.wakeTasks?.();
+  await engine.whenIdle();
+  assert.equal(await click(), 'applied');
+  assert.equal(state.writes, 1);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+});
+
 test('raw snapshot includes YAML, and the queued click owns a copy of its request', async () => {
   const { engine, state, click } = setup();
   state.text = raw.replace('a: 1', 'a:  1');
