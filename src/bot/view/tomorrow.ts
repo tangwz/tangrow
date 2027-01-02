@@ -78,7 +78,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
-    const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
+    const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: (detail?.line ?? edited.line) + 1, title: message }) : message);
     // An assertive alert would interrupt the atomic announcement of counts and reason in Orca.
     if (!status || !undoOutcome(tomorrow)) warning.setAttribute('role', 'alert');
     if (!undoable) return;
@@ -135,6 +135,7 @@ export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate
 }
 
 type DetailTask = TaskLineRef & { path: string };
+const shownDetails = new WeakMap<HTMLElement, { id: string; item: DetailTask }>();
 
 function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask) {
   const edit = entry.edits[0];
@@ -152,6 +153,18 @@ function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask) {
 export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask, status?: HTMLElement) {
   const tasks = service.tasks;
   const entry = service.actions.receipt(tasks);
-  if (!tasks || !entry || !matchesDetail(tasks, entry, item)) return;
+  const shown = status && shownDetails.get(status);
+  if (status) shownDetails.delete(status);
+  if (!tasks || !entry) return;
+  if (!matchesDetail(tasks, entry, item)) {
+    // Redacted edits cannot authorize a card, but the same detail can announce loss of access.
+    if (shown?.id === entry.id && entry.tomorrow === 'unavailable'
+      && shown.item.path === item.path && shown.item.line === item.line
+      && shown.item.status === item.status && shown.item.label === item.label) {
+      observeReceipt(tasks, entry, status, t);
+    }
+    return;
+  }
+  if (status) shownDetails.set(status, { id: entry.id, item });
   tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, tasks, entry, status, item);
 }

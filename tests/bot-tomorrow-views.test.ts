@@ -76,6 +76,53 @@ test('task detail restores its own tomorrow receipt after redraw and reopening, 
   tab.dispose();
 });
 
+for (const outcome of ['unavailable', 'expired'] as const) {
+  test('task detail after a move · ' + outcome, async () => {
+    const { detailAnswer } = await import('../src/bot/view/tomorrow');
+    const change = { target: 'Work.md', line: 3, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
+    const item = { path: change.target, line: 4, label: 'Read ⏳ 2026-12-26', status: ' ' };
+    let reason: TaskCard['tomorrow'] = 'confirmed';
+    const actions = new FollowActions();
+    actions.last = { id: 'receipt', result: 'applied', row: 'read' };
+    const tasks = {
+      list: () => [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
+        edits: reason === 'unavailable' ? [] : [{ change, restored: false }] }],
+      taskLines: () => reason === 'unavailable' ? [] : [{ ...item, original: change.replacement }]
+    };
+    const service = { actions, tasks } as unknown as FollowUps;
+    const render = (status: ViewElement, row = item) => {
+      const root = new ViewElement();
+      detailAnswer(element(root), service, t, row, element(status));
+      return root;
+    };
+    const status = new ViewElement();
+    const switched = new ViewElement();
+    assert.equal(buttons(render(status), 'Undo').length, 1);
+    render(switched);
+    render(switched, { ...item, path: 'Other.md' });
+    reason = outcome;
+    const fresh = new ViewElement();
+    render(fresh);
+    assert.equal(fresh.text, '');
+    if (outcome === 'unavailable') {
+      render(switched, { ...item, path: 'Other.md' });
+      assert.equal(switched.text, '');
+    }
+    const root = render(status);
+    assert.equal(buttons(root, 'Undo').length, 0);
+    if (outcome === 'expired') {
+      assert.match(root.text, /Line 5 · The 7-day undo period has expired/u);
+      assert.doesNotMatch(root.text, /Line 4/u);
+    } else {
+      assert.equal(root.text, '');
+      assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+    }
+    status.textContent = '';
+    render(status);
+    assert.equal(status.text, '');
+  });
+}
+
 for (const source of ['main', 'brief']) for (const outcome of [
   'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
 ] as const) {
