@@ -132,9 +132,13 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
-    if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length
-      || !await host.replace(path, current, current.slice(0, -suffix.length), allowed)) throw new WriteConflict();
-    return confirm(current.slice(0, -suffix.length));
+    if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length) throw new WriteConflict();
+    // A matching open editor can be stale. Only undo on disk and never flush the editor during read-back.
+    const next = current.slice(0, -suffix.length);
+    const guard = Object.assign(allowed, { diskOnly: true, abort(): never { throw new WriteConflict(); } });
+    if (!await host.replace(path, current, next, guard)) throw new WriteConflict();
+    await settle?.();
+    return confirm(next, true);
   }
   let replacement = kind === 'undo' ? original : after;
   if ('output' in action) {

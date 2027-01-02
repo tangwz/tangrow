@@ -2231,7 +2231,7 @@ test('assignment start and undo require disk confirmation for an existing task a
     const restarted = createBot(host)!.delegate;
     await restarted.restore();
     assert.ok(undo ? restarted.list[0]?.undoing : restarted.list[0]?.starting);
-    assert.deepEqual(checks, [...(undo ? [false] : []), false, true]);
+    assert.deepEqual(checks, [...(undo ? [false] : []), undo && append, true]);
     disk = files.get(path);
     const saved = createBot(host)!.delegate;
     await saved.restore();

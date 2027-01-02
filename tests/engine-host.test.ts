@@ -74,6 +74,35 @@ function setup() {
   return { app, host, records };
 }
 
+test('undoing an appended assignment never flushes a stale overview editor over newer disk text', async () => {
+  for (const timing of ['before', 'after read', 'after process', 'clean']) {
+    const { app, host } = setup();
+    host.allowTaskEdit = () => true;
+    const dest = { overview: 'Work/Tasks.md', inbox: 'Inbox', tag: 'bot' };
+    const patch = appendPatch(dest.overview, null, 'outline', dest.tag);
+    const file = app.vault.seedFile(dest.overview, patch.after + '\n');
+    const view = openEditor(app, file);
+    if (timing === 'before') file.content += 'Manual note';
+    if (timing === 'after read') {
+      const read = app.vault.read.bind(app.vault);
+      app.vault.read = async target => {
+        const text = await read(target);
+        app.vault.read = read;
+        file.content += 'Manual note';
+        return text;
+      };
+    }
+    const undo = () => applyAssignment(host, { kind: 'undo', patch }, dest, () => true, async () => {
+      if (timing === 'after process') file.content += 'Manual note';
+    });
+    if (timing === 'clean') await undo();
+    else await assert.rejects(undo());
+    const expected = timing === 'before' || timing === 'after read' ? patch.after + '\n' : '';
+    assert.equal(view.getViewData(), expected);
+    assert.equal(file.content, expected + (timing === 'clean' ? '' : 'Manual note'));
+  }
+});
+
 test('assignment undo never trashes a same-content replacement or overwrites a late edit', async () => {
   for (const change of ['replacement', 'late edit']) {
     const { app: { vault }, host } = setup();
