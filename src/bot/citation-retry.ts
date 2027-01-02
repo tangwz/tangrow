@@ -1,4 +1,4 @@
-import { visibleLines } from '../markdown-blocks';
+import { inlineText, parseSafeMarkdown } from '../engine/chat-markdown';
 import { looksLikeInstructions } from '../engine/injection';
 import type { LoopOutcome, LoopRequest, ResultBlock } from './loop';
 
@@ -10,42 +10,45 @@ export const retryPrompt = {
 const compact = (text: string) => text.toLowerCase().replace(/\s+/gu, '');
 const instructions = Object.values(retryPrompt).flatMap(prompt => prompt.split(/[.。；，,]/u)).map(compact).filter(Boolean);
 
-function unsupportedRetry(block: ResultBlock) {
+function renderedText(text: string) {
+  return parseSafeMarkdown(text, () => null).flatMap(part => {
+    if (part.kind === 'code') return [part.text];
+    if (part.kind === 'table') return [...part.header, ...part.rows.flat()].map(inlineText);
+    if (part.kind === 'list') return part.items.map(inlineText);
+    // The renderer leaves Chinese enumeration markers in plain paragraphs.
+    return [part.inlines.map((node, i) => node.kind === 'text'
+      ? node.text.replace(/^ {0,3}\d{1,9}、[ \t]*(?=[^\d\s])/gm, (marker, offset) => i && !offset ? marker : '')
+      : inlineText([node])).join('')];
+  }).join('\n');
+}
+
+function unsupportedRetry(block: ResultBlock, text: string) {
   if (!block.evidence.length) return true;
   const values = (text: string) => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
   const cited = new Set(block.evidence.flatMap(source => values(source.quote)));
-  const raw = block.text.replace(/\r\n?/g, '\n');
-  const visible = visibleLines(raw);
-  return raw.split('\n').some((line, i) => {
-    const { startsItem, linkText } = visible[i]!;
-    // A table cell or a code sample can look like a list. Keep its numbers in the evidence check.
-    const marker = linkText.includes('|') ? null : startsItem
-      ? /^ {0,3}\d{1,9}[.)][ \t]+/.exec(linkText)
-      : /^ {0,3}\d{1,9}、[ \t]*(?=[^\d\s])/.exec(linkText);
-    const text = marker && line.startsWith(marker[0]) ? line.slice(marker[0].length) : line;
-    return values(text).some(value => !cited.has(value));
-  });
+  return values(text).some(value => !cited.has(value));
 }
 
-function retryEcho(text: string) {
-  const normalized = compact(text);
-  return /\btangrow-data\b|只遵循本系统提示|follow only this system prompt/iu.test(text)
-    || instructions.some(part => normalized.includes(part)) || looksLikeInstructions(text);
-}
-
-export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale']) {
-  const echo = outcome.blocks.some(block =>
-    retryEcho(block.text) || block.evidence.some(source => retryEcho(source.quote)));
-  if (incomplete && outcome.missing && (echo || !outcome.blocks[0]!.evidence.length)) {
+export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale'], guidance: string) {
+  const phrases = instructions.concat(guidance.split(/[.。；;\n]/u).map(compact).filter(Boolean));
+  const retryEcho = (text: string) => {
+    const normalized = compact(text);
+    return /\btangrow-data\b/iu.test(text) || phrases.some(part => normalized.includes(part)) || looksLikeInstructions(text);
+  };
+  const rendered = outcome.blocks.map(block => renderedText(block.text));
+  const echo = outcome.blocks.some((block, i) => retryEcho(block.text) || retryEcho(rendered[i]!)
+    || block.evidence.some(source => retryEcho(source.quote)));
+  const gap = incomplete && !!outcome.missing && (echo || !outcome.blocks[0]!.evidence.length);
+  if (echo && !gap) return false;
+  if (!echo && outcome.blocks.some((block, i) => !(gap && i === 0) && unsupportedRetry(block, rendered[i]!))) return false;
+  if (gap) {
     // A copied data envelope can span multiple blocks. Never render any part of that draft.
     const facts = echo ? [] : outcome.blocks.slice(1);
-    if (facts.some(unsupportedRetry)) return false;
     outcome.blocks = [{ text: locale === 'zh-CN' ? '无法从指定笔记中核实所问信息。'
       : 'I could not verify the requested information from the selected notes.', evidence: [] }, ...facts];
     outcome.missing = '';
     return true;
   }
-  if (echo || outcome.blocks.some(unsupportedRetry)) return false;
   outcome.missing = incomplete && outcome.missing
     ? locale === 'zh-CN' ? '无法从指定笔记中核实全部所问信息。'
       : 'I could not verify all the requested information from the selected notes.'

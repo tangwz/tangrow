@@ -203,14 +203,17 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
   return true;
 }
 
-function dataMessage(results: ToolResult[], locale: LoopRequest['locale']) {
-  if (!results.length) return '';
+function dataContext(results: ToolResult[], locale: LoopRequest['locale']) {
   const blocks = results.map((result, i) => ({
     id: 'call-' + (i + 1), label: result.label, text: result.text,
     ...(result.suspicious ? { suspiciousSources: ['untrusted'] } : {})
   }));
   const { notice, data } = renderContextData({ blocks, notes: [], titleOnly: [] }, locale);
-  return notice + '\n' + data + '\n';
+  return { notice, content: notice + '\n' + data + '\n' };
+}
+
+function dataMessage(results: ToolResult[], locale: LoopRequest['locale']) {
+  return results.length ? dataContext(results, locale).content : '';
 }
 
 export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
@@ -239,7 +242,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
     let previousSearchBatch: string | undefined;
     let recoveryRepliesLeft = 0;
-    let citationRetry = false;
+    let retryGuidance: string | undefined;
     const searchOutputLines = new Set<string>();
     const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
     const continuations: ToolResult[] = [];
@@ -295,7 +298,8 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         && outcome.blocks.every(block => !block.evidence.length);
       if (answered && recovering && (failedCitations
         || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines))
-        || citationRetry && (outcome.dropped > rejectedBefore || !validateRetry(outcome, object(json) && json.complete === false, input.locale)))) {
+        || retryGuidance && (outcome.dropped > rejectedBefore
+          || !validateRetry(outcome, object(json) && json.complete === false, input.locale, retryGuidance)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
@@ -313,9 +317,10 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         if (calls.length) record.calls = ['refused'];
         if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
         if (failedCitations) {
-          citationRetry = true;
+          const context = dataContext(tools.citationExcerpts(), input.locale);
+          retryGuidance = system + '\n' + context.notice;
           messages.splice(0, messages.length,
-            { role: 'user', content: request + dataMessage(tools.citationExcerpts(), input.locale) },
+            { role: 'user', content: request + context.content },
             { role: 'user', content: retryPrompt[input.locale] });
         }
         continue;
