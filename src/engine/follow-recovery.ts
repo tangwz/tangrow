@@ -59,16 +59,20 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
   if (!file || !Number.isFinite(file.stat.ctime) || !replacement) return 'unchanged';
   // A fresh button can outlive the last visible receipt. Check the staged intent
   // inside the engine queue, even if another edit moved this unique task line.
-  const pending = runs.changeSets.some(entry => {
+  const pending = runs.changeSets.filter(entry => {
     const { record } = entry;
     if (!record.followUp) return false;
     const change = record.changes[0];
     return change?.kind === 'edit-task' && change.target === path
       && (record.state === 'applying' || (record.followUp.issue === 'unverified' && record.items[change.id]?.status === 'paused'))
-      && change.original === original && change.replacement === replacement
-      && entry.device === deps.device() && files.get(entry)?.();
+      && change.replacement === replacement && entry.device === deps.device();
   });
-  if (pending) return 'unverified';
+  // Missing at load is not evidence of replacement. Pin the first available file.
+  if (pending.some(entry => {
+    const change = entry.record.changes[0];
+    return change?.kind === 'edit-task' && change.original === original
+      && (files.get(entry) ?? bindTomorrowFile(entry, host))();
+  })) return 'unverified';
   const created = file.stat.ctime;
   const inspected = await host.readForWrite?.(path).catch(() => undefined);
   const before = inspected?.content;
@@ -89,9 +93,19 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
   record.items[change.id] = { status: 'writing', before: prior, predicted: revisionOf(host, next)! };
   const entry: StoredChangeSet = { source: 'bot', device: deps.device(), proposalId, record: structuredClone(record) };
   const sameFile = bindTomorrowFile(entry, host);
+  // Retire old claims on the same output in the intent checkpoint. Otherwise a
+  // restart could mistake this write for proof of an earlier interrupted one.
+  const retired = pending.map(previous => {
+    const saved = previous.record;
+    previous.record = structuredClone(saved);
+    previous.record.followUp!.issue = 'unavailable';
+    finish(previous.record, false);
+    return { previous, saved };
+  });
   runs.changeSets.push(entry);
   try { await deps.persist('bot'); }
   catch {
+    for (const { previous, saved } of retired) previous.record = saved;
     runs.changeSets.splice(runs.changeSets.indexOf(entry), 1);
     return 'unchanged';
   }

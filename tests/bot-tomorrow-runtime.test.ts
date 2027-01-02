@@ -135,9 +135,46 @@ test('deferred verification cannot transfer an unresolved edit to a replacement 
   state.busy = false;
   engine.wakeTasks?.();
   await engine.whenIdle();
+  const old = state.disk.changeSets[0]!.record.id;
+  state.saving = () => { throw Error('Storage full'); };
+  assert.equal(await click(), 'unchanged');
+  assert.equal(engine.changeSet(old)?.record.state, 'applying');
+  state.saving = () => {};
   assert.equal(await click(), 'applied');
   assert.equal(state.writes, 1);
-  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  const fresh = state.disk.changeSets[1]!.record.id;
+  reload();
+  await engine.recover();
+  assert.deepEqual(engine.changeSets().filter(entry => engine.undoable(entry)).map(entry => entry.record.id), [fresh]);
+  await assert.rejects(engine.undo(old));
+  assert.equal(state.text, raw.replace(line, planned));
+  assert.equal((await engine.undo(fresh)).undone.length, 1);
+  assert.equal(state.text, raw);
+  reload();
+  await engine.recover();
+  assert.equal(await click(), 'applied');
+});
+
+test('an absent file at load cannot bypass an unresolved edit before recovery wakes', async () => {
+  const { engine, host, state, click, reload, undo } = setup();
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await click(), 'unverified');
+  host.replace = replace;
+  state.exists = false;
+  reload();
+  state.busy = true;
+  await engine.recover();
+  state.busy = false;
+  state.exists = true;
+  assert.equal(await click(), 'unverified');
+  reload();
+  await engine.recover();
+  assert.equal(await click(), 'unverified');
+  assert.equal(state.disk.changeSets.length, 1);
+  await assert.rejects(undo());
+  assert.equal(state.writes, 0);
+  assert.equal(state.text, raw);
 });
 
 test('raw snapshot includes YAML, and the queued click owns a copy of its request', async () => {
