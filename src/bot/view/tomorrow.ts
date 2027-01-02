@@ -218,7 +218,8 @@ function matchesDetail(tasks: TaskCards, edit: DetailEdit | undefined, item: Det
   return rows.length === 1 && rows[0]!.line === item.line && rows[0]!.original === current;
 }
 
-export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask, status?: HTMLElement) {
+export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask,
+  status?: HTMLElement, error?: HTMLElement) {
   const tasks = service.tasks;
   const entry = service.actions.receipt(tasks);
   const shown = status && shownDetails.get(status);
@@ -233,7 +234,9 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
       && (row.original === failed.original || row.original === failed.replacement));
     if (rows?.length !== 1 || rows[0]!.line !== item.line) return;
     const match = TASK_LINE.exec(rows[0]!.original);
-    if (match && match[2] === item.status && match[4] === item.label) note(parent, failure(t, last.result));
+    if (match && match[2] === item.status && match[4] === item.label) {
+      (error ?? note(parent, '')).textContent = failure(t, last.result);
+    }
     return;
   }
   const same = shown && shown.item.path === item.path && shown.item.line === item.line

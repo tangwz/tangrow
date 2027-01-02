@@ -61,6 +61,48 @@ function setup() {
   return { state, host, engine, click, card, undo, reload: () => engine.load(structuredClone(state.disk)) };
 }
 
+test('a confirmed refusal allows a manual retry and undo after unlocking', async () => {
+  const { state, click, undo, card } = setup();
+  state.failRead = true;
+  assert.equal(await click(), 'unchanged');
+  assert.equal(await click(), 'unchanged');
+  assert.equal(state.disk.changeSets.length, 0);
+  state.failRead = false;
+  assert.equal(await click(), 'applied');
+  assert.equal(card().undoable, true);
+  await undo();
+  assert.equal(state.text, raw);
+});
+
+test('an uncertain tomorrow write cannot be staged again, even after another task or recovery', async () => {
+  const { state, host, engine, reload } = setup();
+  const other = '- [ ] Another task';
+  state.text += '\r\n' + other;
+  const plan = (original = line, index = 3) => engine.planTomorrow({
+    ...request, original, line: index, revision: revisionOfParts(null, state.text, state.text)
+  }, () => true);
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await plan(), 'unverified');
+  host.replace = replace;
+  assert.equal(await plan(), 'unverified');
+  assert.equal(state.disk.changeSets.length, 1);
+  assert.equal(state.writes, 0);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  assert.equal(await plan(other, 4), 'applied');
+  assert.equal(await plan(), 'unverified');
+  state.text = state.text.replace(line, '\r\n' + line);
+  reload();
+  await engine.recover();
+  assert.equal(await plan(line, 4), 'unverified');
+  assert.equal(state.disk.changeSets.length, 2);
+  assert.equal(state.writes, 1);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  state.file = structuredClone(state.file);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  assert.equal(await plan(line, 4), 'applied');
+});
+
 test('raw snapshot includes YAML, and the queued click owns a copy of its request', async () => {
   const { engine, state, click } = setup();
   state.text = raw.replace('a: 1', 'a:  1');
@@ -512,7 +554,13 @@ for (const fault of ['read denied', 'lost reply', 'failed verification']) {
     assert.match(render(), warning);
     assert.match(render(), warning);
     assert.doesNotMatch(render(), /Undo|Task edit result/u);
-    if (!state.failRead) assert.doesNotMatch(render(), /not changed/u);
+    if (!state.failRead) {
+      const repeat = actions.capture(bot, tasks, row, tomorrow, () => true, () => {})!;
+      assert.equal(await repeat(), 'unverified');
+      assert.equal(state.disk.changeSets.length, 1);
+      assert.match(render(), warning);
+      assert.doesNotMatch(render(), /not changed|Undo/u);
+    }
     state.file = structuredClone(state.file);
     assert.equal(render(), '');
     assert.equal(state.writes, state.failRead ? 0 : 1);

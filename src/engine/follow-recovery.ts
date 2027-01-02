@@ -57,6 +57,18 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
   const file = host.taskFile?.(path);
   const replacement = tomorrowLine(original, day);
   if (!file || !Number.isFinite(file.stat.ctime) || !replacement) return 'unchanged';
+  // A fresh button can outlive the last visible receipt. Check the staged intent
+  // inside the engine queue, even if another edit moved this unique task line.
+  const pending = runs.changeSets.some(entry => {
+    const { record } = entry;
+    if (!record.followUp) return false;
+    const change = record.changes[0];
+    return change?.kind === 'edit-task' && change.target === path
+      && (record.state === 'applying' || (record.followUp.issue === 'unverified' && record.items[change.id]?.status === 'paused'))
+      && change.original === original && change.replacement === replacement
+      && entry.device === deps.device() && files.get(entry)?.();
+  });
+  if (pending) return 'unverified';
   const created = file.stat.ctime;
   const inspected = await host.readForWrite?.(path).catch(() => undefined);
   const before = inspected?.content;

@@ -37,19 +37,19 @@ for (const outcome of ['no receipt', 'paused', 'unverified'] as const) {
     let attempts = 0;
     const actions = new FollowActions();
     const planTomorrow: TaskCards['planTomorrow'] = async (_request, _valid, saved) => {
-      if (++attempts === 1) {
+      if (++attempts <= 2) {
         if (outcome === 'unverified') throw Error('private adapter error');
-        if (outcome === 'paused') saved?.('1');
+        if (outcome === 'paused') saved?.(String(attempts));
         return 'unchanged';
       }
-      saved?.('2');
+      saved?.('3');
       return 'applied';
     };
     const tasks = {
       planTomorrow, taskLines: () => lines,
-      list: () => attempts === 2 || (attempts && outcome === 'paused') ? [{ id: String(attempts),
-        tomorrow: attempts === 2 ? 'confirmed' : 'unchanged', undoable: attempts === 2,
-        edits: [{ change, paused: attempts !== 2 }] }] : []
+      list: () => attempts === 3 || (attempts && outcome === 'paused') ? [{ id: String(attempts),
+        tomorrow: attempts === 3 ? 'confirmed' : 'unchanged', undoable: attempts === 3,
+        edits: [{ change, paused: attempts !== 3 }] }] : []
     } as unknown as TaskCards;
     const followUps = { actions, tasks, today: '2026-12-25', find: () => row,
       tomorrow: (follow: Follow, day: string) => actions.capture(host, tasks, follow, day, () => true, () => {}) };
@@ -62,7 +62,10 @@ for (const outcome of ['no receipt', 'paused', 'unverified'] as const) {
     const reason = outcome === 'unverified' ? 'Could not confirm the change.' : 'The plan was not changed.';
     buttons(render(), 'Do it tomorrow')[0]!.click();
     await next();
-    for (const detail of [render(), render()]) {
+    const retry = render();
+    buttons(retry, 'Do it tomorrow')[0]!.click();
+    await next();
+    for (const detail of [retry, render(), render()]) {
       assert.equal(detail.text.split(reason).length, 2, detail.text);
       assert.doesNotMatch(detail.text, /private adapter error/u);
       assert.equal(buttons(detail, 'Undo').length, 0);
@@ -77,7 +80,7 @@ for (const outcome of ['no receipt', 'paused', 'unverified'] as const) {
     lines = [{ ...item, original: row.raw }];
     buttons(render(), 'Do it tomorrow')[0]!.click();
     await next();
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 3);
     const updated = { ...item, label: 'Read ⏳ 2026-12-26' };
     lines = [{ ...updated, original: change.replacement }];
     const detail = render(updated);
