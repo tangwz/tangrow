@@ -1859,6 +1859,7 @@ function connections(root: Element) {
 
 test('the connection list shows saved services and found tools in four states, and first use sets a default in one click', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   Object.assign(plugin, {
     localAgents: true, agentKit: localAgentKit,
     detectAgent: detectFrom({
@@ -1888,7 +1889,8 @@ test('the connection list shows saved services and found tools in four states, a
   assert.equal(root.descendants().filter((el) => el.getAttribute('data-id') === 'claude-code').length, 1, 'each connection appears once');
   // Doubao needs sign-in: it can be opened for its step before anything is set as default.
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
-  // A ready tool can be set up and tested with AI still off.
+  // Turning AI off keeps the last known states and still allows explicit tests.
+  await plugin.updateAiSettings({ aiEnabled: false });
   await list.expand('claude-code');
   assert.ok(list.inRow('claude-code', 'Test connection'));
   assert.equal(plugin.settings.aiEnabled, false);
@@ -1998,8 +2000,8 @@ test('an expanded API service saves its key, edits both organizing models, tests
   dispose();
 });
 
-test('AI settings only probe Doubao with trial or active access', async (context) => {
-  const { access, plugin, navigate, byText, dispose } = fixture();
+test('AI settings only probe Doubao with AI enabled and trial or active access', async (context) => {
+  const { access, plugin, root, navigate, byText, dispose } = fixture();
   context.after(dispose);
   const commands: string[] = [];
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -2011,6 +2013,20 @@ test('AI settings only probe Doubao with trial or active access', async (context
       return { code: 0, stdout: args[0] === '--version' ? 'doubao 2.43.1' : '', stderr: '' };
     }
   });
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, [], 'opening settings with AI off must not start the CLI');
+  const list = connections(root);
+  assert.ok(list.ids().includes('doubao-cli'), 'file discovery still finds the installed tool');
+  await list.find('Add an API service')!.onclick?.();
+  await list.find('Check local tools again')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, [], 'a recheck with AI off must not start the CLI');
+  assert.equal(mock.notices.at(-1), 'Turn on AI features in Tangrow settings first.');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  await settleOnboardingWrites();
+  assert.deepEqual(commands.splice(0), ['--version', 'auth status'], 'enabling AI checks tools in place');
+  byText('Back to settings').click();
   for (const state of ['not_started', 'trial', 'expired', 'active', 'needs_network'] as const) {
     access.change(state);
     navigate('AI');
@@ -2020,8 +2036,221 @@ test('AI settings only probe Doubao with trial or active access', async (context
   }
 });
 
+test('turning AI off stops the login check before a delayed save completes, even on rollback', async (context) => {
+  const { plugin, navigate, root, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const commands: string[] = [];
+  let finishVersion!: () => void;
+  plugin.agentHostFactory = () => ({
+    async locate(id) { return id === 'doubao-cli' ? { command: '/test/doubao' } : null; },
+    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
+    async run({ args, signal }) {
+      if (signal.aborted) throw new Error('Aborted');
+      commands.push(args.join(' '));
+      if (args[0] === '--version') await new Promise<void>((resolve) => { finishVersion = resolve; });
+      return { code: 0, stdout: 'doubao 2.43.1', stderr: '' };
+    }
+  });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const toggle = root.descendants().find((el) => el.getAttribute('aria-label') === 'AI features' && el.tagName === 'INPUT')!;
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  toggle.checked = false;
+  const save = toggle.onchange?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiEnabled, false);
+  finishVersion();
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, ['--version']);
+  await plugin.action('refresh');
+  fail(new Error('Save failed'));
+  await save;
+  await settleOnboardingWrites();
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(commands, ['--version'], 'rollback must not restart the cancelled probe');
+});
+
+test('failed enable and rapid AI switches never probe an uncommitted intermediate state', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const checks: AgentId[] = [];
+  plugin.detectAgent = async (id) => { checks.push(id); return undefined; };
+  navigate('AI');
+  const saveData = plugin.saveData.bind(plugin);
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  const enable = plugin.updateAiSettings({ aiEnabled: true });
+  await settleOnboardingWrites();
+  await plugin.action('refresh');
+  fail(new Error('Save failed'));
+  await assert.rejects(enable, /Save failed/);
+  assert.deepEqual(checks, []);
+  plugin.saveData = saveData;
+  await Promise.all([true, false].map((aiEnabled) => plugin.updateAiSettings({ aiEnabled })));
+  assert.deepEqual(checks, []);
+  await Promise.all([true, false, true].map((aiEnabled) => plugin.updateAiSettings({ aiEnabled })));
+  assert.deepEqual(checks, plugin.localAgentIds);
+});
+
+test('queued off and on replaces the cancelled checks once after the last save', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const signals: AbortSignal[] = [];
+  plugin.detectAgent = async (_id, signal) => {
+    assert.ok(signal);
+    signals.push(signal);
+    return undefined;
+  };
+  navigate('AI');
+  const initial = signals.splice(0);
+  assert.equal(initial.length, plugin.localAgentIds.length);
+  const off = plugin.updateAiSettings({ aiEnabled: false });
+  assert.ok(initial.every((signal) => signal.aborted));
+  const on = plugin.updateAiSettings({ aiEnabled: true });
+  await Promise.all([off, on]);
+  await plugin.action('refresh');
+  assert.equal(signals.length, plugin.localAgentIds.length);
+  assert.ok(signals.every((signal) => !signal.aborted));
+});
+
+test('reopening AI during a failed disable does not probe on a later refresh', async (context) => {
+  const { plugin, navigate, byText, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const checks: AgentId[] = [];
+  plugin.detectAgent = async (id) => { checks.push(id); return undefined; };
+  navigate('AI');
+  assert.deepEqual(checks.splice(0), plugin.localAgentIds);
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  const off = plugin.updateAiSettings({ aiEnabled: false });
+  await settleOnboardingWrites();
+  byText('Back to settings').click();
+  navigate('AI');
+  assert.deepEqual(checks, []);
+  fail(new Error('Save failed'));
+  await assert.rejects(off, /Save failed/);
+  assert.equal(plugin.settings.aiEnabled, true);
+  await plugin.action('refresh');
+  assert.deepEqual(checks, []);
+});
+
+for (const focused of [false, true]) {
+  test(`a failed disable restores Check again and keeps the ${focused ? 'focused' : 'unfocused'} connection draft`, async (context) => {
+    const { plugin, root, navigate, dispose } = fixture();
+    context.after(dispose);
+    plugin.settings.aiEnabled = true;
+    Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+    const checks: AgentId[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    plugin.detectAgent = async (id) => { checks.push(id); await pending; return undefined; };
+    navigate('AI');
+    const list = connections(root);
+    await list.find('Add an API service')!.onclick?.();
+    await root.descendants().find((el) => el.getAttribute('data-focus') === 'add:custom')!.onclick?.();
+    await list.find('Add an API service')!.onclick?.();
+    const address = () => root.descendants().find((el) => el.getAttribute('data-focus') === 'address')!;
+    const input = address();
+    if (focused) input.focus();
+    input.value = 'https://example.invalid/unfinished';
+    input.dispatchEvent(new Event('input'));
+    assert.ok(root.descendants().some((el) => el.tagName === 'BUTTON' && el.textContent === 'Checking…' && el.disabled));
+    plugin.saveFailures = 1;
+    await assert.rejects(plugin.updateAiSettings({ aiEnabled: false }));
+    assert.equal(plugin.settings.aiEnabled, true);
+    if (focused) {
+      assert.equal(root.ownerDocument.activeElement, input);
+      assert.equal(address(), input);
+    }
+    assert.equal(address().value, 'https://example.invalid/unfinished');
+    assert.equal(list.find('Check local tools again')?.disabled, false);
+    finish();
+    await settleOnboardingWrites();
+    assert.deepEqual(checks.splice(0), plugin.localAgentIds);
+    await list.find('Check local tools again')!.onclick?.();
+    await settleOnboardingWrites();
+    assert.deepEqual(checks, plugin.localAgentIds);
+    assert.equal(address().value, 'https://example.invalid/unfinished');
+    assert.notEqual(plugin.settings.aiCustomBaseUrl, address().value);
+  });
+}
+
+test('a failed disable preserves unsaved context windows per connection and model', async (context) => {
+  const { plugin, root, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  plugin.settings.aiAgentModels = {
+    'doubao-cli': { strong: 'shared', fast: 'other' },
+    codex: { strong: 'shared', fast: 'shared' }
+  };
+  Object.assign(plugin, {
+    localAgents: true, agentKit: localAgentKit,
+    agentPresence: new Map([['doubao-cli', true], ['codex', true]])
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  plugin.detectAgent = async () => { await pending; return undefined; };
+  navigate('AI');
+  const list = connections(root);
+  await list.expand('doubao-cli');
+  await list.expand('codex');
+  const field = (id: string, model: string) => list.rowOf(id)!.descendants()
+    .find((el) => el.getAttribute('aria-label') === `Context window of ${model}`)!;
+  const input = field('doubao-cli', 'shared');
+  input.focus();
+  input.value = '57000';
+  input.dispatchEvent(new Event('input'));
+  const toggle = root.descendants().find((el) => el.getAttribute('aria-label') === 'AI features' && el.tagName === 'INPUT')!;
+  toggle.focus();
+  toggle.checked = false;
+  plugin.saveFailures = 1;
+  await toggle.onchange?.();
+  await settleOnboardingWrites();
+  assert.equal(toggle.checked, true);
+  assert.equal(field('doubao-cli', 'shared').value, '57000');
+  assert.equal(field('doubao-cli', 'other').value, '');
+  assert.equal(field('codex', 'shared').value, '');
+  assert.equal(plugin.settings.aiModelWindows['doubao-cli shared'], undefined);
+  finish();
+  await settleOnboardingWrites();
+  assert.equal(field('doubao-cli', 'shared').value, '57000');
+  const line = field('doubao-cli', 'shared').parentElement!;
+  await line.descendants().find((el) => el.textContent === 'Save')!.onclick?.();
+  assert.equal(plugin.settings.aiModelWindows['doubao-cli shared'], 57000);
+  await plugin.setModelWindow('doubao-cli', 'shared', 64000);
+  assert.equal(field('doubao-cli', 'shared').value, '64000', 'a saved draft no longer masks changes');
+});
+
+test('turning AI off cancels pending tool checks without restarting them', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const signals: AbortSignal[] = [];
+  plugin.detectAgent = async (_id, signal) => {
+    assert.ok(signal);
+    signals.push(signal);
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    return undefined;
+  };
+  navigate('AI');
+  assert.equal(signals.length, plugin.localAgentIds.length);
+  await plugin.updateAiSettings({ aiEnabled: false });
+  assert.ok(signals.every((signal) => signal.aborted));
+  assert.equal(signals.length, plugin.localAgentIds.length);
+});
+
 test('Add connection lists the tools not found with install guides, and checking again moves a newly found tool into the list', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   let statuses: Partial<Record<AgentId, LocalAgentStatus>> = { codex: { state: 'missing' }, 'claude-code': { state: 'missing' }, workbuddy: { state: 'missing' }, 'doubao-cli': { state: 'missing' } };
   const checks: AgentId[] = [];
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -2070,7 +2299,7 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
       (plugin as unknown as { notify(): void }).notify();
       return status;
     };
-    await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+    await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
     navigate('AI');
     await settleOnboardingWrites();
     const list = connections(root);
@@ -2105,6 +2334,7 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
 
 test('before any default, a WorkBuddy with only the CLI installed can be opened and switched to the CLI', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
   plugin.detectAgent = async (id) => {
     const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } : { state: 'missing' };
@@ -2194,7 +2424,7 @@ test('a WorkBuddy run mode whose installation is gone can always be changed back
     return status;
   };
   plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
   navigate('AI');
   await settleOnboardingWrites();
   const list = connections(root);
@@ -2221,7 +2451,7 @@ test('a broken WorkBuddy desktop app keeps the chosen run mode until the user sw
     (plugin as unknown as { notify(): void }).notify();
     return status;
   };
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
   navigate('AI');
   await settleOnboardingWrites();
   assert.equal(plugin.workBuddyRoute(), 'desktop', 'the CLI signs in separately, so it is not used unasked');

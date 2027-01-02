@@ -358,6 +358,11 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   agentHostFactory: () => AgentHost | null = () => this.agentKit?.host(this.agentShutdown.signal) ?? null;
   private agentHostCache: AgentHost | null | undefined;
   private readonly agentShutdown = new AbortController();
+  private agentChecks = new AbortController();
+  private pendingAiSwitches = 0;
+  private aiEnableRevision = 0;
+  get savedAiEnableRevision(): number { return this.aiEnableRevision; }
+  get agentCheckSignal(): AbortSignal { return this.agentChecks.signal; }
   private readonly agentPresence = new Map<AgentId, boolean | undefined>();
   agentHost(): AgentHost | null {
     if (!this.localAgents) return null;
@@ -3975,7 +3980,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     return id === 'custom' ? this.settings.aiCustomBaseUrl : PROVIDER_PRESETS[id].baseUrl;
   }
   async updateAiSettings(patch: { aiEnabled?: boolean; aiConnection?: 'api' | AgentId; aiModel?: string; aiProvider?: ProviderPresetId; aiProviderModel?: string; aiFastModel?: string; aiCustomBaseUrl?: string }): Promise<void> {
-    await this.exclusive(async () => {
+    // Stop probes synchronously, even when this write is queued. Only the final saved switch may start new ones.
+    const switching = patch.aiEnabled !== undefined;
+    if (switching) {
+      this.pendingAiSwitches++;
+      this.agentChecks.abort();
+    }
+    const save = async () => {
       const previous = this.settings;
       const next = { ...previous, aiProviderModels: { ...previous.aiProviderModels }, aiFastModels: { ...previous.aiFastModels }, aiAgentModels: { ...previous.aiAgentModels } };
       if (patch.aiConnection !== undefined) {
@@ -4026,6 +4037,13 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       this.settings = next;
       try { await this.persist(); }
       catch (error) { this.settings = previous; this.notifyAfterRollback(); throw error; }
+    };
+    await this.exclusive(async () => {
+      try { await save(); }
+      finally {
+        if (switching && --this.pendingAiSwitches === 0) this.agentChecks = new AbortController();
+      }
+      if (switching && !this.pendingAiSwitches && this.settings.aiEnabled) this.aiEnableRevision++;
       this.notify();
     });
   }

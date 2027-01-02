@@ -94,6 +94,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   let dirty = false;
   let controller: AbortController | null = null;
   let checking = 0;
+  let checkAgain: HTMLButtonElement | null = null;
   /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
   const tests = new Map<string, AbortController>();
@@ -201,11 +202,14 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       line.createSpan({ cls: 'tangrow-settings-model-window-name', text: name });
       const input = line.createEl('input', { type: 'number', attr: { min: '1000', step: '1000', inputmode: 'numeric', 'aria-label': t('Context window of {model}', { model: name }) } });
       input.placeholder = t('Unknown');
-      const saved = plugin.settings.aiModelWindows[`${id} ${model}`];
-      if (saved) input.value = String(saved);
+      const key = `${id} ${model}`;
+      const draft = `window:${key}`;
+      input.value = drafts.get(draft) ?? String(plugin.settings.aiModelWindows[key] ?? '');
+      keepDraft(input, draft);
       button(line, 'Save', async () => {
         const value = input.value.trim();
         await plugin.setModelWindow(id, model, value ? Number(value) : null);
+        if (drafts.get(draft) === value) drafts.delete(draft);
         new Notice(t(value ? 'Context window saved.' : 'Context window removed.'));
       });
     }
@@ -283,14 +287,19 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const kit = plugin.agentKit;
     // A CLI sign-in check can contact its service even without a model request.
     if (!kit || !plugin.localAgentIds.length || !context.canEdit()) return;
+    if (!plugin.settings.aiEnabled || plugin.agentCheckSignal.aborted) {
+      new Notice(t('Turn on AI features in Tangrow settings first.'));
+      return;
+    }
     controller?.abort();
     controller = new AbortController();
-    const { signal } = controller;
+    const pageSignal = controller.signal;
+    const signal = AbortSignal.any([pageSignal, plugin.agentCheckSignal]);
     checking = plugin.localAgentIds.length;
     draw();
     for (const id of plugin.localAgentIds) {
       void plugin.detectAgent(id, signal).finally(() => {
-        if (signal.aborted) return;
+        if (pageSignal.aborted) return;
         checking--;
         if (!checking) refresh(true);
       });
@@ -388,8 +397,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         const guide = AGENT_GUIDES[id];
         if (guide && !checking) option.createEl('a', { cls: 'tangrow-ai-key-link', text: t('Installation guide ↗'), href: guide, attr: { target: '_blank', rel: 'noopener noreferrer' } });
       }
-      const again = button(box, checking ? 'Checking…' : 'Check local tools again', async () => recheck(), 'tangrow-ai-conn-link');
-      again.disabled = checking > 0;
+      checkAgain = button(box, checking ? 'Checking…' : 'Check local tools again', async () => recheck(), 'tangrow-ai-conn-link');
+      checkAgain.disabled = checking > 0;
     }
     box.createDiv({ cls: 'tangrow-ai-conn-group', text: t('API services · enter a key, pay per use') });
     for (const id of PROVIDER_PRESET_IDS) {
@@ -434,7 +443,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
 
   function signature(): string {
     const tierModels = plugin.connectionList().map((entry) => [entry.id, plugin.connectionModel(entry.id as ConnectionId, 'fast'), plugin.connectionModel(entry.id as ConnectionId, 'strong')]);
-    return JSON.stringify([plugin.connectionList(), tierModels, plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled,
+    return JSON.stringify([plugin.connectionList(), tierModels, plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled, checking > 0,
       plugin.agentKit ? plugin.localAgentIds.map((id) => plugin.agentDetails(id) ?? null) : null,
       plugin.agentKit && plugin.localAgentIds.includes('workbuddy') ? plugin.workBuddyRoute() : null]);
   }
@@ -447,6 +456,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     shown = signature();
     dirty = false;
     root.empty();
+    checkAgain = null;
     live.clear();
     const entries = plugin.connectionList();
     const listed = entries.map((entry) => entry.id);
@@ -478,14 +488,35 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   function refresh(force = false): void {
     if (!force && signature() === shown) return;
     const active = root.ownerDocument.activeElement;
-    if (active && root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) { dirty = true; return; }
+    if (active && root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) {
+      // Restore retry immediately even when an editor has deferred the full list redraw.
+      if (checkAgain && !checking) {
+        checkAgain.textContent = t('Check local tools again');
+        checkAgain.disabled = false;
+      }
+      dirty = true;
+      return;
+    }
     draw();
   }
   root.addEventListener('focusout', (event) => {
     const next = (event as FocusEvent).relatedTarget as Node | null;
     if (dirty && !(next && root.contains(next))) refresh(true);
   });
-  context.syncs.push(() => refresh());
+  // A rollback can restore the same value as a successful re-enable. Only the latter starts a check.
+  let enableRevision = plugin.savedAiEnableRevision;
+  context.syncs.push(() => {
+    if (enableRevision !== plugin.savedAiEnableRevision) {
+      enableRevision = plugin.savedAiEnableRevision;
+      if (plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted) recheck();
+    }
+    if (plugin.agentCheckSignal.aborted || !plugin.settings.aiEnabled) {
+      controller?.abort();
+      checking = 0;
+    }
+    refresh();
+  });
   draw();
-  recheck();
+  if (plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted) recheck();
+  else if (context.canEdit()) plugin.discoverLocalAgents();
 }
