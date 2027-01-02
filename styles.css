@@ -2720,6 +2720,7 @@ button.tangrow-tag-tree-label {
   border-radius: 8px;
 }
 .tangrow-bot-view .tangrow-bot-picker button.is-current { background: var(--background-modifier-hover); }
+.tangrow-bot-view .tangrow-bot-feed button[data-tangrow-task-result] { scroll-margin-block: 6px; }
 .tangrow-bot-view .tangrow-bot-feed .tangrow-bot-card:focus-visible { outline: 2px solid var(--interactive-accent); }
 
 .tangrow-bot-view .tangrow-bot-assignments pre {

@@ -72,10 +72,15 @@ function renderConflict(parent: HTMLElement, t: Translate, id: string, { change 
   });
 }
 
+function focusResultTarget(target: HTMLElement) {
+  target.focus({ preventScroll: true });
+  if (target.tagName === 'BUTTON') target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 export function focusTaskResult(list: HTMLElement, id: string) {
   const target = Array.from(list.querySelectorAll<HTMLElement>('[data-tangrow-task-result]'))
     .find(el => el.dataset.tangrowTaskResult === id);
-  (target ?? list).focus({ preventScroll: true });
+  focusResultTarget(target ?? list);
 }
 
 interface CardContext {
@@ -245,7 +250,7 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
     undo.setAttribute('data-tangrow-task-result', id);
     if (status && group) {
       card.removeAttribute('data-tangrow-task-result');
-      if (card.ownerDocument.activeElement === card) undo.focus({ preventScroll: true });
+      if (card.ownerDocument.activeElement === card) focusResultTarget(undo);
     }
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }
