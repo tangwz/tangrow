@@ -245,7 +245,10 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
     undo.setAttribute('data-tangrow-task-result', id);
     if (status && group) {
       card.removeAttribute('data-tangrow-task-result');
-      if (card.ownerDocument.activeElement === card) undo.focus({ preventScroll: true });
+      if (card.ownerDocument.activeElement === card) {
+        undo.focus({ preventScroll: true });
+        undo.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
     }
     note(card, t('Undo records stay on this device for up to 7 days. Return to this build to undo.'));
   }

@@ -723,6 +723,8 @@ for (const scenario of ['stay', 'move', 'conflict', 'move during conflict']) tes
     release();
     await nextFrame();
     assert.ok(root.text.includes('second edited'));
+    const undo = root.all().find(el => el.tag === 'button' && el.text === 'Undo')!;
+    assert.deepEqual(undo.scrolled, move ? undefined : { block: 'nearest', inline: 'nearest' });
   }
   click('Allow once');
   assert.ok(regions.every(el => !el.text));
