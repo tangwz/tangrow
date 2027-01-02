@@ -9,6 +9,7 @@ import { connectionLine } from '../markdown-edit';
 import { renderContextData, type ContextSelection, type TokenBudget } from '../context';
 import type { TaskSpec } from '../registry';
 import type { CardRelation } from '../../knowledge-index';
+import { scanBlocks } from '../../markdown-blocks';
 import { TASK_LINE } from '../../task-tools';
 import type { Change, ContextPlan } from '../types';
 import { normalizePath } from '../validate';
@@ -45,11 +46,18 @@ function cards(output: DistillOutput | null | undefined): CardOutput[] {
   return Array.isArray(output?.cards) ? output.cards.filter((card): card is CardOutput => !!card && typeof card === 'object').slice(0, MAX_CARDS) : [];
 }
 
+function isChecklistOnly(passage: string): boolean {
+  const lines = passage.split(/\r\n?|\n/u);
+  for (const { line, end } of scanBlocks(lines).headings) lines.fill('', line, end + 1);
+  const body = lines.filter(line => line.trim());
+  return body.length > 0 && body.every(line => TASK_LINE.test(line));
+}
+
 export function createDistillCardsTask(options: DistillCardsOptions): TaskSpec<DistillOutput> {
   const source = normalizePath(options.source);
   const passage = options.selection.blocks.find(block => block.id === 'selection')?.text
     ?? options.selection.notes.find(note => note.role === 'source')?.text;
-  const checklistOnly = passage?.split(/\r?\n/u).every(line => !line.trim() || TASK_LINE.test(line));
+  const checklistOnly = passage && isChecklistOnly(passage);
   const titles = new Map(options.selection.notes.map((note) => [note.path, note.title]));
   const sourceTitle = titles.get(source) ?? source.replace(/^.*\//u, '').replace(/\.md$/u, '');
   const cardPaths = (plan: ContextPlan): Set<string> =>
