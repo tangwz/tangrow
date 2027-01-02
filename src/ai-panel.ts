@@ -675,7 +675,9 @@ export class AiPanel {
       return;
     }
     if (run.state === 'empty') {
-      line('✓', this.t(READ_ONLY_TASKS.has(run.task) ? 'Done{took} · the model found nothing to report' : 'Done{took} · the model suggested no changes', { took }), 'done');
+      const message = run.task === 'distill-cards' ? 'Done{took} · no card drafts available for review'
+        : READ_ONLY_TASKS.has(run.task) ? 'Done{took} · the model found nothing to report' : 'Done{took} · the model suggested no changes';
+      line('✓', this.t(message, { took }), 'done');
       return;
     }
     // "Done" alone reads as if the notes had changed already (docs/AI-WORKSPACE.md 3.6).

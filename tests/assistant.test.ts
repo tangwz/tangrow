@@ -1557,6 +1557,22 @@ test('a run waiting on a dialog shows waiting, not generating, and the wait is l
   panel.destroy();
 });
 
+test('/distill reports empty drafts neutrally in both languages and keeps errors distinct', async () => {
+  for (const [language, message] of [['en', 'Done · no card drafts available for review'], ['zh-CN', '完成 · 没有可供审阅的卡片草稿']] as const) {
+    const { host, setOrganize, calls } = panelHost();
+    host.settings.language = language;
+    setOrganize(async () => ({ state: 'empty', proposalId: null }));
+    const { root, panel } = mountPanel(host);
+    await ask(root, '/distill ');
+    assert.deepEqual(calls.at(-1), ['organize', 'distill-cards', '00-Inbox/Idea.md']);
+    assert.ok(texts(root).includes(message), texts(root).join(' | '));
+    setOrganize(async () => { throw new Error('Distillation failed'); });
+    await ask(root, '/distill ');
+    assert.ok(texts(root).includes('Distillation failed'), texts(root).join(' | '));
+    panel.destroy();
+  }
+});
+
 test('stopping a run aborts its request and reports that nothing was written', async () => {
   const { host, setOrganize } = panelHost();
   setOrganize((_task, _path, options) => new Promise((_resolve, reject) => {
@@ -3499,15 +3515,24 @@ test('while a task runs in one conversation, another cannot ask or run, and is t
 test('manual distillation reports no reviewable drafts without attributing filtered output to the model', async (t) => {
   const { plugin, app, reply, prompts } = await organizingPlugin(t);
   const note = seed(app, 'Notes/實測24-B.md', '---\ntangrow_kind: literature\n---\n# 實測24-B\n\n- [ ] 週五下午買牛奶。');
-  t.mock.method(plugin, 'openEngineReview', async () => assert.fail('no candidate to review'));
+  t.mock.method(app.metadataCache, 'getFirstLinkpathDest', (link: string) => app.vault.getAbstractFileByPath(`${link.replace(/\.md$/u, '')}.md`));
+  const reviews: string[] = [];
+  t.mock.method(plugin, 'openEngineReview', async (id: string) => { reviews.push(id); });
   reply({ cards: [{ title: '週五下午買牛奶', body: 'Draft.', confidence: 'high', reason: 'Useful', connections: [], duplicateOf: '' }] });
   for (const [language, message] of [['en', 'No card drafts are available for review.'], ['zh-CN', '没有可供审阅的卡片草稿。']] as const) {
     plugin.settings.language = language;
     assert.equal(await plugin.runOrganizeTask('distill-cards', note.path), true);
-    assert.equal(harness.notices.at(-1), message);
     assert.equal(plugin.engine.pendingCount(), 0);
+    assert.equal(harness.notices.at(-1), message);
   }
   assert.equal(prompts.length, 2);
+  assert.deepEqual(reviews, []);
+  const mixed = seed(app, 'Notes/Mixed.md', note.content + '\n\nRetries must reuse an operation id to avoid duplicate writes.');
+  reply({ cards: [{ title: 'Retry safety', body: 'Reuse an operation id.', confidence: 'high', reason: 'Useful', connections: [], duplicateOf: '' }] });
+  assert.equal(await plugin.runOrganizeTask('distill-cards', mixed.path), true);
+  assert.equal(reviews.length, 1);
+  const changes = plugin.engine.proposal(reviews[0]!)!.proposal.changes;
+  assert.deepEqual(changes.map(change => [change.kind, change.sources]), [['create-note', [mixed.path]]]);
 });
 
 test('organizing from outside the panel opens the review and starts no conversation', async (t) => {
