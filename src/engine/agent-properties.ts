@@ -23,7 +23,7 @@ function property(value: JsonSchema, zh: string, en: string, zhCompatibility: st
 }
 
 export const AGENT_PROPERTIES: Readonly<Record<string, AgentProperty>> = {
-  tangrow_kind: property(values('capture', 'note', 'project', 'area', 'draft', 'card', 'hub', 'literature', 'clip', 'task', 'focus', 'habit', 'wiki'),
+  tangrow_kind: property(values('capture', 'note', 'project', 'area', 'draft', 'card', 'hub', 'literature', 'clip', 'task', 'focus', 'habit', 'activity', 'wiki'),
     '内容角色。', 'The note’s role.',
     '保留已有种类和未知值。`draft` 代表稿件，`wiki` 留给规划中的主题百科。', 'Preserve existing and unknown roles. `draft` means manuscript. `wiki` is reserved for the planned topic wiki.'),
   tangrow_id: property(text, '知识对象的稳定身份。新建知识对象及提炼产物采用 UUID。', 'Stable identity for a knowledge object. New knowledge objects and derivation outputs use UUIDs.',
