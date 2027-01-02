@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import type { QuickKind } from '../src/ai';
 import type { RecoveryDraft, StoredRecoveryDraft } from '../src/draft-submissions';
-import { baseDefinitions, setupReadme } from '../src/bases';
+import { baseDefinitions, legacySetupReadmes, setupReadme } from '../src/bases';
 import { aggregateReport } from '../src/report-data';
 import { prepareChangeSet } from '../src/engine/apply';
 import { revisionOf } from '../src/engine/revision';
@@ -59,6 +59,7 @@ interface TestPlugin extends MockPlugin {
   createHub(title: string): Promise<void>;
   openCardFromCapture(path: string, beforeOpen?: () => boolean): Promise<boolean>;
   updateFolderSetting(key: FolderSettingKey, path: string): Promise<void>;
+  migrateCompanionFolder(): Promise<void>;
   setLanguage(language: Locale, options?: { localizeManagedFiles?: boolean }): Promise<void>;
   updateOrganizingPreferences(patch: { showComingSoon?: boolean; prepareDailyReview?: boolean }): Promise<void>;
   setFlomoToken(value: string): Promise<void>;
@@ -436,6 +437,57 @@ test('language switches update exact generated presentation reversibly without c
   assert.deepEqual(currentContents(app), original);
   assert.deepEqual([...app.vault.entries.keys()].sort(), paths);
   assert.deepEqual(app.vault.createdPaths, created);
+});
+
+for (const [from, to] of [['en', 'zh-CN'], ['zh-CN', 'en']] as const) {
+  for (const move of [false, true]) {
+    test(`language switches translate qualified ${from} guides ${move ? 'after moving' : 'in place'} without shortening links`, async () => {
+      for (const version of [0, 1, 2]) {
+        const { plugin, app } = createPlugin();
+        plugin.settings.language = from;
+        if (move) plugin.settings.supportFolder = 'Companion/Nested';
+        const settings = plugin.settings;
+        const guide = [setupReadme(settings), ...legacySetupReadmes(settings)][version]!;
+        await plugin.setup();
+        const file = app.vault.getAbstractFileByPath(`${settings.supportFolder}/README.md`);
+        assert.ok(file instanceof harness.TFile);
+        file.content = guide;
+        const qualify = (text: string, folder: string) => text.replaceAll('[[Tangrow ', `[[${folder}/Tangrow `);
+        if (move) {
+          const rename = app.fileManager.renameFile;
+          app.fileManager.renameFile = async (entry, destination) => {
+            await rename(entry, destination);
+            file.content = qualify(file.content, destination);
+          };
+          await plugin.migrateCompanionFolder();
+          assert.equal(file.path, '99-Tangrow/README.md');
+          assert.equal(file.content, qualify(setupReadme(plugin.settings), plugin.settings.supportFolder));
+        } else {
+          file.content = qualify(guide, settings.supportFolder);
+        }
+        for (const language of [to, from]) {
+          await plugin.setLanguage(language);
+          assert.equal(file.content, qualify(setupReadme(plugin.settings), plugin.settings.supportFolder));
+        }
+      }
+    });
+  }
+}
+
+test('language switches skip edited, foreign, and opted-out qualified guides', async () => {
+  for (const variant of ['edited', 'foreign', 'alias', 'opt-out']) {
+    const { plugin, app } = createPlugin();
+    plugin.settings.language = 'en';
+    const folder = plugin.settings.supportFolder;
+    const target = variant === 'foreign' ? 'Elsewhere' : folder;
+    let guide = legacySetupReadmes(plugin.settings)[0]!.replace('[[Tangrow Notes.base|', `[[${target}/Tangrow Notes.base|`);
+    if (variant === 'edited') guide += 'Personal notes';
+    if (variant === 'alias') guide = guide.replace('Notes.base|', 'Notes.base|Custom ');
+    const file = app.vault.seedFile(`${folder}/README.md`, guide);
+    await plugin.setLanguage('zh-CN', { localizeManagedFiles: variant !== 'opt-out' });
+    assert.equal(file.content, guide);
+    assert.ok(!app.vault.processedPaths.includes(file.path));
+  }
 });
 
 test('the welcome guide can change language without rewriting existing generated files', async () => {

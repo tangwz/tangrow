@@ -1,5 +1,5 @@
 import { TFile, TFolder, parseYaml, type App } from 'obsidian';
-import { baseDefinitions, legacySetupReadmes, setupReadme } from './bases';
+import { baseDefinitions, legacySetupReadmes, matchingGeneratedVersion, setupReadme, type ManagedFileTranslation } from './bases';
 import { validateFolderSettings } from './folders';
 import { matchesGeneratedContent } from './managed-files';
 import { safeFolder } from './model';
@@ -22,16 +22,34 @@ function managedContents(settings: Settings): Map<string, string> {
   return new Map([...managedVersions(settings)].map(([filename, versions]) => [filename, versions[0]!]));
 }
 
-function normalizeReadmeLinks(content: string, filenames: ReadonlySet<string>, folders: readonly string[]): string {
-  return content.replace(/\[\[([^\]|\n]+)(\|[^\]\n]*)?\]\]/g, (link: string, target: string, alias = '') => {
+function normalizeReadmeLinks(content: string, filenames: ReadonlySet<string>, folders: readonly string[]) {
+  const targets = new Map<string, string>();
+  const normalized = content.replace(/\[\[([^\]|\n]+)(\|[^\]\n]*)?\]\]/g, (link: string, target: string, alias = '') => {
     const filename = [...filenames].find((name) => target === name || folders.some((folder) => target === `${folder}/${name}`));
+    if (filename && target !== filename) targets.set(filename, target);
     return filename ? `[[${filename}${alias}]]` : link;
   });
+  return { normalized, targets };
+}
+
+export function translatedManagedContent(change: ManagedFileTranslation, content: string, filenames: ReadonlySet<string>, folder: string): string | undefined {
+  const known = [change.previous, ...change.legacy];
+  if (change.filename !== 'README.md') {
+    return matchingGeneratedVersion(change.filename, content, known, parseYaml) === undefined ? undefined : change.next;
+  }
+  // Only the host-qualified target may differ. Aliases and prose must still match exactly.
+  const { normalized, targets } = normalizeReadmeLinks(content, filenames, [folder]);
+  if (!known.includes(normalized)) return undefined;
+  let translated = change.next;
+  for (const [filename, target] of targets) {
+    translated = translated.replace(`[[${filename}|`, () => `[[${target}|`);
+  }
+  return translated;
 }
 
 function rewriteGeneratedContent(filename: string, content: string, from: string, to: string, filenames: ReadonlySet<string>, folders: readonly string[]): string | undefined {
   if (filename !== 'README.md') return matchesGeneratedContent(filename, content, from, parseYaml) ? to : undefined;
-  if (normalizeReadmeLinks(content, filenames, folders) !== from) return undefined;
+  if (normalizeReadmeLinks(content, filenames, folders).normalized !== from) return undefined;
   const before = from.split('\n');
   const existing = content.split('\n');
   // The new guide may be longer or shorter. Keep host links on unchanged lines.
