@@ -2036,6 +2036,66 @@ test('AI settings only probe Doubao with AI enabled and trial or active access',
   }
 });
 
+test('turning AI off stops the login check before a delayed save completes, even on rollback', async (context) => {
+  const { plugin, navigate, root, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const commands: string[] = [];
+  let finishVersion!: () => void;
+  plugin.agentHostFactory = () => ({
+    async locate(id) { return id === 'doubao-cli' ? { command: '/test/doubao' } : null; },
+    workspace: async () => ({ path: '/tmp/test', write: async (name) => name, dispose: async () => undefined }),
+    async run({ args, signal }) {
+      if (signal.aborted) throw new Error('Aborted');
+      commands.push(args.join(' '));
+      if (args[0] === '--version') await new Promise<void>((resolve) => { finishVersion = resolve; });
+      return { code: 0, stdout: 'doubao 2.43.1', stderr: '' };
+    }
+  });
+  navigate('AI');
+  await settleOnboardingWrites();
+  const toggle = root.descendants().find((el) => el.getAttribute('aria-label') === 'AI features' && el.tagName === 'INPUT')!;
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  toggle.checked = false;
+  const save = toggle.onchange?.();
+  await settleOnboardingWrites();
+  assert.equal(plugin.settings.aiEnabled, false);
+  finishVersion();
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, ['--version']);
+  await plugin.action('refresh');
+  fail(new Error('Save failed'));
+  await save;
+  await settleOnboardingWrites();
+  assert.equal(toggle.checked, true);
+  assert.deepEqual(commands, ['--version'], 'rollback must not restart the cancelled probe');
+});
+
+test('failed enable and rapid AI switches never probe an uncommitted intermediate state', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const checks: AgentId[] = [];
+  plugin.detectAgent = async (id) => { checks.push(id); return undefined; };
+  navigate('AI');
+  const saveData = plugin.saveData.bind(plugin);
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  const enable = plugin.updateAiSettings({ aiEnabled: true });
+  await settleOnboardingWrites();
+  await plugin.action('refresh');
+  fail(new Error('Save failed'));
+  await assert.rejects(enable, /Save failed/);
+  assert.deepEqual(checks, []);
+  plugin.saveData = saveData;
+  await Promise.all([true, false].map((aiEnabled) => plugin.updateAiSettings({ aiEnabled })));
+  assert.deepEqual(checks, []);
+  await Promise.all([true, false, true].map((aiEnabled) => plugin.updateAiSettings({ aiEnabled })));
+  assert.deepEqual(checks, plugin.localAgentIds);
+});
+
 test('turning AI off cancels pending tool checks without restarting them', async (context) => {
   const { plugin, navigate, dispose } = fixture();
   context.after(dispose);

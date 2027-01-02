@@ -283,18 +283,19 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const kit = plugin.agentKit;
     // A CLI sign-in check can contact its service even without a model request.
     if (!kit || !plugin.localAgentIds.length || !context.canEdit()) return;
-    if (!plugin.settings.aiEnabled) {
+    if (!plugin.settings.aiEnabled || plugin.agentCheckSignal.aborted) {
       new Notice(t('Turn on AI features in Tangrow settings first.'));
       return;
     }
     controller?.abort();
     controller = new AbortController();
-    const { signal } = controller;
+    const pageSignal = controller.signal;
+    const signal = AbortSignal.any([pageSignal, plugin.agentCheckSignal]);
     checking = plugin.localAgentIds.length;
     draw();
     for (const id of plugin.localAgentIds) {
       void plugin.detectAgent(id, signal).finally(() => {
-        if (signal.aborted) return;
+        if (pageSignal.aborted) return;
         checking--;
         if (!checking) refresh(true);
       });
@@ -489,9 +490,9 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const next = (event as FocusEvent).relatedTarget as Node | null;
     if (dirty && !(next && root.contains(next))) refresh(true);
   });
-  let aiEnabled = plugin.settings.aiEnabled;
+  let aiEnabled = plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted;
   context.syncs.push(() => {
-    if (aiEnabled !== plugin.settings.aiEnabled) {
+    if (!plugin.agentCheckSignal.aborted && aiEnabled !== plugin.settings.aiEnabled) {
       aiEnabled = plugin.settings.aiEnabled;
       if (aiEnabled) recheck();
       else {
