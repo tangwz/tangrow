@@ -33,9 +33,9 @@ function rewriteGeneratedContent(filename: string, content: string, from: string
   if (filename !== 'README.md') return matchesGeneratedContent(filename, content, from, parseYaml) ? to : undefined;
   if (normalizeReadmeLinks(content, filenames, folders) !== from) return undefined;
   const before = from.split('\n');
-  const after = to.split('\n');
-  // Keep links rewritten by the host while updating only changed generated lines.
-  return content.split('\n').map((line, index) => before[index] === after[index] ? line : after[index]!).join('\n');
+  const existing = content.split('\n');
+  // The new guide may be longer or shorter. Keep host links on unchanged lines.
+  return to.split('\n').map((line, index) => before[index] === line ? existing[index] : line).join('\n');
 }
 
 export async function moveSupportFolder(app: App, settings: Settings, destination: string, persist: () => Promise<void>): Promise<SupportMigrationResult> {
