@@ -10,6 +10,7 @@ import { firstCard } from './first';
 import { relayCard } from './relay';
 import type { Relays } from '../relay';
 import { followQuestions } from './follow-up';
+import { taskStatus } from './tomorrow';
 import { signal, type FollowUps } from '../follow-up';
 import { renderTaskCards, scheduleTaskExpiry } from './tasks';
 import type { ViewHost } from '../host';
@@ -79,9 +80,7 @@ export class QuestionView {
     this.key = conversation ? 'chat/' + conversation.id : 'main';
     body.addClass('tangrow-bot-thread');
     this.status = body.createDiv({ cls: 'tangrow-bot-status', attr: { role: 'status', 'aria-live': 'polite' } });
-    if (!conversation && host.tasks) this.taskStatus = body.createDiv({
-      cls: 'tangrow-bot-task-status', attr: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }
-    });
+    if (!conversation && host.tasks) this.taskStatus = taskStatus(body);
     this.feed = body.createDiv({ cls: 'tangrow-bot-feed', attr: { tabindex: '0', 'aria-label': t('Chats') } });
     this.compose = body.createDiv({ cls: 'tangrow-bot-compose' });
     this.choices = this.compose.createDiv({ cls: 'tangrow-bot-picker' });
@@ -210,7 +209,7 @@ export class QuestionView {
     this.followSlot.empty();
     this.extra?.(this.followSlot);
     followQuestions(this.followSlot, this.follow, this.t,
-      this.delegate ? (target, goal) => this.delegate!(goal, undefined, target) : undefined);
+      this.delegate ? (target, goal) => this.delegate!(goal, undefined, target) : undefined, this.taskStatus);
   }
 
   private splitSlot?: HTMLElement;

@@ -9,6 +9,7 @@ import { splitCard } from './split';
 import { relayCard, stepLabel } from './relay';
 import { followCard } from './follow-up';
 import { taskActions } from './tasks';
+import { taskStatus } from './tomorrow';
 import { BotPanel } from './panel';
 import { botIcon, candyIcon } from './icon';
 import { singleTab } from './tab';
@@ -128,6 +129,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
   bot.delegate?.addEventListener('change', sync);
   bot.briefs?.addEventListener('change', sync);
   return {
+    taskStatus,
     taskHints(expanded?: Pick<Row, 'path' | 'line'>) {
       const hints = new Map<string, string>();
       if (disposed || !bot.authorized()) return hints;
@@ -164,14 +166,14 @@ export function registerTab(host: ViewHost, bot: Bot) {
     get label() { return t('Bot'); },
     get detail() { return t('Open alongside'); },
     get command() { return t('Open Bot'); },
-    taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string) {
+    taskActions(parent: HTMLElement, item: import('../../task-edit').TaskLineRef & { path: string }, later: string, actionStatus?: HTMLElement) {
       const relay = !disposed && bot.relays?.list.find(d => d.patch.path === item.path && d.patch.line === item.line);
       if (relay) relayCard(parent, bot.relays, relay, t, true);
       const first = !disposed && bot.relays?.firstFor().find(f => f.row.path === item.path && f.row.line === item.line);
       if (first) firstCard(parent, bot.relays, first, t, true);
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true,
-        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined);
+        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined, undefined, actionStatus);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);
       if (!bot.delegate?.enabled) return;

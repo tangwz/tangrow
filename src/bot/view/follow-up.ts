@@ -42,17 +42,18 @@ export function projectCard(parent: HTMLElement, service: FollowUps, project: Em
 
 export type FirstAction = (row: import('../../engine/assignment').Row, goal: string) => void;
 
-export function followQuestions(parent: HTMLElement, service: FollowUps, t: Translate, first?: FirstAction) {
+export function followQuestions(parent: HTMLElement, service: FollowUps, t: Translate, first?: FirstAction, status?: HTMLElement) {
   const receipt = service.actions?.receipt(service.tasks);
-  lastAnswer(parent, service, t, receipt);
+  lastAnswer(parent, service, t, receipt, status);
   const row = service.question;
   if (row && !(receipt?.state === 'applied' && receipt.tomorrow === 'confirmed' && service.actions.last?.row === row.id))
-    followCard(parent, service, row, t, false, first, service.questionId);
+    followCard(parent, service, row, t, false, first, service.questionId, status);
   const project = service.projectQuestion;
   if (project) projectCard(parent, service, project, t, service.questionId);
 }
 
-export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction, questionId?: string, resultsHeading?: HTMLElement) {
+export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction,
+  questionId?: string, status?: HTMLElement, resultsHeading?: HTMLElement) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   function render(item: Follow) {
     card.empty();
@@ -141,7 +142,7 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
           if (!result) return;
           if (result !== 'applied') { error.textContent = failure(t, result); return; }
           card.empty();
-          if (service.actions.last?.id) lastAnswer(card, service, t, service.actions.receipt(service.tasks));
+          if (service.actions.last?.id) lastAnswer(card, service, t, service.actions.receipt(service.tasks), status);
           else note(card, preview + ' · ' + t('Undo within 7 days on this device.'));
         });
         if (first) {
