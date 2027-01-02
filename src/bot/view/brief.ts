@@ -11,7 +11,7 @@ import { localNotes, readyAt, unfinishedBrief } from './brief-status';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
-import { lastAnswer, taskStatus } from './tomorrow';
+import { failure, lastAnswer, taskStatus } from './tomorrow';
 import { scheduleTaskExpiry } from './tasks';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
@@ -129,6 +129,7 @@ function preparedDrafts(bot: Bot, page: BriefPage) {
 export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   parent.empty();
   const status = taskStatus(parent);
+  let expiredUndo: string | undefined;
   const briefs = bot.briefs;
   let clearExpiry: (() => void) | undefined;
   let expanded = false;
@@ -212,7 +213,10 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     const daily = summary.get(openMemory && prior, changes, retry);
     const recorded = daily?.count ?? 0;
     const receipt = bot.followUps.actions?.receipt(bot.followUps.tasks);
-    const state = JSON.stringify([bot.followUps.actions?.last, receipt, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
+    const last = bot.followUps.actions?.last;
+    if (!approved || !connected || last && last.id !== expiredUndo) expiredUndo = undefined;
+    const showExpiry = !!expiredUndo && !receipt;
+    const state = JSON.stringify([last, receipt, showExpiry, recorded, daily?.retry, changes, drafts && [...drafts.inline], drafts?.separate, projects, highlights, prior, bot.grants?.log,
       approved, connected, active, busy, briefs.held, pending, loading, feedback, showEmpty, unfinished, briefs.retryReason, local?.projects, notes, page, expanded, bot.piles?.backlog, bot.piles?.screens.length]);
     if (state === previous) return;
     previous = state;
@@ -225,7 +229,11 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       button(parent, t('Manage read access'), consent);
       return;
     }
-    lastAnswer(parent, bot.followUps, t, receipt, status);
+    lastAnswer(parent, bot.followUps, t, receipt, status, id => {
+      expiredUndo = id;
+      render();
+    });
+    if (showExpiry) note(parent, failure(t, 'expired'));
     if (loading || pending) {
       note(parent, t('Loading the task index…')).setAttribute('role', 'status');
       return;

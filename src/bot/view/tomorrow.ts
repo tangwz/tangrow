@@ -70,7 +70,8 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
   return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement,
+  onExpiredUndo?: (id: string) => void) {
   const { tomorrow, id, undoable } = entry;
   const state = observeReceipt(tasks, entry, status, t);
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
@@ -102,7 +103,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     const updated = tasks.list().find(c => c.id === id);
     state.announced = updated?.tomorrow;
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated, status);
+    if (updated) tomorrowReceipt(card, t, tasks, updated, status, onExpiredUndo);
     if (result) {
       if (status) status.textContent = undoMessage(t, result, updated?.tomorrow);
       if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
@@ -111,9 +112,11 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     // Planning failures keep their alert. A previous conflict is not this attempt's result.
     const reason = updated?.tomorrow;
     if (reason && reason !== 'confirmed' && !undoOutcome(reason)) return;
-    const message = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline ? failure(t, 'expired')
+    const expired = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline;
+    const message = expired ? failure(t, 'expired')
       : conflict(reason) ? t('Action failed. Check the task and try again.') : failure(t, 'unavailable');
     if (status) status.textContent = message;
+    if (expired) onExpiredUndo?.(id);
     if (reason === 'expired' || reason === 'unavailable') return;
     const warning = note(card, message);
     if (!status) warning.setAttribute('role', 'alert');
@@ -121,8 +124,9 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
 }
 
 // A vault change can unmount the question before the click finishes.
-export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement) {
+export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement,
+  onExpiredUndo?: (id: string) => void) {
   const last = service.actions?.last;
-  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent));
+  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent), onExpiredUndo);
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
 }

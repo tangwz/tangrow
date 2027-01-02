@@ -206,6 +206,62 @@ test('tomorrow alerts explain the reason in both languages, without offering app
   }
 });
 
+for (const timing of ['before', 'after']) test('brief retains a visible expiry warning when the receipt disappears ' + timing + ' undo rejects', async ctx => {
+  const actions = new FollowActions();
+  const last = { id: 'receipt', row: 'row', result: 'applied' } as const;
+  actions.last = last;
+  const change = { target: 'Work.md', line: 1, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
+  let expired = false;
+  const deadline = Date.now() + 60_000;
+  const tasks = {
+    list: () => !actions.last ? [] : [{ id: actions.last.id, deadline, state: 'applied', tomorrow: expired ? 'expired' : 'confirmed',
+      undoable: !expired, edits: [{ change, restored: false }] }],
+    async undo() {
+      expired = true;
+      ctx.mock.method(Date, 'now', () => deadline);
+      if (timing === 'before') rollover();
+      throw Error('Expired');
+    }
+  };
+  const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, page: () => undefined });
+  const bot = { briefs, authorized: () => true, preview: () => ({ loading: false }),
+    followUps: { tasks, actions, highlights: [], projects: [] } } as unknown as Bot;
+  const root = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+    defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
+  const page = results(element(root), bot, t, () => {}, false);
+  function rollover() {
+    actions.last = undefined;
+    page.render();
+  }
+  try {
+    await next();
+    const status = root.querySelectorAll('.tangrow-bot-task-status')[0]!;
+    buttons(root, 'Undo')[0]!.click();
+    await next();
+    const message = 'The 7-day undo period has expired.';
+    if (timing === 'after') {
+      assert.equal(root.all().filter(node => node !== status && node.textContent.includes(message)).length, 1);
+      rollover();
+    }
+    assert.equal(status.text, message);
+    const visible = () => root.all().filter(node => node !== status && node.textContent === message);
+    assert.equal(visible().length, 1);
+    assert.ok(!visible()[0]!.attributes.role);
+    assert.doesNotMatch(root.text, /Work\.md|Read\b/);
+    status.textContent = '';
+    briefs.active = false;
+    page.render();
+    assert.equal(visible().length, 1);
+    assert.equal(status.text, '');
+    expired = false;
+    actions.last = { ...last, id: 'new' };
+    page.render();
+    assert.equal(visible().length, 0);
+    rollover();
+    assert.equal(visible().length, 0);
+  } finally { page.destroy(); }
+});
+
 test('a receipt that offers no undo names the note and line to check', async () => {
   const { tomorrowReceipt } = await import('../src/bot/view/tomorrow');
   const change = { target: 'Work/Bills.md', line: 4, original: '- [ ] Pay ⏳ 2026-12-25', replacement: '- [ ] Pay ⏳ 2026-12-26' };
