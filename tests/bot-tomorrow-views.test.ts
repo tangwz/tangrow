@@ -19,7 +19,7 @@ const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
 for (const source of ['main', 'brief']) for (const outcome of [
-  'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
+  'applied and undone', 'readback failure', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
 ] as const) {
   test(source + ' tomorrow click leaves one receipt in each refreshed view · ' + outcome, async ctx => {
     const applied = outcome !== 'unchanged';
@@ -52,11 +52,16 @@ for (const source of ['main', 'brief']) for (const outcome of [
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
         const retry = attempted;
-        if (outcome === 'applied and undone') {
+        if (outcome === 'applied and undone' || outcome === 'readback failure') {
           undoing = true;
           refresh();
           progress = [main, brief].flatMap(view => view.all().filter(node =>
             node.attributes.role === 'alert' || node.textContent === 'Undo in progress'));
+          if (outcome === 'readback failure') {
+            attempted = true;
+            whilePending = [main, brief].map(view => view.querySelectorAll('.tangrow-bot-task-status')[0]!.text);
+            throw Error('Unverified undo');
+          }
           undoing = false;
         }
         attempted = id === 'receipt';
@@ -152,6 +157,17 @@ for (const source of ['main', 'brief']) for (const outcome of [
         assert.deepEqual(whilePending, ['', '']);
         assert.ok(status && clicked.all().includes(status));
         assert.doesNotMatch((clicked === main ? brief : main).text, /Changes undone/);
+        if (outcome === 'readback failure') {
+          const message = 'Could not confirm the change. Check the note before trying again.';
+          assert.equal(status.text, message);
+          assert.deepEqual(progress.map(node => node.text), [message, message]);
+          for (const view of [main, brief]) {
+            assert.doesNotMatch(view.text, /Undo in progress|Work\.md|Line 4/);
+            assert.ok(!view.all().some(node => node.attributes.role === 'alert'));
+          }
+          await assertNoReplay(message, false);
+          return;
+        }
         if (outcome === 'storage failure' || outcome === 'expired' || outcome === 'unavailable') {
           const message = outcome === 'expired' ? 'The 7-day undo period has expired.'
             : 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
