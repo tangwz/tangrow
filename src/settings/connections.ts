@@ -490,19 +490,20 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const next = (event as FocusEvent).relatedTarget as Node | null;
     if (dirty && !(next && root.contains(next))) refresh(true);
   });
-  let aiEnabled = plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted;
+  // A rollback can restore the same value as a successful re-enable. Only the latter starts a check.
+  let enableRevision = plugin.savedAiEnableRevision;
   context.syncs.push(() => {
-    if (!plugin.agentCheckSignal.aborted && aiEnabled !== plugin.settings.aiEnabled) {
-      aiEnabled = plugin.settings.aiEnabled;
-      if (aiEnabled) recheck();
-      else {
-        controller?.abort();
-        checking = 0;
-      }
+    if (enableRevision !== plugin.savedAiEnableRevision) {
+      enableRevision = plugin.savedAiEnableRevision;
+      if (plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted) recheck();
+    }
+    if (plugin.agentCheckSignal.aborted || !plugin.settings.aiEnabled) {
+      controller?.abort();
+      checking = 0;
     }
     refresh();
   });
   draw();
-  if (aiEnabled) recheck();
+  if (plugin.settings.aiEnabled && !plugin.agentCheckSignal.aborted) recheck();
   else if (context.canEdit()) plugin.discoverLocalAgents();
 }

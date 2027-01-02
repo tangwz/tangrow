@@ -360,6 +360,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private readonly agentShutdown = new AbortController();
   private agentChecks = new AbortController();
   private pendingAiSwitches = 0;
+  private aiEnableRevision = 0;
+  get savedAiEnableRevision(): number { return this.aiEnableRevision; }
   get agentCheckSignal(): AbortSignal { return this.agentChecks.signal; }
   private readonly agentPresence = new Map<AgentId, boolean | undefined>();
   agentHost(): AgentHost | null {
@@ -4036,6 +4038,7 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
       finally {
         if (switching && --this.pendingAiSwitches === 0) this.agentChecks = new AbortController();
       }
+      if (switching && !this.pendingAiSwitches && this.settings.aiEnabled) this.aiEnableRevision++;
       this.notify();
     });
   }

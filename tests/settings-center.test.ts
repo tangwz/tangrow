@@ -2096,6 +2096,52 @@ test('failed enable and rapid AI switches never probe an uncommitted intermediat
   assert.deepEqual(checks, plugin.localAgentIds);
 });
 
+test('queued off and on replaces the cancelled checks once after the last save', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const signals: AbortSignal[] = [];
+  plugin.detectAgent = async (_id, signal) => {
+    assert.ok(signal);
+    signals.push(signal);
+    return undefined;
+  };
+  navigate('AI');
+  const initial = signals.splice(0);
+  assert.equal(initial.length, plugin.localAgentIds.length);
+  const off = plugin.updateAiSettings({ aiEnabled: false });
+  assert.ok(initial.every((signal) => signal.aborted));
+  const on = plugin.updateAiSettings({ aiEnabled: true });
+  await Promise.all([off, on]);
+  await plugin.action('refresh');
+  assert.equal(signals.length, plugin.localAgentIds.length);
+  assert.ok(signals.every((signal) => !signal.aborted));
+});
+
+test('reopening AI during a failed disable does not probe on a later refresh', async (context) => {
+  const { plugin, navigate, byText, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const checks: AgentId[] = [];
+  plugin.detectAgent = async (id) => { checks.push(id); return undefined; };
+  navigate('AI');
+  assert.deepEqual(checks.splice(0), plugin.localAgentIds);
+  let fail!: (error: Error) => void;
+  plugin.saveData = () => new Promise<void>((_, reject) => { fail = reject; });
+  const off = plugin.updateAiSettings({ aiEnabled: false });
+  await settleOnboardingWrites();
+  byText('Back to settings').click();
+  navigate('AI');
+  assert.deepEqual(checks, []);
+  fail(new Error('Save failed'));
+  await assert.rejects(off, /Save failed/);
+  assert.equal(plugin.settings.aiEnabled, true);
+  await plugin.action('refresh');
+  assert.deepEqual(checks, []);
+});
+
 test('turning AI off cancels pending tool checks without restarting them', async (context) => {
   const { plugin, navigate, dispose } = fixture();
   context.after(dispose);
