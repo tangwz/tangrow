@@ -1859,6 +1859,7 @@ function connections(root: Element) {
 
 test('the connection list shows saved services and found tools in four states, and first use sets a default in one click', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   Object.assign(plugin, {
     localAgents: true, agentKit: localAgentKit,
     detectAgent: detectFrom({
@@ -1888,7 +1889,8 @@ test('the connection list shows saved services and found tools in four states, a
   assert.equal(root.descendants().filter((el) => el.getAttribute('data-id') === 'claude-code').length, 1, 'each connection appears once');
   // Doubao needs sign-in: it can be opened for its step before anything is set as default.
   assert.deepEqual(list.ids(), ['claude-code', 'workbuddy', 'doubao-cli', 'deepseek']);
-  // A ready tool can be set up and tested with AI still off.
+  // Turning AI off keeps the last known states and still allows explicit tests.
+  await plugin.updateAiSettings({ aiEnabled: false });
   await list.expand('claude-code');
   assert.ok(list.inRow('claude-code', 'Test connection'));
   assert.equal(plugin.settings.aiEnabled, false);
@@ -1998,8 +2000,8 @@ test('an expanded API service saves its key, edits both organizing models, tests
   dispose();
 });
 
-test('AI settings only probe Doubao with trial or active access', async (context) => {
-  const { access, plugin, navigate, byText, dispose } = fixture();
+test('AI settings only probe Doubao with AI enabled and trial or active access', async (context) => {
+  const { access, plugin, root, navigate, byText, dispose } = fixture();
   context.after(dispose);
   const commands: string[] = [];
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -2011,6 +2013,20 @@ test('AI settings only probe Doubao with trial or active access', async (context
       return { code: 0, stdout: args[0] === '--version' ? 'doubao 2.43.1' : '', stderr: '' };
     }
   });
+  navigate('AI');
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, [], 'opening settings with AI off must not start the CLI');
+  const list = connections(root);
+  assert.ok(list.ids().includes('doubao-cli'), 'file discovery still finds the installed tool');
+  await list.find('Add an API service')!.onclick?.();
+  await list.find('Check local tools again')!.onclick?.();
+  await settleOnboardingWrites();
+  assert.deepEqual(commands, [], 'a recheck with AI off must not start the CLI');
+  assert.equal(mock.notices.at(-1), 'Turn on AI features in Tangrow settings first.');
+  await plugin.updateAiSettings({ aiEnabled: true });
+  await settleOnboardingWrites();
+  assert.deepEqual(commands.splice(0), ['--version', 'auth status'], 'enabling AI checks tools in place');
+  byText('Back to settings').click();
   for (const state of ['not_started', 'trial', 'expired', 'active', 'needs_network'] as const) {
     access.change(state);
     navigate('AI');
@@ -2020,8 +2036,28 @@ test('AI settings only probe Doubao with trial or active access', async (context
   }
 });
 
+test('turning AI off cancels pending tool checks without restarting them', async (context) => {
+  const { plugin, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+  const signals: AbortSignal[] = [];
+  plugin.detectAgent = async (_id, signal) => {
+    assert.ok(signal);
+    signals.push(signal);
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    return undefined;
+  };
+  navigate('AI');
+  assert.equal(signals.length, plugin.localAgentIds.length);
+  await plugin.updateAiSettings({ aiEnabled: false });
+  assert.ok(signals.every((signal) => signal.aborted));
+  assert.equal(signals.length, plugin.localAgentIds.length);
+});
+
 test('Add connection lists the tools not found with install guides, and checking again moves a newly found tool into the list', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   let statuses: Partial<Record<AgentId, LocalAgentStatus>> = { codex: { state: 'missing' }, 'claude-code': { state: 'missing' }, workbuddy: { state: 'missing' }, 'doubao-cli': { state: 'missing' } };
   const checks: AgentId[] = [];
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
@@ -2070,7 +2106,7 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
       (plugin as unknown as { notify(): void }).notify();
       return status;
     };
-    await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+    await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
     navigate('AI');
     await settleOnboardingWrites();
     const list = connections(root);
@@ -2105,6 +2141,7 @@ test('a local tool shows only the step to take, with its command to copy; WorkBu
 
 test('before any default, a WorkBuddy with only the CLI installed can be opened and switched to the CLI', async () => {
   const { plugin, root, navigate, dispose } = fixture();
+  plugin.settings.aiEnabled = true;
   Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
   plugin.detectAgent = async (id) => {
     const status: LocalAgentStatus = id === 'workbuddy' ? { state: 'installed', source: 'cli', version: '2.191.0', outdated: false } : { state: 'missing' };
@@ -2194,7 +2231,7 @@ test('a WorkBuddy run mode whose installation is gone can always be changed back
     return status;
   };
   plugin.app.saveLocalStorage('tangrow:workbuddy-route:v1', 'cli');
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
   navigate('AI');
   await settleOnboardingWrites();
   const list = connections(root);
@@ -2221,7 +2258,7 @@ test('a broken WorkBuddy desktop app keeps the chosen run mode until the user sw
     (plugin as unknown as { notify(): void }).notify();
     return status;
   };
-  await plugin.updateAiSettings({ aiConnection: 'workbuddy' });
+  await plugin.updateAiSettings({ aiEnabled: true, aiConnection: 'workbuddy' });
   navigate('AI');
   await settleOnboardingWrites();
   assert.equal(plugin.workBuddyRoute(), 'desktop', 'the CLI signs in separately, so it is not used unasked');

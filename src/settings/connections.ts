@@ -283,6 +283,10 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const kit = plugin.agentKit;
     // A CLI sign-in check can contact its service even without a model request.
     if (!kit || !plugin.localAgentIds.length || !context.canEdit()) return;
+    if (!plugin.settings.aiEnabled) {
+      new Notice(t('Turn on AI features in Tangrow settings first.'));
+      return;
+    }
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
@@ -485,7 +489,19 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     const next = (event as FocusEvent).relatedTarget as Node | null;
     if (dirty && !(next && root.contains(next))) refresh(true);
   });
-  context.syncs.push(() => refresh());
+  let aiEnabled = plugin.settings.aiEnabled;
+  context.syncs.push(() => {
+    if (aiEnabled !== plugin.settings.aiEnabled) {
+      aiEnabled = plugin.settings.aiEnabled;
+      if (aiEnabled) recheck();
+      else {
+        controller?.abort();
+        checking = 0;
+      }
+    }
+    refresh();
+  });
   draw();
-  recheck();
+  if (aiEnabled) recheck();
+  else if (context.canEdit()) plugin.discoverLocalAgents();
 }
