@@ -147,8 +147,14 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   } else card.createEl('strong', { text: pending ? t('Task edits to review · {count}', { count: edits.length })
     : t(entry.state === 'expired' ? 'Expired' : entry.state === 'undoing' ? 'Undo in progress' : entry.state === 'undone' ? 'Undo result' : 'Task edit result') });
   const error = () => note(card.isConnected === false ? parent : card, t('Action failed. Check the task and try again.')).setAttribute('role', 'alert');
+  const undo = entry.state === 'undoing' || entry.state === 'undone';
+  let approvalConflicts = 0;
   for (const item of edits) {
     const { change, paused, skipped, reason } = item;
+    if (undo && paused && reason === 'conflict') {
+      approvalConflicts++;
+      continue;
+    }
     const row = card.createDiv({ cls: 'tangrow-bot-task-row' });
     if (group?.unavailable.has(change.target) || change.edit.kind === 'link' && group?.unavailable.has(change.edit.path)) {
       note(row, t('Cannot verify this task. Check the note and access.'));
@@ -177,13 +183,18 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
       continue;
     }
     const restored = item.restored || (entry.state === 'undone' && !paused && !skipped);
-    const unverified = paused && (entry.state === 'undoing' || entry.state === 'undone');
+    const unverified = paused && undo;
     if (!unverified) taskDiff(row, t, change, restored ? 'restored' : paused || skipped ? 'paused' : 'planned');
     if (reason === 'error') note(row, t('Write failed. This task was not updated.')).setAttribute('role', 'alert');
     else if (change.rowRevision && paused && reason === 'conflict')
       note(row, t('The note changed. Select the task line again and review a new preview.'));
-    else if (paused || skipped) note(row, t('Skipped. Check the current task in its note.'));
+    else if (unverified) note(row, t('This change was not applied at approval.'));
+    else if (skipped) note(row, t('Undo skipped. Check the current task in its note.'));
+    else if (paused) note(row, t('Skipped. Check the current task in its note.'));
   }
+  if (approvalConflicts) note(card, t(approvalConflicts < edits.length
+    ? 'Other changes not applied due to conflicts at approval: {count}.'
+    : 'Changes not applied due to conflicts at approval: {count}.', { count: approvalConflicts }));
   // Inert cards lose focus before the engine can publish its first revision.
   const run = async (action: () => Promise<unknown>, keepFocus = false) => {
     if (card.inert || card.isConnected === false) return;
