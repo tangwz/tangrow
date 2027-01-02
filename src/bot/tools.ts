@@ -147,6 +147,12 @@ export class ReadTools {
     });
   }
 
+  citationExcerpts() {
+    return [...this.segments.values()].flatMap(parts => parts
+      .filter(part => part.how === 'full' || part.how === 'part')
+      .map(part => result(part.id, part.text, [part])));
+  }
+
   evidence(id: string, quote: string) {
     const path = this.issued.get(id.trim().toUpperCase());
     if (!path) return;

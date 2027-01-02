@@ -296,6 +296,61 @@ test('recovery rejects multiple search rows echoed as one block unless the note 
   }
 });
 
+for (const locale of ['zh-CN', 'en'] as const) {
+  test('rejected citations get a distinct body-only retry without the failed draft: ' + locale, async () => {
+    const f = fixture();
+    f.input.locale = locale;
+    f.scope.selected = [agenda, 'Work/Details.md'];
+    f.files.set(agenda, 'Plan A takes 32 days.');
+    f.files.set('Work/Details.md', 'Plan B takes 19 days.');
+    f.input.goal = 'How long does Plan B take?';
+    const miss = look(search('absent'));
+    const rejected = { action: 'finish', complete: true, blocks: [
+      { text: 'REJECTED_DRAFT', evidence: [{ note: 'N1', quote: 'Agenda\nPlan A takes 32 days.' }] }
+    ] };
+    const result = await f.run(miss, miss, rejected, finish({ note: 'N2', quote: 'Plan B takes 19 days.' }));
+    assert.notEqual(f.history[2], f.history[3]);
+    assert.match(f.history[2]!, /N1 \| Agenda\nPlan A/);
+    assert.match(f.history[3]!, /How long does Plan B take/);
+    assert.match(f.history[3]!, /\nPlan A takes 32 days\.\n/);
+    assert.match(f.history[3]!, /\nPlan B takes 19 days\.\n/);
+    assert.doesNotMatch(f.history[3]!, /Agenda\nPlan A|Details\nPlan B|REJECTED_DRAFT|Nothing found\./);
+    assert.match(f.sent[3]!, locale === 'zh-CN' ? /引文/ : /quote/i);
+    assert.deepEqual([result.state, result.requests, result.dropped], ['done', 4, 1]);
+    assert.deepEqual(result.blocks[0]?.evidence, [{ path: 'Work/Details.md', quote: 'Plan B takes 19 days.' }]);
+  });
+}
+
+test('a citation retry cannot drop all evidence or cite a different value from the same note', async () => {
+  for (const evidence of [[], [{ note: 'N1', quote: 'A: 12.5' }], [{ note: 'N1', quote: 'B: 2.5' }]]) {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.files.set(agenda, 'A: 12.5\nB: 2.5');
+    const miss = look(search('absent'));
+    const result = await f.run(miss, miss, finish({ note: 'N1', quote: 'wrong' }),
+      { action: 'finish', complete: true, blocks: [{ text: 'B: 2.5', evidence }] });
+    assert.equal(result.requests, 4);
+    if (evidence[0]?.quote === 'B: 2.5') assert.equal(result.state, 'done');
+    else assert.deepEqual([result.error, result.blocks], ['invalid-output', []]);
+  }
+});
+
+test('a retry after rejected citations still requires dispatch authorization', async () => {
+  const f = fixture();
+  f.scope.selected = [agenda];
+  f.files.set(agenda, 'alpha');
+  const miss = look(search('absent'));
+  const replies = [miss, miss, finish({ note: 'N1', quote: 'wrong' })];
+  let sent = 0;
+  const result = await runLoop({ ...f.input, request: async (_, dispatch) => {
+    if (sent === 3) f.denied.add(agenda);
+    await dispatch();
+    sent++;
+    return { json: replies.shift(), usage: { input: 1, output: 1 } };
+  } });
+  assert.deepEqual([result.state, sent, result.blocks, result.dropped], ['excluded', 3, [], 1]);
+});
+
 test('source revocation still blocks the selected-note finish request', async () => {
   const f = fixture();
   f.scope.selected = [agenda];

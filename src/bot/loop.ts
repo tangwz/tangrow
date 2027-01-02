@@ -163,6 +163,13 @@ function unsupportedSearchEcho(block: ResultBlock, searchOutputLines: Set<string
     && lines.some(line => !block.evidence.some(source => source.quote.includes(line)));
 }
 
+function unsupportedRetry(block: ResultBlock) {
+  if (!block.evidence.length) return true;
+  const values = (text: string) => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
+  const cited = new Set(block.evidence.flatMap(source => values(source.quote)));
+  return values(block.text).some(value => !cited.has(value));
+}
+
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   const droppedBefore = outcome.dropped;
@@ -238,6 +245,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
     let previousSearchBatch: string | undefined;
     let recoveryRepliesLeft = 0;
+    let citationRetry = false;
     const searchOutputLines = new Set<string>();
     const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
     const continuations: ToolResult[] = [];
@@ -289,8 +297,9 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const rejectedBefore = outcome.dropped;
       const answered = (!recovering || object(json) && typeof json.complete === 'boolean')
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
-      if (answered && recovering && (outcome.dropped > rejectedBefore
-        && outcome.blocks.every(block => !block.evidence.length)
+      const failedCitations = answered && recovering && outcome.dropped > rejectedBefore
+        && outcome.blocks.every(block => !block.evidence.length);
+      if (answered && recovering && (failedCitations || citationRetry && outcome.blocks.some(unsupportedRetry)
         || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
         outcome.blocks = [];
         outcome.missing = '';
@@ -308,6 +317,14 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       if (recovering) {
         if (calls.length) record.calls = ['refused'];
         if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
+        if (failedCitations) {
+          citationRetry = true;
+          messages.splice(0, messages.length,
+            { role: 'user', content: 'User request:\n' + input.goal + '\n' + dataMessage(tools.citationExcerpts(), input.locale) },
+            { role: 'user', content: input.locale === 'zh-CN'
+              ? '上次引文与正文不符。请根据指定笔记重新回答原问题，action="finish"，calls=[]。每一项答案都要有对应的原句作证；quote 只复制正文，不含标题或编号。没有直接依据的部分，第一句说明无法确定，complete=false，missing 写明缺项。'
+              : 'The previous citations did not match the note text. Answer the original question again with action="finish", calls=[]. Support each claim with an exact quote from the body, without titles or IDs. State any unsupported part first, set complete=false and identify the gap in missing.' });
+        }
         continue;
       }
       input.onCalls?.(step, calls);
