@@ -1,6 +1,6 @@
 import type { TaskEdit } from '../task-edit';
 import { TASK_LINE } from '../task-tools';
-import { tomorrowLine, type TomorrowResult } from '../task-tomorrow';
+import { tomorrowLine, type TomorrowRequest, type TomorrowResult } from '../task-tomorrow';
 import type { Trial } from './trial';
 import type { Follow } from './follow-up';
 import type { BotHost, TaskCards } from './host';
@@ -16,7 +16,7 @@ export async function reviewTask(tasks: TaskCards | undefined, { path, line, raw
 
 export class FollowActions {
   private acting = new Set<string>();
-  last?: { result: TomorrowResult; id?: string; row: string };
+  last?: { result: TomorrowResult; id?: string; row: string; failed?: Pick<TomorrowRequest, 'path' | 'line' | 'original'> };
 
   receipt(tasks?: TaskCards) {
     const id = this.last?.id;
@@ -55,7 +55,7 @@ export class FollowActions {
         }
       } catch { result = 'unverified'; }
       finally { this.acting.delete(row.id); }
-      this.last = { result, id, row: row.id };
+      this.last = { result, id, row: row.id, failed: result === 'applied' ? undefined : { path, line, original } };
       refresh();
       return result;
     };

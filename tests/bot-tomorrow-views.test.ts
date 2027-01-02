@@ -23,6 +23,70 @@ function mockFocus(root: ViewElement, doc: { activeElement: ViewElement | null }
   ctx.mock.method(ViewElement.prototype, 'focus', function (this: ViewElement) { doc.activeElement = this; });
 }
 
+for (const outcome of ['no receipt', 'paused', 'unverified'] as const) {
+  test('task detail keeps a failed tomorrow attempt through redraw until retry · ' + outcome, async () => {
+    const { registerTab } = await import('../src/bot/view');
+    const file = {};
+    const host = { followFile: () => ({ file, revision: 'digest' }), note: () => ({ revision: 'v1' }),
+      registerIcon() {}, registerView() {}, ItemView: class {}, language: () => 'en' } as unknown as BotHost & ViewHost;
+    const item = { path: 'Work.md', line: 3, status: ' ', label: 'Read ⏳ 2026-12-01' };
+    const row = { ...item, id: 'row', raw: '- [ ] ' + item.label, list: 'today', since: '2026-12-01',
+      plan: '2026-12-01', moves: 0, history: [] } as unknown as Follow;
+    const change = { target: row.path, line: row.line, original: row.raw, replacement: '- [ ] Read ⏳ 2026-12-26' };
+    let lines = [{ ...item, original: row.raw }];
+    let attempts = 0;
+    const actions = new FollowActions();
+    const planTomorrow: TaskCards['planTomorrow'] = async (_request, _valid, saved) => {
+      if (++attempts === 1) {
+        if (outcome === 'unverified') throw Error('private adapter error');
+        if (outcome === 'paused') saved?.('1');
+        return 'unchanged';
+      }
+      saved?.('2');
+      return 'applied';
+    };
+    const tasks = {
+      planTomorrow, taskLines: () => lines,
+      list: () => attempts === 2 || (attempts && outcome === 'paused') ? [{ id: String(attempts),
+        tomorrow: attempts === 2 ? 'confirmed' : 'unchanged', undoable: attempts === 2,
+        edits: [{ change, paused: attempts !== 2 }] }] : []
+    } as unknown as TaskCards;
+    const followUps = { actions, tasks, today: '2026-12-25', find: () => row,
+      tomorrow: (follow: Follow, day: string) => actions.capture(host, tasks, follow, day, () => true, () => {}) };
+    const tab = registerTab(host, { followUps } as unknown as Bot);
+    const render = (target = item) => {
+      const root = new ViewElement();
+      tab.taskActions(element(root), target, 'later');
+      return root;
+    };
+    const reason = outcome === 'unverified' ? 'Could not confirm the change.' : 'The plan was not changed.';
+    buttons(render(), 'Do it tomorrow')[0]!.click();
+    await next();
+    for (const detail of [render(), render()]) {
+      assert.equal(detail.text.split(reason).length, 2, detail.text);
+      assert.doesNotMatch(detail.text, /private adapter error/u);
+      assert.equal(buttons(detail, 'Undo').length, 0);
+    }
+    assert.ok(!render({ ...item, path: 'Other.md' }).text.includes(reason));
+    lines.push({ ...lines[0]!, line: 4 });
+    assert.ok(!render().text.includes(reason));
+    lines = [];
+    assert.ok(!render().text.includes(reason));
+    lines = [{ ...item, original: '* [ ] ' + item.label }];
+    assert.ok(!render().text.includes(reason));
+    lines = [{ ...item, original: row.raw }];
+    buttons(render(), 'Do it tomorrow')[0]!.click();
+    await next();
+    assert.equal(attempts, 2);
+    const updated = { ...item, label: 'Read ⏳ 2026-12-26' };
+    lines = [{ ...updated, original: change.replacement }];
+    const detail = render(updated);
+    assert.ok(!detail.text.includes(reason));
+    assert.equal(buttons(detail, 'Undo').length, 1);
+    tab.dispose();
+  });
+}
+
 test('task detail restores its own tomorrow receipt after redraw and reopening, without transferring it to another task', async () => {
   const { registerTab } = await import('../src/bot/view');
   const change = { target: 'Work.md', line: 3, original: '- [ ] Read ⏳ 2026-12-01', replacement: '- [ ] Read ⏳ 2026-12-26' };
