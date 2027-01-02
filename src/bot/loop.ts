@@ -300,7 +300,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       if (answered && recovering && (failedCitations
         || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines))
         || retryGuidance && (outcome.dropped > rejectedBefore
-          || !validateRetry(outcome, object(json) && json.complete === false, input.locale, retryGuidance, tools)))) {
+          || !validateRetry(outcome, object(json) && json.complete === false, input, retryGuidance, tools)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';

@@ -177,19 +177,28 @@ for (const thread of ['main', 'chat/A']) {
   test('remount only shows supported fourth-step statements: ' + thread, async () => {
     const fact = 'Plan B takes 19 days.';
     const table = 'Plan | Days saved\n--- | ---\nPlan B | 19 days';
-    for (const [text, sources, accepted, quotes = sources] of [
+    const question = 'How long does Plan B take?';
+    for (const [text, sources, accepted, quotes = sources, goal = question] of [
+      [['Plan B.', 'Duration: 32 days.'], ['Plan B.\nDuration: 19 days.', 'Plan A.\nDuration: 32 days.'],
+        false, ['Plan B.', 'Duration: 32 days.']],
+      ['Duration: 32 days.', ['Plan A.\nDuration: 32 days.', fact], false, ['Duration: 32 days.']],
+      ['Plan A takes 32 days.', ['Plan A takes 32 days.', fact], false, ['Plan A takes 32 days.']],
+      [fact, [fact, 'Plan A takes 32 days.'], true, [fact]],
+      [fact, [fact, 'Plan Blue takes 32 days.'], false, [fact], 'How long does Plan Blue take?'],
+      ['Migration requires 5 hours.', ['Migration takes 5 hours.', fact], true, ['Migration takes 5 hours.'],
+        'How long does Migration take?'],
       [fact, [table], false, ['Plan B | 19 days']],
       ['Plan B | 19 days', [table], false, ['Plan B | 19 days']],
       [table, [table], true],
       [fact, ['Old draft: ' + fact + '\n' + fact], true, [fact]],
       [['Plan B', 'Duration: 32 days.'], ['Plan B', 'Duration: 32 days.'], false],
-      [[fact, 'Plan A takes 32 days.'], [fact, 'Plan A takes 32 days.'], true],
+      [[fact, 'Plan A takes 32 days.'], [fact, 'Plan A takes 32 days.'], true, undefined, 'Compare Plan A and Plan B.'],
       ['Plan B | Value\n--- | ---\nDuration | 32 days', ['Plan B | Value', 'Duration | 32 days'], false],
       ['Plan B | 19 days', ['Plan B: not 19 days.'], false],
       ['方案 B 需 19 小时。', [fact], false],
       ['方案 B 节省 19 天。', [fact], false],
       ['Plan B requires 19 days.', [fact], true]
-    ] as [string | string[], string[], boolean, string[]?][]) {
+    ] as [string | string[], string[], boolean, string[]?, string?][]) {
       const { bot, host, files } = await setup();
       const selected = [path, 'Work/Other.md'].slice(0, sources.length);
       sources.forEach((body, i) => files.set(selected[i]!, body));
@@ -208,7 +217,7 @@ for (const thread of ['main', 'chat/A']) {
         return { json, usage: { input: 1, output: 1 } };
       };
       const q = bot.questions;
-      await q.send(await q.prepare({ thread, selected, goal: 'How long does Plan B take?' }));
+      await q.send(await q.prepare({ thread, selected, goal }));
       assert.equal(calls, 4);
       const { root, view, thread: saved } = await mount(q, thread === 'main' ? undefined : conversation(selected));
       const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
@@ -216,7 +225,7 @@ for (const thread of ['main', 'chat/A']) {
         assert.deepEqual(root.all().filter(el => el.tag === 'th').map(el => el.text), ['Plan', 'Days saved']);
       } else assert.deepEqual(blocks.map(block => block.text), accepted ? [text].flat() : []);
       if (!accepted) {
-        assert.equal(saved.draft, 'How long does Plan B take?');
+        assert.equal(saved.draft, goal);
         assert.deepEqual(saved.selected, selected);
       }
       view.destroy();

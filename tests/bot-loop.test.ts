@@ -612,6 +612,7 @@ test('a retry cannot transfer a cited value between subjects or pool values from
 
 async function retryStatements(channel: 'main' | 'chat', text: string, sources: string[], quotes = sources) {
   const f = fixture();
+  f.input.goal = 'Compare Plan A and Plan B.';
   f.scope.channel = channel;
   f.scope.selected = [agenda, 'Work/Details.md'].slice(0, sources.length);
   sources.forEach((body, i) => f.files.set(f.scope.selected![i]!, body));

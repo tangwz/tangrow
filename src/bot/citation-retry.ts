@@ -117,7 +117,20 @@ function unsupportedRetry(block: ResultBlock, text: string, tools: ReadTools) {
   });
 }
 
-export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale'], guidance: string, tools: ReadTools) {
+// A verbatim heading or value alone cannot identify which note answers the
+// question. Only the duration parser currently binds a subject to a measure.
+function namedMeasure(quote: string, goal: string) {
+  const measure = duration(statement(quote));
+  if (!measure || !/^\p{L}[\p{L}\p{N} -]*$/u.test(measure.subject)) return false;
+  const subject = goal.indexOf(measure.subject);
+  if (subject < 0) return false;
+  const before = goal.slice(0, subject);
+  const after = goal.slice(subject + measure.subject.length);
+  return !/[\p{L}\p{N}_-]$/u.test(before) && !/^[\p{L}\p{N}_-]/u.test(after);
+}
+
+export function validateRetry(outcome: LoopOutcome, incomplete: boolean, { locale, goal }: Pick<LoopRequest, 'locale' | 'goal'>,
+  guidance: string, tools: ReadTools) {
   const phrases = instructions.concat(guidance.split(/[.。；;\n]/u).map(compact).filter(Boolean));
   const retryEcho = (text: string) => {
     const normalized = compact(text);
@@ -132,9 +145,8 @@ export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale:
   const facts = echo ? [] : outcome.blocks.slice(offset);
   for (const [i, block] of facts.entries()) {
     const text = rendered[i + offset]!;
-    // Do not let a standalone heading introduce a separately cited block.
-    if (facts.length > 1 && (!/[.!?。！？]$/u.test(text.trim())
-      || block.evidence.some(item => !/[.!?。！？]$/u.test(item.quote.trim())))) return false;
+    if ((outcome.read.length > 1 || facts.length > 1)
+      && block.evidence.some(item => !namedMeasure(item.quote, goal))) return false;
     if (unsupportedRetry(block, text, tools)) return false;
   }
   if (gap) {
