@@ -194,7 +194,8 @@ export function mountMainReceipt(root: HTMLElement, piles: import('../piles').Pi
       watched = pile;
       unsubscribe = pile?.subscribe(sync);
     }
-    if (pile?.reviewed && !release) release = mountPile(root, pile, language);
+    // A paused decision prevents a success heading, not undo of confirmed writes.
+    if (pile && !pile.current && pile.receipts.length && !release) release = mountPile(root, pile, language);
   }
   piles.addEventListener('change', sync);
   sync();
