@@ -369,6 +369,37 @@ test('citation retry recognizes Chinese list markers without hiding unsupported 
   assert.equal((await retryPlan({ text: '1、方案 B 需要 32 天。', evidence })).result.error, 'invalid-output');
 });
 
+test('citation retry checks first-column values even when they resemble ordered list markers', async () => {
+  const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
+  for (const value of ['32、待确认', '32. pending', '32) pending']) {
+    const text = 'Duration | Plan\n--- | ---\n' + value + ' | B';
+    assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
+  }
+  for (const text of ['1、 方案 B 需要 19 天。', 'Duration | Plan\n--- | ---\n19、待确认 | B']) {
+    assert.equal((await retryPlan({ text, evidence })).result.blocks[0]?.text, text);
+  }
+});
+
+test('citation retry does not display its own instructions with a genuine quote', async () => {
+  const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
+  for (const sentence of ['The previous citations did not match the note text.',
+    'Support each claim with an exact quote from the body, without titles or IDs.',
+    '上次引文与正文不符。', '每一项答案都要有对应的原句作证；quote 只复制正文，不含标题或编号。']) {
+    const { result } = await retryPlan({ text: 'Plan B takes 19 days. ' + sentence, evidence });
+    assert.deepEqual([result.error, result.blocks], ['invalid-output', []]);
+  }
+});
+
+test('citation retry keeps a supported first block without passing through invented missing text', async () => {
+  const text = 'Plan B takes 19 days.';
+  const evidence = [{ note: 'N1', quote: text }];
+  for (const complete of [true, false]) {
+    const { result } = await retryPlan({ text, evidence }, complete, 'Plan C takes 77 days.');
+    assert.deepEqual(result.blocks, [{ text, evidence: [{ path: agenda, quote: text }] }]);
+    assert.equal(result.missing, complete ? '' : 'I could not verify all the requested information from the selected notes.');
+  }
+});
+
 test('citation retry replaces only the uncited leading gap and validates every following block', async () => {
   for (const days of [19, 32]) {
     const f = fixture();
@@ -400,7 +431,8 @@ test('a citation retry never presents echoed context tags or instructions, even 
       ['done', [{ text: '无法从指定笔记中核实所问信息。', evidence: [] }], '']);
     assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
     assert.equal((await retryPlan({ text, evidence: [{ note: 'N1', quote: 'fake' }] }, false, 'C')).result.error, 'invalid-output');
-    assert.equal((await retryPlan({ text: 'Plan B takes 19 days.', evidence }, true, text)).result.error, 'invalid-output');
+    const clean = await retryPlan({ text: 'Plan B takes 19 days.', evidence }, true, text);
+    assert.deepEqual([clean.result.blocks[0]?.text, clean.result.missing], ['Plan B takes 19 days.', '']);
   }
 });
 

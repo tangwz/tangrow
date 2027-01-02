@@ -4,7 +4,7 @@ import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
-import { validateRetry } from './citation-retry';
+import { retryPrompt, validateRetry } from './citation-retry';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
 
@@ -316,9 +316,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
           citationRetry = true;
           messages.splice(0, messages.length,
             { role: 'user', content: request + dataMessage(tools.citationExcerpts(), input.locale) },
-            { role: 'user', content: input.locale === 'zh-CN'
-              ? '上次引文与正文不符。请根据指定笔记重新回答原问题，action="finish"，calls=[]。每一项答案都要有对应的原句作证；quote 只复制正文，不含标题或编号。没有直接依据的部分，第一句说明无法确定，complete=false，missing 写明缺项。'
-              : 'The previous citations did not match the note text. Answer the original question again with action="finish", calls=[]. Support each claim with an exact quote from the body, without titles or IDs. State any unsupported part first, set complete=false and identify the gap in missing.' });
+            { role: 'user', content: retryPrompt[input.locale] });
         }
         continue;
       }
