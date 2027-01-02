@@ -94,6 +94,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   let dirty = false;
   let controller: AbortController | null = null;
   let checking = 0;
+  let checkAgain: HTMLButtonElement | null = null;
   /** Test results stay visible across redraws until the connection changes; a running test is kept per connection. */
   const results = new Map<string, { state: string; text: string }>();
   const tests = new Map<string, AbortController>();
@@ -393,8 +394,8 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
         const guide = AGENT_GUIDES[id];
         if (guide && !checking) option.createEl('a', { cls: 'tangrow-ai-key-link', text: t('Installation guide ↗'), href: guide, attr: { target: '_blank', rel: 'noopener noreferrer' } });
       }
-      const again = button(box, checking ? 'Checking…' : 'Check local tools again', async () => recheck(), 'tangrow-ai-conn-link');
-      again.disabled = checking > 0;
+      checkAgain = button(box, checking ? 'Checking…' : 'Check local tools again', async () => recheck(), 'tangrow-ai-conn-link');
+      checkAgain.disabled = checking > 0;
     }
     box.createDiv({ cls: 'tangrow-ai-conn-group', text: t('API services · enter a key, pay per use') });
     for (const id of PROVIDER_PRESET_IDS) {
@@ -439,7 +440,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
 
   function signature(): string {
     const tierModels = plugin.connectionList().map((entry) => [entry.id, plugin.connectionModel(entry.id as ConnectionId, 'fast'), plugin.connectionModel(entry.id as ConnectionId, 'strong')]);
-    return JSON.stringify([plugin.connectionList(), tierModels, plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled,
+    return JSON.stringify([plugin.connectionList(), tierModels, plugin.settings.aiCustomBaseUrl, plugin.settings.aiModelWindows, plugin.settings.aiEnabled, checking > 0,
       plugin.agentKit ? plugin.localAgentIds.map((id) => plugin.agentDetails(id) ?? null) : null,
       plugin.agentKit && plugin.localAgentIds.includes('workbuddy') ? plugin.workBuddyRoute() : null]);
   }
@@ -452,6 +453,7 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
     shown = signature();
     dirty = false;
     root.empty();
+    checkAgain = null;
     live.clear();
     const entries = plugin.connectionList();
     const listed = entries.map((entry) => entry.id);
@@ -483,7 +485,15 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
   function refresh(force = false): void {
     if (!force && signature() === shown) return;
     const active = root.ownerDocument.activeElement;
-    if (active && root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) { dirty = true; return; }
+    if (active && root.contains(active) && (active.tagName === 'INPUT' || active.tagName === 'SELECT')) {
+      // Restore retry immediately even when an editor has deferred the full list redraw.
+      if (checkAgain && !checking) {
+        checkAgain.textContent = t('Check local tools again');
+        checkAgain.disabled = false;
+      }
+      dirty = true;
+      return;
+    }
     draw();
   }
   root.addEventListener('focusout', (event) => {

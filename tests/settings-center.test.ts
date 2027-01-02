@@ -2142,6 +2142,47 @@ test('reopening AI during a failed disable does not probe on a later refresh', a
   assert.deepEqual(checks, []);
 });
 
+for (const focused of [false, true]) {
+  test(`a failed disable restores Check again and keeps the ${focused ? 'focused' : 'unfocused'} connection draft`, async (context) => {
+    const { plugin, root, navigate, dispose } = fixture();
+    context.after(dispose);
+    plugin.settings.aiEnabled = true;
+    Object.assign(plugin, { localAgents: true, agentKit: localAgentKit });
+    const checks: AgentId[] = [];
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    plugin.detectAgent = async (id) => { checks.push(id); await pending; return undefined; };
+    navigate('AI');
+    const list = connections(root);
+    await list.find('Add an API service')!.onclick?.();
+    await root.descendants().find((el) => el.getAttribute('data-focus') === 'add:custom')!.onclick?.();
+    await list.find('Add an API service')!.onclick?.();
+    const address = () => root.descendants().find((el) => el.getAttribute('data-focus') === 'address')!;
+    const input = address();
+    if (focused) input.focus();
+    input.value = 'https://example.invalid/unfinished';
+    input.dispatchEvent(new Event('input'));
+    assert.ok(root.descendants().some((el) => el.tagName === 'BUTTON' && el.textContent === 'Checking…' && el.disabled));
+    plugin.saveFailures = 1;
+    await assert.rejects(plugin.updateAiSettings({ aiEnabled: false }));
+    assert.equal(plugin.settings.aiEnabled, true);
+    if (focused) {
+      assert.equal(root.ownerDocument.activeElement, input);
+      assert.equal(address(), input);
+    }
+    assert.equal(address().value, 'https://example.invalid/unfinished');
+    assert.equal(list.find('Check local tools again')?.disabled, false);
+    finish();
+    await settleOnboardingWrites();
+    assert.deepEqual(checks.splice(0), plugin.localAgentIds);
+    await list.find('Check local tools again')!.onclick?.();
+    await settleOnboardingWrites();
+    assert.deepEqual(checks, plugin.localAgentIds);
+    assert.equal(address().value, 'https://example.invalid/unfinished');
+    assert.notEqual(plugin.settings.aiCustomBaseUrl, address().value);
+  });
+}
+
 test('turning AI off cancels pending tool checks without restarting them', async (context) => {
   const { plugin, navigate, dispose } = fixture();
   context.after(dispose);
