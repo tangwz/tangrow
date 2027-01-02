@@ -507,7 +507,7 @@ export class Delegate extends EventTarget {
       item.state = outcome.state === 'done' && !outcome.missing && outcome.blocks.length ? 'returned' : 'decision';
       if (item.state === 'returned') item.returnedAt = Date.now();
       await update(outcome.blocks.length ? item : undefined).catch(undo);
-      if (!auto && item.state === 'returned' && valid()) this.dispatchEvent(new Event('draft-returned'));
+      if (!auto && item.state === 'returned' && valid()) this.dispatchEvent(new CustomEvent('draft-returned', { detail: item.id }));
       return { draft: item };
     }, !!auto);
     return { ...structuredClone({ step, requiredPaths, patch, connection, folders, allowed, priorText, priorPaths, suggestions }), decide };

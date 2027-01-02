@@ -18,7 +18,9 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
   const announcement = statusRoot && taskStatus(statusRoot);
-  const announce = () => {
+  let announcedId: string | undefined;
+  const announce = (event: Event) => {
+    announcedId = (event as CustomEvent<string>).detail;
     if (announcement?.isConnected) announcement.textContent = t('Draft ready · Please review');
   };
   const listTitle = t(showResults ? 'Assignment drafts' : 'Tasks');
@@ -358,7 +360,8 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   const changed = () => {
     if (!parent.isConnected) return;
-    if (announcement?.textContent && service.list.some(item => item.state === 'working')) announcement.textContent = '';
+    if (announcement?.textContent && (service.list.some(item => item.state === 'working')
+      || !service.list.some(item => item.id === announcedId && item.state === 'returned'))) announcement.textContent = '';
     // Only the read-only waiting screen follows progress. Once the editor
     // or the approval form is open, unrelated updates cannot replace it.
     if (waiting) {

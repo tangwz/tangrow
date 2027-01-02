@@ -159,8 +159,40 @@ for (const page of ['Tasks', 'Results']) {
     else assert.equal(bot.delegate.unread, 1);
     bot.delegate.dispatchEvent(new Event('change'));
     assert.deepEqual(writes, [ready]);
-    click('Chats');
-    click(page === 'Results' ? 'Results 1' : 'Tasks');
+    if (page === 'Results') {
+      root.querySelectorAll('button').find(el => el.text.includes(ready))!.click();
+      await until(() => !bot.delegate.unread, 'opened draft');
+    }
+    click('Undo');
+    await until(() => !bot.delegate.busy && !bot.delegate.list.length, 'draft withdrawn');
     assert.equal(announcements().length, 0);
+    assert.deepEqual(writes, [ready]);
   });
 }
+
+test('withdrawing an older assignment leaves the latest return announcement intact', async t => {
+  const { bot, host, task, click, root } = await accessPanel(t, { folders: ['Work'], proactive: true });
+  const index = host.index();
+  host.index = () => ({ ...index, tasks: [task, { ...task, text: 'Second task', line: 1 }] });
+  host.assignment!.apply = async () => {};
+  host.request = async (_, _req, dispatch) => {
+    await dispatch();
+    return { usage: { input: 1, output: 1 }, json: {
+      action: 'finish', complete: true, missing: '', blocks: [{ text: 'Draft', evidence: [] }]
+    } };
+  };
+  click('Results');
+  const service = bot.delegate;
+  const [first, second] = service.candidates('');
+  const { draft } = await (await service.preview('First', first)).decide('once', []);
+  const ready = () => root.querySelectorAll('.tangrow-bot-task-status').filter(el => el.text === 'Draft ready · Please review');
+  assert.equal(ready().length, 1);
+  const { draft: latest } = await (await service.preview('Second', second)).decide('once', []);
+  assert.equal(ready().length, 1);
+  await service.undo(draft!);
+  assert.deepEqual(service.list, [latest]);
+  assert.equal(ready().length, 1);
+  click('Chats');
+  click('Results 1');
+  assert.equal(ready().length, 0);
+});
