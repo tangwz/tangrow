@@ -147,12 +147,6 @@ export class ReadTools {
     });
   }
 
-  citationExcerpts() {
-    return [...this.segments.values()].flatMap(parts => parts
-      .filter(part => part.how === 'full' || part.how === 'part')
-      .map(part => result(part.id, part.text, [part])));
-  }
-
   evidence(id: string, quote: string) {
     const path = this.issued.get(id.trim().toUpperCase());
     if (!path) return;
@@ -161,23 +155,6 @@ export class ReadTools {
       if (part.original !== undefined && !locateQuote(part.original, quote)) continue;
       return part.how === 'tasks' ? { path, quote, line: part.lines![0]! } : { path, quote };
     }
-  }
-
-  completeCitation(path: string, quote: string) {
-    if (!quote.trim()) return false;
-    return this.segments.get(path)?.some(part => {
-      if (part.how !== 'full' && part.how !== 'part') return false;
-      for (let at = part.text.indexOf(quote); at >= 0; at = part.text.indexOf(quote, at + 1)) {
-        const before = part.text.slice(0, at);
-        const after = part.text.slice(at + quote.length);
-        const start = (!part.from && !before.trim()) || /(?:\n|[。！？]|[.!?]\s)\s*$/u.test(before);
-        const end = /[。！？]$/u.test(quote) || (/[.!?]$/u.test(quote) && /^\s/u.test(after))
-          || /^[ \t]*(?:\n|[。！？]|[.!?](?:\s|$))/u.test(after)
-          || (!after.trim() && (part.how === 'full' || part.to === part.length));
-        if (start && end) return true;
-      }
-      return false;
-    }) ?? false;
   }
 
   selectedExcerpt(text: string) {

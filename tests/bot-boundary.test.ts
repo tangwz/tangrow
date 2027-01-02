@@ -171,7 +171,7 @@ const QUEUE_OWNERS = ['bot/window-lock.ts', 'bot/split.ts'];
 // R7. Hand-written comparisons with the stored authorization.
 const ACCESS_CHECKS = 0;
 // R8. Engine modules the core may run. All are read-only helpers. Explain an addition in the review.
-const ENGINE_MODULES = ['assignment', 'chat', 'chat-markdown', 'context', 'context-rules', 'decision', 'injection', 'journal', 'knowledge-query',
+const ENGINE_MODULES = ['assignment', 'chat', 'context', 'context-rules', 'decision', 'injection', 'journal', 'knowledge-query',
   'memory-fact', 'memory-patch', 'providers/types', 'providers/usage', 'revision', 'risk', 'validate'].map(name => 'engine/' + name);
 // R9. What removing Bot does with each device-local key.
 // The engine's IndexedDB tangrow:history:v1:<vault> is outside loadLocal/saveLocal.

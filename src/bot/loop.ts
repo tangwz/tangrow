@@ -4,7 +4,6 @@ import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
-import { needsCalendarReference, retryPrompt, validateRetry } from './citation-retry';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
 
@@ -203,17 +202,31 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
   return true;
 }
 
-function dataContext(results: ToolResult[], locale: LoopRequest['locale']) {
+function recoveryEcho(outcome: LoopOutcome, guidance: string[]) {
+  const compact = (text: string) => text.replace(/\*\*|__|`/gu, '').replace(/\s+/gu, ' ').trim();
+  const sentences = guidance.flatMap(text => text.split(/(?<=。)|(?<=\.)\s+|\n/u)).map(compact).filter(Boolean);
+  // Context tags are renamed when the literal tag already occurs in a note.
+  const tags = new Set(guidance.flatMap(text => text.match(/(?<=<)tangrow-data(?:-\d+)?(?=>)/gu) ?? []));
+  const copied = (visible: string, quotes: string[]) => {
+    const supported = (fragment: string) => quotes.some(quote => quote.includes(fragment));
+    for (const match of visible.matchAll(/<\/?(tangrow-data(?:-\d+)?)(?=[:>\s]|$)[^<>]*>?/giu)) {
+      if (tags.has(match[1]!.toLowerCase()) && !supported(match[0])) return true;
+    }
+    return sentences.some(sentence => visible.includes(sentence) && !supported(sentence));
+  };
+  return copied(compact(outcome.missing), []) || outcome.blocks.some(block =>
+    copied(compact(block.text), block.evidence.map(item => compact(item.quote))));
+}
+
+function dataMessage(results: ToolResult[], locale: LoopRequest['locale'], notices?: string[]) {
+  if (!results.length) return '';
   const blocks = results.map((result, i) => ({
     id: 'call-' + (i + 1), label: result.label, text: result.text,
     ...(result.suspicious ? { suspiciousSources: ['untrusted'] } : {})
   }));
   const { notice, data } = renderContextData({ blocks, notes: [], titleOnly: [] }, locale);
-  return { notice, content: notice + '\n' + data + '\n' };
-}
-
-function dataMessage(results: ToolResult[], locale: LoopRequest['locale']) {
-  return results.length ? dataContext(results, locale).content : '';
+  notices?.push(notice);
+  return notice + '\n' + data + '\n';
 }
 
 export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
@@ -225,9 +238,9 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed, input.onLongRules);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
-    const question = 'User request:\n' + input.goal + '\n';
-    const request = 'Today is ' + input.today + '.\n' + question;
-    const messages: EngineMessage[] = [{ role: 'user', content: request + dataMessage(pending, input.locale) }];
+    const notices: string[] = [];
+    const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
+      + input.goal + '\n' + dataMessage(pending, input.locale, notices) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
     const system = systemPrompt(input.locale, limit) + (input.taskData ? [
       ' Draft content only. Never send, contact people or act outside the vault. Explain that the user must send drafts personally.',
@@ -243,7 +256,6 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         ? '\nOnly permitted Bot memory and logs are in scope. Memory, if available, is provided above. Search logs by date (YYYY-MM-DD) or keyword, then read matching entries. Do not list tasks or projects.' : '');
     let previousSearchBatch: string | undefined;
     let recoveryRepliesLeft = 0;
-    let retryGuidance: string | undefined;
     const searchOutputLines = new Set<string>();
     const selected = input.taskData || input.background || input.preparation ? undefined : access.scope.selected;
     const continuations: ToolResult[] = [];
@@ -295,16 +307,18 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       const rejectedBefore = outcome.dropped;
       const answered = (!recovering || object(json) && typeof json.complete === 'boolean')
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
-      const failedCitations = answered && recovering && outcome.dropped > rejectedBefore
-        && outcome.blocks.every(block => !block.evidence.length);
-      if (answered && recovering && (failedCitations
-        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines))
-        || retryGuidance && (outcome.dropped > rejectedBefore
-          || !validateRetry(outcome, object(json) && json.complete === false, input, retryGuidance, tools)))) {
+      if (answered && recovering && (outcome.dropped > rejectedBefore
+        && outcome.blocks.every(block => !block.evidence.length)
+        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
       } else if (answered) {
+        // Suppress a terminal echo only after the existing retry decision.
+        if (recovering && recoveryEcho(outcome, [system, ...notices, messages.at(-1)!.content])) {
+          outcome.blocks = [];
+          outcome.missing = '';
+        }
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
@@ -317,13 +331,6 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
       if (recovering) {
         if (calls.length) record.calls = ['refused'];
         if (--recoveryRepliesLeft === 0) throw new ProviderError('invalid-output', 'The model did not finish after repeated searches with no new results.');
-        if (failedCitations) {
-          const context = dataContext(tools.citationExcerpts(), input.locale);
-          retryGuidance = system + '\n' + context.notice;
-          messages.splice(0, messages.length,
-            { role: 'user', content: (needsCalendarReference(input.goal) ? request : question) + context.content },
-            { role: 'user', content: retryPrompt[input.locale] });
-        }
         continue;
       }
       input.onCalls?.(step, calls);
@@ -344,7 +351,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         messages.splice(1);
         if (continuations.length) {
           const first = messages[0]!;
-          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale) };
+          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale, notices) };
         }
         messages.push({ role: 'user', content: input.locale === 'zh-CN'
           ? '指定笔记已完整提供。请只依据上面各段笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
