@@ -1,4 +1,4 @@
-import { inlineText, parseSafeMarkdown } from '../engine/chat-markdown';
+import { inlineText, parseSafeMarkdown, type Inline } from '../engine/chat-markdown';
 import { looksLikeInstructions } from '../engine/injection';
 import type { LoopOutcome, LoopRequest, ResultBlock } from './loop';
 
@@ -10,15 +10,32 @@ export const retryPrompt = {
 const compact = (text: string) => text.toLowerCase().replace(/\s+/gu, '');
 const instructions = Object.values(retryPrompt).flatMap(prompt => prompt.split(/[.。；，,]/u)).map(compact).filter(Boolean);
 
+// Chinese enumeration stays in paragraph text. Match across formatting, but never strip code.
+function paragraphText(inlines: Inline[]) {
+  let text = '';
+  const code = new Set<number>();
+  function append(nodes: Inline[]) {
+    for (const node of nodes) {
+      if (node.kind === 'strong') append(node.children);
+      else {
+        if (node.kind === 'code') {
+          for (let i = 0; i < node.text.length; i++) code.add(text.length + i);
+        }
+        text += node.text;
+      }
+    }
+  }
+  append(inlines);
+  return text.replace(/^ {0,3}\d{1,9}、(?=[ \t]*[^\d\s])/gm, (marker, offset) =>
+    [...marker].some((_, i) => code.has(offset + i)) ? marker : '');
+}
+
 function renderedText(text: string) {
   return parseSafeMarkdown(text, () => null).flatMap(part => {
     if (part.kind === 'code') return [part.text];
     if (part.kind === 'table') return [...part.header, ...part.rows.flat()].map(inlineText);
     if (part.kind === 'list') return part.items.map(inlineText);
-    // The renderer leaves Chinese enumeration markers in plain paragraphs.
-    return [part.inlines.map((node, i) => node.kind === 'text'
-      ? node.text.replace(/^ {0,3}\d{1,9}、[ \t]*(?=[^\d\s])/gm, (marker, offset) => i && !offset ? marker : '')
-      : inlineText([node])).join('')];
+    return [paragraphText(part.inlines)];
   }).join('\n');
 }
 

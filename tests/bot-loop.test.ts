@@ -370,6 +370,20 @@ test('citation retry recognizes Chinese list markers without hiding unsupported 
   assert.equal((await retryPlan({ text: '1、方案 B 需要 32 天。', evidence })).result.error, 'invalid-output');
 });
 
+test('citation retry treats the same visible Chinese enumeration consistently across inline styles', async () => {
+  const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
+  for (const prefix of ['1、 方案 B', '1、 **方案 B**', '1、 __方案 B__', '1、 `方案 B`',
+    '**1、** 方案 B', '**1**、 方案 B', '1、 [[方案 B]]', '**1、 方案 B**']) {
+    const text = prefix + ' 需要 19 天。';
+    assert.equal((await retryPlan({ text, evidence })).result.blocks[0]?.text, text);
+    assert.equal((await retryPlan({ text: text.replace('19', '32'), evidence })).result.error, 'invalid-output');
+  }
+  for (const text of ['`32、估计`', '**`32`、估计**', '方案 B **32、估计**', '1、 **32** 天',
+    'Duration | Plan\n--- | ---\n**32、**待确认 | B']) {
+    assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
+  }
+});
+
 test('citation retry checks first-column values even when they resemble ordered list markers', async () => {
   const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
   for (const value of ['32、待确认', '32. pending', '32) pending']) {
