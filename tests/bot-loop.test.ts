@@ -378,6 +378,28 @@ test('relative requests retain the calendar reference and real note dates surviv
   }
 });
 
+test('citation retry distinguishes a countdown across the due date from a current measurement', async () => {
+  async function request(goal: string, today: string) {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.input.goal = goal;
+    f.input.today = today;
+    const quote = 'B is due 2026-12-27.';
+    f.files.set(agenda, quote);
+    const miss = look(search('absent'));
+    await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }), finish({ note: 'N1', quote }));
+    return f.history[3]!;
+  }
+  for (const goal of ['B 距離到期還有幾天？', '离 B 到期还有多久？', '四天后哪些任务到期？',
+    'How many days until B is due?', 'How long before B is due?', 'What is due in four days?', 'What is due in twenty-one days?']) {
+    assert.match(await request(goal, '2026-12-26'), /^Today is 2026-12-26\./, goal);
+    assert.match(await request(goal, '2026-12-28'), /^Today is 2026-12-28\./, goal);
+  }
+  for (const goal of ['What was the peak current?', 'What current did B draw?', '峰值电流是多少？']) {
+    assert.equal(await request(goal, '2026-12-26'), await request(goal, '2026-12-28'), goal);
+  }
+});
+
 test('citation retry ignores ordered list markers, not decimals or unsupported durations', async () => {
   const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
   const text = '1. Plan B takes 19 days.\n  2) 19 days.';

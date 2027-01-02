@@ -12,8 +12,11 @@ export function needsCalendarReference(goal: string) {
   return /今天|今日|今晚|今早|昨[天日晚]|明[天日早晚]|[前后後]天|[去今明]年|最近|近期|近来|目前|现在|現在|至今|过期|逾期|即将|还剩|還剩/u.test(goal)
     || /(?:上|下|本|这|這|近|[过過]去的?|未[来來]|接下来)[\d一二三四五六七八九十两]*[个個]?(?:天|日|周|週|星期|月|季度|年)/u.test(goal)
     || /(?:天|周|週|个月|年)[前后後]|(?:周|週|星期)[一二三四五六日天]/u.test(goal)
-    || /\b(?:today|tonight|tomorrow|yesterday|now|recent(?:ly)?|current(?:ly)?|upcoming|overdue|ago|so far|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(goal)
-    || /\b(?:last|this|next|past|previous|in|within)\s+(?:(?:\d+|a|an|one|two|three|few)\s+)?(?:days?|weeks?|months?|quarters?|years?|weekend|morning|evening|afternoon)\b/i.test(goal);
+    || /(?:[还還]有|剩下?|倒[数數])\s*(?:多久|多[长長]|(?:多少|几|幾)\s*[个個]?(?:小[时時]|天|日|周|週|月|年))/u.test(goal)
+    || /\b(?:today|tonight|tomorrow|yesterday|now|recent(?:ly)?|currently|upcoming|overdue|ago|so far|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(goal)
+    || /\b(?:how long|(?:hours?|days?|weeks?|months?|years?))\s+(?:until|till|before|left|remaining|since|from now)\b/i.test(goal)
+    || /\b(?:last|this|next|past|previous|current)\s+(?:day|week|month|quarter|year|weekend|morning|evening|afternoon)\b/i.test(goal)
+    || /\b(?:in|within|next|last|past|previous)\s+(?:[\w-]+\s+){1,3}(?:hours?|days?|weeks?|months?|quarters?|years?)\b/i.test(goal);
 }
 
 const compact = (text: string) => text.toLowerCase().replace(/\s+/gu, '');
