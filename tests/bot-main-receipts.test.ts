@@ -4,6 +4,9 @@ import { setImmediate } from 'node:timers/promises';
 import { applyAssignment } from '../src/engine/assignment';
 import type { EngineHost } from '../src/engine/types';
 import { mount, until } from './fixtures/bot-task10-memory';
+import { assignments } from '../src/bot/view/assignments';
+import { ViewElement } from './fixtures/bot-view';
+import type { ViewHost } from '../src/bot/host';
 
 async function main(t: TestContext) {
   const f = await mount(t);
@@ -15,6 +18,27 @@ async function main(t: TestContext) {
 
 const path = 'Work/Outline.md';
 const overview = 'Work/Tasks.md';
+const retention = 'Undo removes only this task and keeps the empty overview file.';
+
+test('36 · first assignment explains the empty file in preview and both undo surfaces', async t => {
+  const { bot, files, feed, action } = await main(t);
+  assert.equal(files.has(overview), false);
+  const card = new ViewElement();
+  const ui = { setIcon() {}, language: () => 'en' } as unknown as ViewHost;
+  const close = assignments(card as unknown as HTMLElement, bot, ui, key => key, 'Prepare outline');
+  t.after(() => close());
+  const button = (label: string) => card.querySelectorAll('button').find(b => b.text === label);
+  button('None of these · Add a new task')!.click();
+  await until(() => !!button('Create and start'), 'New task preview');
+  assert.ok(card.text.includes(retention));
+  button('Create and start')!.click();
+  await until(() => !!button('Undo') && !!action('Undo'), 'Assignment detail and main receipt');
+  assert.ok(card.text.includes(retention));
+  assert.ok(feed().text.includes(retention));
+  action('Undo')!.click();
+  await until(() => !bot.delegate.list.length, 'Undo finished');
+  assert.equal(files.get(overview), '');
+});
 
 for (const append of [false, true]) test('36 · main thread can reverse ' + (append ? 'a new task' : 'an added tag'), async t => {
   const { bot, write, files, action, feed, sent } = await main(t);
@@ -28,6 +52,7 @@ for (const append of [false, true]) test('36 · main thread can reverse ' + (app
   assert.ok(files.get(target)?.includes('#bot'));
   await until(() => !!action('Undo'), 'Main thread offers undo for the committed assignment');
   assert.ok(feed().text.includes(target) && feed().text.includes(append ? 'Added to task overview' : '#bot'));
+  assert.ok(!feed().text.includes(retention));
   const undo = action('Undo')!;
   undo.click();
   undo.click();

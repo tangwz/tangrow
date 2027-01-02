@@ -539,6 +539,7 @@
   "Up to 12 steps": "最多 12 步",
   "Select a folder first.": "请先选择目录。",
   "End of task overview": "任务总览末尾",
+  "Undo removes only this task and keeps the empty overview file.": "撤销只移除这条任务，空的任务总览文件会保留。",
   "Task line unchanged": "任务行不变",
   "Only add the tag. No new task.": "只加标签，不新增任务。",
   "Working": "正在处理",

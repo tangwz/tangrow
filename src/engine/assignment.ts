@@ -116,10 +116,6 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   const rows = current?.split('\n');
   const row = rows?.[line];
   if (kind === 'check-undo') {
-    if (append?.length === -1) {
-      if (current !== null) throw new WriteConflict();
-      return;
-    }
     if (current === null || (append ? revisionOfParts(null, current, current) !== append.before
       : !visibleTask(host, current, line) || row?.replace(/\r$/u, '') !== original)) throw new WriteConflict();
     return confirm(current, true);
@@ -136,12 +132,7 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
   if (kind === 'undo' || (kind === 'start' && original !== after)) await authorize?.(action);
   if (kind === 'undo' && append) {
     const suffix = append.separator + after + append.ending;
-    // Only a missing snapshot (-1), never an existing empty overview (0), authorized creation.
-    if (append.length === -1) {
-      if (current !== suffix || !await host.trash(path, suffix, allowed)) throw new WriteConflict();
-      return;
-    }
-    if (!current.endsWith(suffix) || current.length !== append.length + suffix.length
+    if (!current.endsWith(suffix) || current.length !== Math.max(append.length, 0) + suffix.length
       || !await host.replace(path, current, current.slice(0, -suffix.length), allowed)) throw new WriteConflict();
     return confirm(current.slice(0, -suffix.length));
   }

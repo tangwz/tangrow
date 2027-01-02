@@ -31,6 +31,10 @@ export function note(parent: HTMLElement, text: string) {
   return parent.createEl('p', { cls: 'tangrow-bot-note', text });
 }
 
+export function overviewUndoNote(parent: HTMLElement, patch: import('../../engine/assignment').AssignmentPatch, t: import('./labels').Translate) {
+  if (patch.append?.length === -1) note(parent, t('Undo removes only this task and keeps the empty overview file.'));
+}
+
 export function accessEffects(parent: HTMLElement, bot: Pick<import('../entry').Bot, 'briefs'>, t: import('./labels').Translate) {
   note(parent, t('Always allow saves these folders for questions and assignments. Background settings stay as they are.'));
   const input = check(parent, t('With Always allow, also let briefs and background work read these folders'), false, () => {
