@@ -160,6 +160,65 @@ for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'
   });
 }
 
+test('detail separates identical access announcements across recovery and new receipts', async () => {
+  const { detailAnswer } = await import('../src/bot/view/tomorrow');
+  const item = { path: 'Work.md', line: 3, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const change = { target: item.path, line: item.line, original: '- [ ] Read', replacement: '- [ ] ' + item.label };
+  const actions = new FollowActions();
+  actions.last = { id: 'first', result: 'applied', row: 'read' };
+  let allowed = true, indexed = true;
+  const tasks = {
+    list: () => [{ id: actions.last!.id, tomorrow: allowed ? 'confirmed' : 'unavailable',
+      edits: allowed ? [{ change }] : [], undoable: allowed }],
+    taskLines: () => indexed && allowed ? [{ ...item, original: change.replacement }] : [],
+    taskSnapshot: () => () => indexed || undefined
+  };
+  const service = { actions, tasks } as unknown as FollowUps;
+  const status = new ViewElement();
+  const writes: string[] = [];
+  let node: { text: string } | undefined;
+  Object.defineProperties(status, {
+    firstChild: { get: () => node },
+    lastChild: { get: () => node },
+    textContent: { get: () => node?.text ?? '', set: (text: string) => {
+      writes.push(text);
+      node = text ? { text } : undefined;
+    } }
+  });
+  const render = () => detailAnswer(element(new ViewElement()), service, t, item, element(status));
+  const warning = 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
+  render();
+  allowed = false;
+  render();
+  render();
+  assert.deepEqual(writes, [warning]);
+  for (const id of ['first', 'second']) {
+    writes.length = 0;
+    actions.last.id = id;
+    allowed = true;
+    render();
+    render();
+    indexed = false;
+    render();
+    allowed = false;
+    render();
+    assert.deepEqual(writes, [''], 'retire only the previous warning on verified confirmation');
+    indexed = true;
+    render();
+    render();
+    assert.deepEqual(writes, ['', warning]);
+  }
+  for (const result of ['Changes undone: 1. Skipped: 0.', warning]) {
+    status.textContent = result;
+    writes.length = 0;
+    allowed = true;
+    render();
+    assert.deepEqual(writes, [], 'another result owns the live region');
+    allowed = false;
+    render();
+  }
+});
+
 test('a hidden Candy pane cannot consume the exclusion warning before the task detail redraws', async () => {
   const { FollowUps } = await import('../src/bot/follow-up');
   const { detailAnswer, lastAnswer } = await import('../src/bot/view/tomorrow');

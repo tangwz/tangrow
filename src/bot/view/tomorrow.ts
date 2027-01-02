@@ -49,6 +49,8 @@ interface ReceiptState {
 
 const receipts = new WeakMap<TaskCards, Map<string, ReceiptState>>();
 
+const accessWarnings = new WeakMap<HTMLElement, ChildNode>();
+
 // All panes share the same receipt, but opening a pane is not a new outcome.
 function observeReceipt(tasks: TaskCards, { id, tomorrow }: TaskCard, status: HTMLElement | undefined, t: Translate) {
   let states = receipts.get(tasks);
@@ -64,6 +66,7 @@ function observeReceipt(tasks: TaskCards, { id, tomorrow }: TaskCard, status: HT
       && !status.closest?.('[inert], [aria-hidden="true"], .workspace-split.is-collapsed')
       && status.checkVisibility?.({ visibilityProperty: true }) !== false) {
       status.textContent = failure(t, tomorrow);
+      if (tomorrow === 'unavailable' && status.firstChild) accessWarnings.set(status, status.firstChild);
       state.announced = tomorrow;
     }
     state.views.set(status, tomorrow);
@@ -194,6 +197,13 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
       }
     }
     return;
+  }
+  // Orca can suppress an identical live-region value on the next exclusion.
+  // Only retire our own text node, never a later result with the same wording.
+  if (status && entry.tomorrow === 'confirmed') {
+    const warning = accessWarnings.get(status);
+    if (warning && status.firstChild === warning && status.lastChild === warning) status.textContent = '';
+    accessWarnings.delete(status);
   }
   if (status) shownDetails.set(status, { id: entry.id, item, unchanged: tasks.taskSnapshot?.(item.path),
     expired: entry.tomorrow === 'expired' ? edit : undefined });
