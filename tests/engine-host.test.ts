@@ -281,6 +281,28 @@ test('a guarded property write runs only while the whole note is still what was 
   assert.deepEqual(host.split(open.content).fields, { tangrow_kind: 'capture', tangrow_processed_at: 'now' });
 });
 
+test('marking a capture processed and undoing preserves frontmatter line endings independently of the body', async () => {
+  for (const eol of ['\r\n', '\n']) {
+    const { app, host } = setup();
+    const target = 'Inbox/C.md';
+    const body = 'Idea\r\nSecond line\n';
+    const original = ['---', 'tangrow_kind: "capture"', 'title: "速记"', '---', body].join(eol);
+    const file = app.vault.seedFile(target, original);
+    const at = new Date(NOW).toISOString();
+    const proposal: Proposal = {
+      id: 'capture', taskId: 'pile', taskVersion: 1, createdAt: at, dropped: [],
+      changes: [{ id: 'mark', kind: 'mark-processed', target, at, reason: '', sources: [target], confidence: 'high' }],
+      revisions: { [target]: revisionOf(host, original) }
+    };
+    const record = harness.prepareChangeSet(proposal, new Set(['mark']), { id: 'cs', now: at, locale: 'en' });
+    assert.deepEqual(await harness.applyChangeSet(record, host), { done: ['mark'], paused: [] });
+    assert.equal(host.split(file.content).fields?.tangrow_processed_at, at);
+    assert.equal(host.split(file.content).body, body);
+    assert.deepEqual(await harness.undoChangeSet(record, host, NOW), { undone: ['mark'], skipped: [] });
+    assert.equal(file.content, original);
+  }
+});
+
 test('adding a project id preserves plain Markdown, existing fields, comments and the original line endings', () => {
   const id = '12345678-1234-4123-8123-123456789012';
   for (const body of ['', '# Atlas', '# Atlas\n- Outline\n', 'Heading\n---\n\nText  ']) {
