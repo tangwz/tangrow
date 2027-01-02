@@ -106,6 +106,25 @@ function card(title: string, extra: Record<string, unknown> = {}): Record<string
   return { title, body: 'A first draft.', reason: 'Worth keeping.', confidence: 'high', duplicateOf: '', connections: [], ...extra };
 }
 
+test('distill-cards ignores pure checklists but keeps ideas in mixed notes', async () => {
+  const files = vault();
+  const todo = '- [ ] 週五下午買牛奶。';
+  const idea = 'Retries must reuse an operation id to prevent duplicate writes.';
+  const propose = async (body: string, focus?: string) => {
+    files.files.set(CAPTURE, files.serialize({ tangrow_kind: 'capture' }, body));
+    const selection = await distillCardsContext({ taskVersion: 1, path: CAPTURE, cardFolder: '50-Zettel', focus },
+      { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+    const output = { cards: [card('Retries need identity')] };
+    return buildProposal(distillTask(files, selection) as TaskSpec, output, selection.plan, files, { id: 'p1', now: NOW })
+      .changes.map(change => change.kind);
+  };
+  assert.deepEqual(await propose(todo), []);
+  assert.deepEqual(await propose(`${todo}\r\n\r\n  * [x] Done\r\n> 1. [/] Started`), []);
+  const mixed = `${todo}\n\n${idea}`;
+  assert.deepEqual(await propose(mixed, todo), []);
+  assert.deepEqual(await propose(mixed), ['create-note', 'mark-processed']);
+});
+
 test('distill-cards maps at most five cards with AI origin, seed stage and the capture as source', async () => {
   const files = vault();
   const selection = await distill(files);
