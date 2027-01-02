@@ -5,11 +5,17 @@ import { build } from 'esbuild';
 import type { App } from 'obsidian';
 
 const bundle = await build({
-  stdin: { contents: "export { mountMainReceipt } from './src/bot/view/pile'; export { fixture } from './tests/pile-fixture'; export { createMockApp } from './tests/obsidian-mock';", resolveDir: process.cwd() },
+  stdin: { contents: `
+    export { mountMainReceipt } from './src/bot/view/pile';
+    export { mountMainReceipts } from './src/bot/view/main-receipts';
+    export { fixture } from './tests/pile-fixture';
+    export { createMockApp } from './tests/obsidian-mock';
+  `, resolveDir: process.cwd() },
   bundle: true, write: false, format: 'cjs', platform: 'node', alias: { obsidian: './tests/obsidian-mock.ts' },
   define: { __TANGROW_OWNER_BUILD__: 'true' }
 });
-const owner = { exports: {} as typeof import('../src/bot/view/pile') & typeof import('./pile-fixture') & typeof import('./obsidian-mock') };
+const owner = { exports: {} as typeof import('../src/bot/view/pile') & typeof import('../src/bot/view/main-receipts')
+  & typeof import('./pile-fixture') & typeof import('./obsidian-mock') };
 new Function('module', bundle.outputFiles[0]!.text)(owner);
 
 async function setup(plain = false) {
@@ -138,14 +144,19 @@ test('skip an expired card proposal locally and recheck the remaining filing bat
   assert.equal(decisions.length, 1);
 });
 
-test('main receipt waits for the last decision, stays unique, tracks undo, and unsubscribes on navigation', async () => {
-  const { pile } = await setup();
+function receiptRoot() {
   const root = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null } });
   const create = root.createDiv.bind(root);
   root.createDiv = options => {
     const box = create(options);
     return Object.assign(box, { contains: (node: ViewElement) => box.all().includes(node) });
   };
+  return root;
+}
+
+test('main receipt waits for the last decision, stays unique, tracks undo, and unsubscribes on navigation', async () => {
+  const { pile } = await setup();
+  const root = receiptRoot();
   const source = Object.assign(new EventTarget(), { todayReview: pile as typeof pile | undefined });
   const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
   await pile.decide(pile.current!, true);
@@ -170,6 +181,97 @@ test('main receipt waits for the last decision, stays unique, tracks undo, and u
   source.dispatchEvent(new Event('change'));
   pile.refresh();
   assert.equal(root.text, '');
+});
+
+test('a paused decision does not hide a written card or claim the whole review succeeded', async () => {
+  const { pile, bridge, host } = await setup();
+  await pile.decide(pile.current!, true);
+  bridge.decide = async ({ selected }) => selected.length
+    ? { changeSetId: 'paused', summary: { done: [], paused: [{ id: 'card-2' }] } } : null;
+  await pile.decide(pile.current!, true);
+  while (pile.current) await pile.decide(pile.current, false);
+  const root = receiptRoot();
+  const source = Object.assign(new EventTarget(), { todayReview: pile });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
+  assert.match(root.text, /Some changes are paused/);
+  assert.doesNotMatch(root.text, /Yesterday’s notes are ready/);
+  root.all().find(e => e.text === 'See details')!.click();
+  assert.match(root.text, /Cards\/Limits.md/);
+  assert.equal(root.querySelectorAll('.tangrow-bot-pile-row').length, 1);
+  root.all().find(e => e.text === 'Undo')!.click();
+  assert.ok(pile.busy);
+  await new Promise<void>(resolve => {
+    const stop = pile.subscribe(() => { if (!pile.busy) { stop(); resolve(); } });
+  });
+  assert.ok(!host.exists('Cards/Limits.md'));
+  assert.match(root.text, /All changes undone/);
+  off();
+});
+
+test('partial filing shows the created note that undo removes even when marking failed', async () => {
+  const { pile, host } = await setup();
+  await pile.decide(pile.current!, true);
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  pile.choose(filing, filing.rows[0]!, true);
+  host.processFrontMatter = async () => false;
+  await pile.decide(filing, true);
+  assert.ok(host.exists('Work/Budget.md'));
+  assert.doesNotMatch((await host.read('Inbox/Idea 1.md'))!, /tangrow_processed_at/);
+  const root = receiptRoot();
+  const source = Object.assign(new EventTarget(), { todayReview: pile });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
+  root.all().find(e => e.text === 'See details')!.click();
+  assert.match(root.text, /Some changes are paused/);
+  assert.match(root.text, /Created note: Work\/Budget.md/);
+  assert.doesNotMatch(root.text, /Capture destinations \(0\)|Captures filed: 0|Inbox\/Idea|Draft text/);
+  root.querySelectorAll('.tangrow-bot-pile-row')[1]!.querySelectorAll('button')[0]!.click();
+  assert.ok(pile.busy);
+  await new Promise<void>(resolve => {
+    const stop = pile.subscribe(() => { if (!pile.busy) { stop(); resolve(); } });
+  });
+  assert.ok(!host.exists('Work/Budget.md'));
+  assert.match(root.text, /Filing undone/);
+  assert.ok(host.exists('Cards/Limits.md'));
+  assert.match(root.text, /New cards: 1. Filing undone/);
+  assert.doesNotMatch(root.text, /Filing partially applied|All changes undone/);
+  const card = root.querySelectorAll('.tangrow-bot-pile-row')[0]!;
+  assert.match(card.text, /Cards\/Limits.md/);
+  assert.equal(card.querySelectorAll('button')[0]?.text, 'Undo');
+  off();
+});
+
+test('a late filing receipt keeps the main feed at the end unless reading older messages', async () => {
+  const { pile } = await setup();
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  pile.choose(filing, filing.rows[0]!, true);
+  await pile.decide(filing, true);
+  assert.ok(pile.reviewed);
+  for (const late of [false, true]) for (const scrollTop of [200, 25]) {
+    const feed = Object.assign(new ViewElement(), { clientHeight: 100, scrollTop });
+    Object.defineProperty(feed, 'scrollHeight', { get: () => feed.text ? 420 : 300 });
+    feed.createDiv = () => {
+      const child = receiptRoot();
+      feed.children.push(child);
+      return child;
+    };
+    const piles = Object.assign(new EventTarget(), { todayReview: late ? undefined : pile, choice: true });
+    const off = owner.exports.mountMainReceipts(feed as unknown as HTMLElement, { piles } as unknown as import('../src/bot/entry').Bot,
+      { language: () => 'en' } as import('../src/bot/host').ViewHost, key => key);
+    await new Promise(resolve => setImmediate(resolve));
+    if (late) {
+      assert.equal(feed.text, '');
+      piles.todayReview = pile;
+      piles.dispatchEvent(new Event('change'));
+    }
+    assert.match(feed.text, /Captures filed: 1/);
+    assert.deepEqual(feed.querySelectorAll('button').map(e => e.text), ['See details', 'Undo']);
+    assert.equal(feed.scrollTop, scrollTop === 200 ? 420 : scrollTop);
+    off();
+  }
 });
 
 test('no completion receipt for skipped or partially paused work', async () => {

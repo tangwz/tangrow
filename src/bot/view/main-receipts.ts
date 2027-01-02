@@ -225,7 +225,7 @@ export function mountMainReceipts(feed: HTMLElement, bot: Bot, host: ViewHost, t
   if (piles?.choice) {
     const slot = feed.createDiv();
     void import('./pile').then(({ mountMainReceipt }) => {
-      if (!released) off = mountMainReceipt(slot, piles, host.language);
+      if (!released) off = mountMainReceipt(slot, piles, host.language, feed);
     });
   }
   const refresh = () => { tasks(); changes(); };

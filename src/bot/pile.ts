@@ -44,6 +44,7 @@ export interface Receipt {
   kind: Item['kind'];
   target: string;
   count: number;
+  partialWrites?: number;
   plain: boolean;
   state: 'applied' | 'partial' | 'undone' | 'kept' | 'failed';
 }
@@ -108,6 +109,9 @@ export class Pile {
   private index = 0;
   private readonly listeners = new Set<() => void>();
   private readonly history: Receipt[] = [];
+  // Keep destinations out of archived receipts. A pile has at most one filing group.
+  private readonly filingChanges: Pick<Change, 'kind' | 'target'>[] = [];
+  get partialFiling(): readonly Pick<Change, 'kind' | 'target'>[] { return this.filingChanges; }
   private locked = false;
   private issue?: 'decision' | 'undo';
   private paused = false;
@@ -222,7 +226,13 @@ export class Pile {
       const { done, paused } = result.summary;
       const partial = paused.length > 0 || changes.some(change => !done.includes(change.id));
       if (partial) this.paused = true;
+      if (partial && item.kind === 'filing') {
+        for (const { id, kind, target } of changes) {
+          if (done.includes(id)) this.filingChanges.push({ kind, target });
+        }
+      }
       if (done.length) this.history.push({
+        ...(this.filingChanges.length ? { partialWrites: this.filingChanges.length } : {}),
         kind: item.kind, plain: rows.some(row => row.plain), id: result.changeSetId, state: partial ? 'partial' : 'applied',
         target: item.kind === 'card' ? item.card.target : '',
         count: item.kind === 'card' ? 1 : rows.filter(row => row.changes.every(change => done.includes(change.id))).length
