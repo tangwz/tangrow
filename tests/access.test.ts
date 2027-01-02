@@ -162,6 +162,19 @@ test('frequent checks store the clock mark at most once a minute, and unload sto
   assert.equal(reopened.snapshot().remainingMs, 24 * hour - (latest - vector.payload.iat * 1000));
 });
 
+test('phones and tablets are listed apart from the computers that use slots, and older servers still work', async () => {
+  const { access, state } = fixture();
+  const entry = (platform: string) => ({ platform, lastRenewedAt: vector.payload.iat, isCurrent: false });
+  const devices = ['macOS', 'Windows', 'Linux'].map(entry);
+  for (const body of [{ deviceLimit: 3, devices, mobileDevices: [entry('iOS')] }, { deviceLimit: 3, devices, mobileDevices: [] }, { deviceLimit: 3, devices }]) {
+    state.request = async () => ({ status: 409, text: JSON.stringify({ error: 'device_limit', ...body }) });
+    assert.deepEqual(await access.activate(vector.code), { ok: false, error: 'device_limit' });
+    assert.deepEqual(access.deviceList, body);
+  }
+  state.request = async () => ({ status: 409, text: JSON.stringify({ error: 'device_limit', deviceLimit: 3, devices, mobileDevices: [null] }) });
+  assert.equal((await access.activate(vector.code) as { error: string }).error, 'invalid_response');
+});
+
 test('a device whose platform the server cannot read is listed as unknown', async () => {
   const { access, state } = fixture();
   const devices = [{ platform: null, lastRenewedAt: vector.payload.iat, isCurrent: false }];

@@ -14,7 +14,8 @@ const platforms = ['macOS', 'Windows', 'Linux', 'iOS', 'Android'] as const;
 export type DevicePlatform = typeof platforms[number];
 /** `platform` is null when the license server cannot read the stored value. */
 type Device = { platform: DevicePlatform | null; lastRenewedAt: number; isCurrent: boolean };
-type DeviceList = { devices: Device[]; deviceLimit: number };
+/** `mobileDevices` is absent from a license server that still counts phones and tablets among `devices`. */
+type DeviceList = { devices: Device[]; deviceLimit: number; mobileDevices?: Device[] };
 /** `binding` is a random tag written by each activation. Renewals keep it, so it tells a renewal from a reactivation. */
 type RecordName = 'device' | 'trial' | 'lease' | 'binding';
 /** `trustedAt` is the signed issue time that last corrected `maxSeenAt`. */
@@ -26,10 +27,12 @@ const fail = (error: string): AccessResult => ({ ok: false, error });
 const ok: AccessResult = { ok: true };
 const timestamp = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object';
+const deviceEntries = (value: unknown): value is Device[] => Array.isArray(value) && value.every(device => object(device) &&
+  (device.platform === null || platforms.includes(device.platform as DevicePlatform)) && timestamp(device.lastRenewedAt) && typeof device.isCurrent === 'boolean');
 function deviceList(value: Record<string, unknown>): DeviceList | null {
-  if (!timestamp(value.deviceLimit) || !Array.isArray(value.devices) || !value.devices.every(device => object(device) &&
-    (device.platform === null || platforms.includes(device.platform as DevicePlatform)) && timestamp(device.lastRenewedAt) && typeof device.isCurrent === 'boolean')) return null;
-  return { deviceLimit: value.deviceLimit, devices: value.devices };
+  const { deviceLimit, devices, mobileDevices } = value;
+  if (!timestamp(deviceLimit) || !deviceEntries(devices) || (mobileDevices !== undefined && !deviceEntries(mobileDevices))) return null;
+  return { deviceLimit, devices, ...(mobileDevices ? { mobileDevices } : {}) };
 }
 
 export interface AccessDependencies {

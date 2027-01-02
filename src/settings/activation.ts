@@ -75,10 +75,10 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
   const renew = devices.controlEl.createEl('button', { text: t('Refresh linked devices') });
   const release = devices.controlEl.createEl('button', { text: t('Release this device') });
   const list = container.createEl('ul', { cls: 'tangrow-settings-devices' });
-  const limitHelp = container.createEl('p', { text: t('Device limit reached. Release one of your old devices, wait until it has gone 45 days without renewal, or contact the seller.') });
+  const limitHelp = container.createEl('p', { text: t('All computer slots are in use. Release an old computer, wait until it has gone 45 days without renewal, or contact the seller. Releasing a phone or tablet frees no slot.') });
 
   container.createEl('p', { text: t('One purchase covers all local features, including future versions. AI usage is billed by the provider you connect, through an API key or a local AI tool. Claudian is a separate plugin.') });
-  container.createEl('p', { text: t('A code covers up to 3 devices. Go online to activate and at least once every 30 days to renew.') });
+  container.createEl('p', { text: t('A code covers up to 3 computers; phones and tablets do not count toward the limit. Go online to activate and at least once every 30 days to renew.') });
   renderVersion();
 
   let busy = false;
@@ -114,14 +114,17 @@ export function renderActivation(container: HTMLElement, plugin: TangrowPlugin):
     limitHelp.hidden = !full;
     const visibleList = full || hasLease ? access.deviceList : null;
     deviceCount.textContent = visibleList
-      ? `${visibleList.devices.length}/${visibleList.deviceLimit}`
+      ? visibleList.mobileDevices?.length
+        ? t('Computers {used}/{limit} · Phones and tablets {mobile}', { used: visibleList.devices.length, limit: visibleList.deviceLimit, mobile: visibleList.mobileDevices.length })
+        : `${visibleList.devices.length}/${visibleList.deviceLimit}`
       : t(hasLease ? 'Refresh to load the device list.' : 'Activate to see linked devices.');
     if (renderedList === visibleList) return;
     renderedList = visibleList;
     list.empty();
-    list.hidden = !visibleList?.devices.length;
+    const linked = [...visibleList?.devices ?? [], ...visibleList?.mobileDevices ?? []];
+    list.hidden = !linked.length;
     const dates = new Intl.DateTimeFormat(plugin.settings.language, { dateStyle: 'medium' });
-    for (const device of visibleList?.devices ?? []) {
+    for (const device of linked) {
       const date = new Date(device.lastRenewedAt * 1000);
       const lastUsed = Number.isNaN(date.getTime()) ? t('Unknown date') : dates.format(date);
       list.createEl('li', { text: t(device.isCurrent ? '{platform} (this device) · Last used {date}' : '{platform} · Last used {date}', { platform: device.platform ?? t('Unknown device'), date: lastUsed }) });
