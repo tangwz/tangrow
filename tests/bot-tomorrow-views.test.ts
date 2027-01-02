@@ -76,18 +76,20 @@ test('task detail restores its own tomorrow receipt after redraw and reopening, 
   tab.dispose();
 });
 
-for (const outcome of ['unavailable', 'expired'] as const) {
+for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'] as const) {
   test('task detail after a move · ' + outcome, async () => {
     const { detailAnswer } = await import('../src/bot/view/tomorrow');
     const change = { target: 'Work.md', line: 3, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
     const item = { path: change.target, line: 4, label: 'Read ⏳ 2026-12-26', status: ' ' };
     let reason: TaskCard['tomorrow'] = 'confirmed';
+    let redacted = false;
+    let lines = [{ ...item, original: change.replacement }];
     const actions = new FollowActions();
     actions.last = { id: 'receipt', result: 'applied', row: 'read' };
     const tasks = {
       list: () => [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
-        edits: reason === 'unavailable' ? [] : [{ change, restored: false }] }],
-      taskLines: () => reason === 'unavailable' ? [] : [{ ...item, original: change.replacement }]
+        edits: redacted ? [] : [{ change, restored: false }] }],
+      taskLines: () => lines
     };
     const service = { actions, tasks } as unknown as FollowUps;
     const render = (status: ViewElement, row = item) => {
@@ -100,11 +102,24 @@ for (const outcome of ['unavailable', 'expired'] as const) {
     assert.equal(buttons(render(status), 'Undo').length, 1);
     render(switched);
     render(switched, { ...item, path: 'Other.md' });
-    reason = outcome;
+    if (outcome === 'different marker') {
+      reason = 'unavailable';
+      lines = [{ ...item, original: '* [ ] ' + item.label }, { ...item, line: 5, original: change.replacement }];
+      assert.equal(render(status).text, '');
+      assert.equal(status.text, '', 'a readable different row cannot inherit the warning');
+    }
+    if (outcome === 'index gap') {
+      lines = [];
+      assert.equal(render(status).text, '');
+      assert.equal(status.text, '');
+    }
+    reason = outcome === 'expired' ? 'expired' : 'unavailable';
+    redacted = reason === 'unavailable';
+    if (redacted) lines = [];
     const fresh = new ViewElement();
     render(fresh);
     assert.equal(fresh.text, '');
-    if (outcome === 'unavailable') {
+    if (redacted) {
       render(switched, { ...item, path: 'Other.md' });
       assert.equal(switched.text, '');
     }
@@ -113,6 +128,8 @@ for (const outcome of ['unavailable', 'expired'] as const) {
     if (outcome === 'expired') {
       assert.match(root.text, /Line 5 · The 7-day undo period has expired/u);
       assert.doesNotMatch(root.text, /Line 4/u);
+    } else if (outcome === 'different marker') {
+      assert.equal(status.text, '', 'redaction cannot revive a previous row');
     } else {
       assert.equal(root.text, '');
       assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');

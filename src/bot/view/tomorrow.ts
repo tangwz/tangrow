@@ -137,7 +137,7 @@ export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate
 type DetailTask = TaskLineRef & { path: string };
 const shownDetails = new WeakMap<HTMLElement, { id: string; item: DetailTask }>();
 
-function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask) {
+function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask): boolean | undefined {
   const edit = entry.edits[0];
   if (!edit || edit.change.target !== item.path) return false;
   const { original, replacement } = edit.change;
@@ -145,9 +145,11 @@ function matchesDetail(tasks: TaskCards, entry: TaskCard, item: DetailTask) {
   const match = TASK_LINE.exec(current);
   if (!match || match[2] !== item.status || match[4] !== item.label) return false;
   // Undo follows a unique full Markdown line, not the label or its former position.
-  const rows = tasks.taskLines?.(item.path)?.filter(row => row.path === item.path
+  const lines = tasks.taskLines?.(item.path);
+  if (!lines?.length) return undefined;
+  const rows = lines.filter(row => row.path === item.path
     && (row.original === original || row.original === replacement));
-  return rows?.length === 1 && rows[0]!.line === item.line && rows[0]!.original === current;
+  return rows.length === 1 && rows[0]!.line === item.line && rows[0]!.original === current;
 }
 
 export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask, status?: HTMLElement) {
@@ -156,12 +158,14 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
   const shown = status && shownDetails.get(status);
   if (status) shownDetails.delete(status);
   if (!tasks || !entry) return;
-  if (!matchesDetail(tasks, entry, item)) {
-    // Redacted edits cannot authorize a card, but the same detail can announce loss of access.
-    if (shown?.id === entry.id && entry.tomorrow === 'unavailable'
+  const matches = matchesDetail(tasks, entry, item);
+  if (!matches) {
+    if (status && shown?.id === entry.id
       && shown.item.path === item.path && shown.item.line === item.line
       && shown.item.status === item.status && shown.item.label === item.label) {
-      observeReceipt(tasks, entry, status, t);
+      // A missing index preserves only announcement eligibility, never Undo.
+      if (matches === undefined) shownDetails.set(status, shown);
+      else if (!entry.edits.length && entry.tomorrow === 'unavailable') observeReceipt(tasks, entry, status, t);
     }
     return;
   }
