@@ -1422,7 +1422,8 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   const shown = texts(root);
   assert.ok(shown.includes('PARA filing  @Idea'));
   assert.ok(shown.includes('Read 3 notes · about 3.1k tokens'));
-  assert.ok(shown.some((text) => /^Done · \d+s$/u.test(text)), shown.join(' | '));
+  assert.ok(shown.some((text) => /^Draft ready · \d+s · changes not written yet$/u.test(text)), shown.join(' | '));
+  assert.ok(shown.includes('Service: DeepSeek · deepseek-v4-pro'), 'the proposal names the service that drafted it');
   assert.ok(shown.includes('Create 0 · modify 2'));
   assert.equal(byLabel(root, 'Compile into the Wiki'), undefined, 'a run block has no answer actions');
   const boxes = root.querySelectorAll('input').filter((box) => box.getAttribute('aria-label') !== 'Search conversations');
@@ -1435,6 +1436,7 @@ test('a suggested run shows its steps and the proposal inline, applies the check
   await flush();
   assert.deepEqual(calls.find((call) => call[0] === 'apply'), ['apply', 'p1', ['done', 'task']]);
   assert.ok(texts(root).includes('Applied 2'));
+  assert.ok(texts(root).some((text) => /^Done · \d+s$/u.test(text)), 'once written, the run no longer reads as a draft');
   assert.ok(texts(root).includes('Garden') && texts(root).includes('It is a garden task.'), 'what was proposed stays readable after it is applied');
   byLabel(root, 'Undo this apply')!.dispatchEvent(new Event('click'));
   await flush();

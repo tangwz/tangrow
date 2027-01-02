@@ -151,6 +151,8 @@
   "Choosing notes to send…": "正在选择要发送的笔记…",
   "Connect AI": "连接 AI",
   "Done{took}": "完成{took}",
+  "Draft ready{took} · changes not written yet": "草稿已生成{took} · 改动尚未写入",
+  "… The rest is in Review in full.": "… 其余内容见「展开审阅」。",
   "Done{took} · the model suggested no changes": "完成{took} · 模型没有建议改动",
   "File the latest capture · {name}": "归位最新的速记 · {name}",
   "Generating · {service} · {elapsed}": "生成中 · {service} · {elapsed}",

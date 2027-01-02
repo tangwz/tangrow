@@ -3227,8 +3227,8 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
     const date = parse(relative, this.settings.journalFormat, true);
     return date.isValid() ? date.format('YYYY-MM-DD') : null;
   }
-  taskActions(parent: HTMLElement, item: TaskLineRef & { path: string }) {
-    ownerBot: this.bot?.tab?.taskActions(parent, item, this.settings.laterTag);
+  taskActions(parent: HTMLElement, item: TaskLineRef & { path: string }, actionStatus?: HTMLElement) {
+    ownerBot: this.bot?.tab?.taskActions(parent, item, this.settings.laterTag, actionStatus);
   }
   async editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult> {
     if (!this.access.canUse()) throw new Error('Activate Tangrow to use this feature.');

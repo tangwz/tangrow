@@ -3801,3 +3801,22 @@ test('flomo sync buttons become available again when a sync started elsewhere en
   assert.ok(controls().every((control) => !control.disabled));
   dispose();
 });
+
+test('the locked view has one main action, chosen by the access state', (context) => {
+  const { access, plugin, dispose } = fixture('en');
+  context.after(dispose);
+  const locked = new Element();
+  const gate = new harness.AccessGate(plugin, locked, () => {}, () => {});
+  gate.mount();
+  context.after(() => gate.dispose());
+  const main = () => locked.descendants().filter((item) => item.classes.has('mod-cta')).map((item) => item.attributes['aria-label']);
+  for (const [state, ended, expected] of [
+    ['not_started', null, 'Start 24-hour trial'], ['expired', null, 'Buy with Alipay ↗'],
+    ['needs_network', null, 'Renew now'], ['not_started', 'released', 'Activate this device']
+  ] as const) {
+    access.change('active');
+    access.ended = ended;
+    access.change(state);
+    assert.deepEqual(main(), [expected], `${state} ${ended}`);
+  }
+});

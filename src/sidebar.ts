@@ -800,6 +800,12 @@ export class TangrowSidebar extends ItemView {
       button.setAttribute('aria-label', `${this.ui.t(step)} · ${title} · ${detail}`);
       button.dataset.tangrowAction = `today-loop-${step}`;
     };
+    // A finished draft waits on the user and expires, so it comes before the steps of the loop.
+    const proposals = this.host.engine.pendingCount();
+    if (proposals) {
+      row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
+        this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
+    }
     const pending = state.captures.filter((capture) => !capture.processed);
     const oldest = pending.at(-1);
     row('Sort', pending.length ? this.ui.t('Captures to process · {count}', { count: this.ui.number(pending.length) })
@@ -833,11 +839,6 @@ export class TangrowSidebar extends ItemView {
     if (this.host.aiReady()) {
       row('Close the day', this.ui.t('Start today\'s review'), this.ui.t('AI drafts a review into today\'s journal. Nothing is written until you apply it.'),
         () => { void this.host.runOrganizeTask('daily-review', null).catch((error) => new Notice(describeError(this.host.settings.language, error))); });
-    }
-    const proposals = this.host.engine.pendingCount();
-    if (proposals) {
-      row('Confirm', this.ui.t('Proposals to confirm · {count}', { count: this.ui.number(proposals) }),
-        this.ui.t('Check, edit and apply what the organizing tasks suggest.'), () => { void this.host.openEngineReview().catch((error) => new Notice(describeError(this.host.settings.language, error))); });
     }
     if (wiki && (wiki.count || wiki.running || wiki.tokens)) {
       const title = wiki.running ? this.ui.t('Pause Wiki compilation')

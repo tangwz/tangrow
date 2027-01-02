@@ -101,8 +101,11 @@ export class AccessGate {
     page.createEl('h3', { text: this.ui.t(heading) });
     const ended = this.host.access.ended;
     if (ended) this.ui.paragraph(page, accessErrorMessage(ended));
+    // One main action per state; a released device already has a code, so it activates again instead of buying.
+    const main = state === 'needs_network' ? 'renew' : ended === 'released' ? 'activate' : state === 'not_started' ? 'trial' : 'buy';
+    const level = (action: typeof main) => action === main ? 'primary' as const : 'secondary' as const;
     if (state === 'needs_network') {
-      this.ui.button(page, 'Renew now', () => this.renew());
+      this.ui.button(page, 'Renew now', () => this.renew(), { level: level('renew') });
       this.ui.paragraph(page, accessErrorMessage('release_first'));
     } else {
       const formatId = `tangrow-redemption-format-${crypto.randomUUID()}`;
@@ -115,19 +118,19 @@ export class AccessGate {
         cls: 'tangrow-redemption-format', text: this.ui.t('Format: {code}', { code: input.placeholder }),
         attr: { id: formatId, 'aria-hidden': 'true' }
       });
-      this.ui.button(page, 'Activate this device', () => this.activate(input.value));
+      this.ui.button(page, 'Activate this device', () => this.activate(input.value), { level: level('activate') });
       this.activation = { input, status: page.createEl('p', { cls: 'tangrow-access-message', attr: { role: 'status' } }) };
       this.showActivation();
     }
-    if (state === 'not_started') this.ui.button(page, 'Start 24-hour trial', () => this.result(this.host.access.startTrial()));
+    if (state === 'not_started') this.ui.button(page, 'Start 24-hour trial', () => this.result(this.host.access.startTrial()), { level: level('trial') });
     const alreadyBought = state === 'needs_network';
-    if (!alreadyBought) this.ui.button(page, 'Buy with Alipay ↗', () => openPurchase(this.host.settings.language));
-    this.ui.button(page, 'Activation and updates', () => this.host.openActivationSettings());
+    if (!alreadyBought) this.ui.button(page, 'Buy with Alipay ↗', () => openPurchase(this.host.settings.language), { level: level('buy') });
+    this.ui.button(page, 'Activation and updates', () => this.host.openActivationSettings(), { level: 'text' });
     const next = this.language === 'en' ? 'zh-CN' : 'en';
     this.ui.userButton(page, next === 'en' ? 'English' : translate('zh-CN', 'Simplified Chinese'), async () => {
       await this.host.setLanguage(next);
       this.refresh();
-    });
+    }, { level: 'text' });
     this.draftArea = page.createDiv();
     this.renderDrafts();
     this.jobsArea = page.createDiv();

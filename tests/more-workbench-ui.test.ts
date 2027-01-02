@@ -43,6 +43,7 @@ class Element extends EventTarget {
   }
   createDiv(options?: ElementOptions): Element { return this.createEl('div', options); }
   createSpan(options?: ElementOptions): Element { return this.createEl('span', options); }
+  prepend(child: Element): void { this.children = [child, ...this.children.filter((entry) => entry !== child)]; }
   setAttribute(name: string, value: string): void { this.attributes.set(name, value); }
   getAttribute(name: string): string | null { return this.attributes.get(name) ?? null; }
   removeAttribute(name: string): void { this.attributes.delete(name); }
@@ -273,4 +274,20 @@ test('resizing the sidebar leaf, as a dragged divider does, places tag suggestio
   Object.assign(view, { capturePanel: undefined });
   view.onResize();
   assert.equal(placed, 1);
+});
+
+test('Today lists proposals waiting for confirmation before the loop steps, and no such row without any', () => {
+  const { view, state, content, host } = fixture();
+  let proposals = 2;
+  Object.assign(host, { engine: { pendingCount: () => proposals }, aiReady: () => true });
+  Object.assign(view, { renderTaskPreview: () => undefined });
+  const steps = () => {
+    content.empty();
+    view['renderToday'](content.createDiv() as unknown as HTMLElement, content.createDiv() as unknown as HTMLElement, state, [], new Date(2026, 11, 30), null);
+    return content.querySelectorAll('.tangrow-loop-step').map((step) => step.textContent);
+  };
+  const loop = steps();
+  assert.equal(loop[0], 'Confirm');
+  proposals = 0;
+  assert.deepEqual(steps(), loop.slice(1));
 });

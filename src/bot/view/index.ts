@@ -9,7 +9,7 @@ import { splitCard } from './split';
 import { relayCard, stepLabel } from './relay';
 import { followCard } from './follow-up';
 import { taskActions } from './tasks';
-import { detailAnswer } from './tomorrow';
+import { detailAnswer, taskStatus } from './tomorrow';
 import { BotPanel } from './panel';
 import { botIcon, candyIcon } from './icon';
 import { singleTab } from './tab';
@@ -129,6 +129,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
   bot.delegate?.addEventListener('change', sync);
   bot.briefs?.addEventListener('change', sync);
   return {
+    taskStatus,
     taskHints(expanded?: Pick<Row, 'path' | 'line'>) {
       const hints = new Map<string, string>();
       if (disposed || !bot.authorized()) return hints;
@@ -172,7 +173,7 @@ export function registerTab(host: ViewHost, bot: Bot) {
       if (first) firstCard(parent, bot.relays, first, t, true);
       const follow = !disposed && bot.followUps?.find(item);
       if (follow) followCard(parent, bot.followUps, follow, t, true,
-        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined);
+        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined, undefined, actionStatus);
       if (!disposed && bot.followUps) detailAnswer(parent, bot.followUps, t, item, actionStatus);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);

@@ -82,6 +82,7 @@ test('the page keeps checking after payment until the code has been sent', async
     await view.wait(6000);
     assert.equal(view.message(), state);
     assert.equal(view.payment.hidden, true);
+    assert.equal(view.part('guide').hidden, state !== 'sent', 'the install steps come once the code is on its way');
   }
   await view.wait(60_000);
   assert.equal(view.requests.filter(path => path === '/nowpay/status').length, 4);
