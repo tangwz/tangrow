@@ -375,6 +375,7 @@
   "Looking through notes · Step {step} of 12": "正在查找 · 第 {step} 步，最多 12 步",
   "Reading {paths}": "正在读「{paths}」",
   "Access or content changed. I stopped before sending more.": "授权或内容已改变，已停止后续发送。",
+  "I couldn’t use the model’s reply. Please try again.": "这次模型的回复无法使用，请重试。",
   "The connection failed. Check the connection and try again.": "请求未完成，请检查连接后重试。",
   "Interrupted. No further requests will be sent.": "这一轮已中断，不会再发请求。",
   "I reached 12 steps and stopped.": "走满 12 步了，先停一下。",

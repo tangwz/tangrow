@@ -525,6 +525,33 @@ test('an interrupt checkpoint or a stop cannot replace a more recent draft, even
   }
 });
 
+for (const thread of ['main', 'chat/A']) {
+  for (const [code, message] of [
+    ['invalid-output', 'I couldn’t use the model’s reply. Please try again.'],
+    ['network', 'The connection failed. Check the connection and try again.']
+  ] as const) {
+    test(`lookup failure: ${thread} explains ${code}`, async () => {
+      const { bot, host, files } = await setup();
+      files.set(path, 'The peak was 2.4×.');
+      let calls = 0;
+      host.request = async (_, _req, dispatch) => {
+        await dispatch();
+        if (code === 'network') throw new ProviderError('network', 'offline');
+        const json = ++calls <= 2
+          ? { action: 'look', calls: [{ tool: 'search', query: 'absent' }] }
+          : { action: 'finish', complete: true, blocks: [{ text: '9.9×', evidence: [{ note: 'N1', quote: '9.9×' }] }] };
+        return { json, usage: { input: 1, output: 1 } };
+      };
+      const q = bot.questions;
+      const turn = await q.send(await q.prepare({ thread, selected: [path], goal: 'Find the peak' }));
+      assert.equal(turn.outcome?.error, code);
+      const { root } = await mount(q, thread === 'main' ? undefined : conversation([path]));
+      const statuses = root.all().filter(el => el.tag === 'p' && el.attributes.role === 'status');
+      assert.deepEqual(statuses.map(el => el.text), [message]);
+    });
+  }
+}
+
 test('online timeout keeps the lookup draft and source for an explicit retry and explains the charge', async () => {
   const { bot, host } = await setup();
   const send = host.request!;
