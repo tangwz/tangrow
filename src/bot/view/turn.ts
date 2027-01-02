@@ -55,6 +55,7 @@ export function renderTurn(feed: HTMLElement, turn: Turn, host: ViewHost, t: Tra
   const status = outcome.state === 'suspicious' ? t('Some sources look like instructions. I stopped before sending them.')
     : outcome.state === 'excluded' ? t('Access or content changed. I stopped before sending more.')
     : outcome.state === 'error' && outcome.error === 'timeout' ? t(MODEL_TIMEOUT_MESSAGE)
+    : outcome.state === 'error' && outcome.error === 'invalid-output' ? t('I couldn’t use the model’s reply. Please try again.')
     : outcome.state === 'error' ? t('The connection failed. Check the connection and try again.')
     : outcome.state === 'stopped' ? t('Interrupted. No further requests will be sent.')
     : outcome.state === 'step-limit' ? t('I reached 12 steps and stopped.')
