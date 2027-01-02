@@ -5,7 +5,7 @@ const errors: Record<string, string> = {
   malformed_code: 'This redemption code is incomplete or mistyped. It should look like TGRW-XXXX-XXXX-XXXX-XXXX.',
   invalid_code: 'This redemption code does not exist. Check it for typos. If the seller sent you a replacement code, use the new one.',
   device_limit: 'Device limit reached.',
-  revoked: 'This redemption code has been revoked, for example after a refund, and can no longer be used. Contact the seller if you have questions.',
+  revoked: 'This redemption code has been revoked and can no longer be used. Contact the seller if you have questions.',
   released: 'This device is no longer linked to your redemption code. Enter the code to activate it again.',
   rate_limited: 'Too many requests. Try again later.',
   storage: 'Tangrow could not save access on this device.',
