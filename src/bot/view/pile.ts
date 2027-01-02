@@ -70,6 +70,7 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       const filing = pile.receipts.find(row => row.kind === 'filing');
       const values = { cards: cards.length, notes: filing?.count ?? 0 };
       if (pile.receipts.every(row => row.state === 'undone')) line(t('All changes undone.'));
+      else if (filing?.partialWrites) line(t('New cards: {cards}. Filing partially applied: {n} changes.', { cards: cards.length, n: filing.partialWrites }));
       else
         line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.', values));
       const bar = actions();
@@ -82,8 +83,16 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
         box.createEl('h4', { text: t('Organized notes') });
         for (const row of pile.receipts) {
           const record = box.createDiv({ cls: 'tangrow-bot-pile-row' });
-          const title = row.kind === 'card' ? row.target : t(row.plain ? 'Note destinations ({n})' : 'Capture destinations ({n})', { n: row.count });
+          const title = row.kind === 'card' ? row.target : row.partialWrites ? t('Filing changes ({n})', { n: row.partialWrites })
+            : t(row.plain ? 'Note destinations ({n})' : 'Capture destinations ({n})', { n: row.count });
           record.createEl(row.state === 'undone' ? 's' : 'strong', { text: title });
+          if (row.partialWrites && row.state !== 'undone') {
+            for (const { kind, target } of pile.partialFiling) {
+              if (kind === 'create-note') line(t('Created note: {path}', { path: target }), record);
+              else if (kind === 'add-task') line(t('Added task to {path}', { path: target }), record);
+              else line(t(kind === 'mark-processed' ? 'Marked a capture processed' : 'Updated a note property'), record);
+            }
+          }
           if (row.state === 'undone') line(t(row.kind === 'card' ? 'Undone. This card is no longer in the vault.' : 'Filing undone.'), record);
           else if (row.state === 'kept') line(t('Changes were kept where the note had changed.'), record);
           else if (pile.canUndo(row)) {
@@ -181,12 +190,14 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
 }
 
 /** The main thread mirrors only the finished review, never its proposals or source list. */
-export function mountMainReceipt(root: HTMLElement, piles: import('../piles').Piles, language: () => Locale) {
+export function mountMainReceipt(root: HTMLElement, piles: import('../piles').Piles, language: () => Locale, feed?: HTMLElement) {
   let watched: Pile | undefined;
   let unsubscribe: (() => void) | undefined;
   let release: (() => void) | undefined;
   function sync() {
     const pile = piles.todayReview;
+    const show = pile && !pile.current && pile.receipts.length && (pile !== watched || !release);
+    const atEnd = show && feed && feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 1;
     if (pile !== watched) {
       unsubscribe?.();
       release?.();
@@ -195,7 +206,10 @@ export function mountMainReceipt(root: HTMLElement, piles: import('../piles').Pi
       unsubscribe = pile?.subscribe(sync);
     }
     // A paused decision prevents a success heading, not undo of confirmed writes.
-    if (pile && !pile.current && pile.receipts.length && !release) release = mountPile(root, pile, language);
+    if (show) {
+      release = mountPile(root, pile, language);
+      if (atEnd) feed.scrollTop = feed.scrollHeight;
+    }
   }
   piles.addEventListener('change', sync);
   sync();

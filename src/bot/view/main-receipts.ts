@@ -224,11 +224,7 @@ export function mountMainReceipts(feed: HTMLElement, bot: Bot, host: ViewHost, t
   if (piles?.choice) {
     const slot = feed.createDiv();
     void import('./pile').then(({ mountMainReceipt }) => {
-      if (released) return;
-      // QuestionView already scrolled before this lazy import resolved.
-      const atEnd = feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 1;
-      off = mountMainReceipt(slot, piles, host.language);
-      if (atEnd && slot.childElementCount) feed.scrollTop = feed.scrollHeight;
+      if (!released) off = mountMainReceipt(slot, piles, host.language, feed);
     });
   }
   const refresh = () => { tasks(); changes(); };

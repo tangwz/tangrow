@@ -208,6 +208,33 @@ test('a paused decision does not hide a written card or claim the whole review s
   off();
 });
 
+test('partial filing shows the created note that undo removes even when marking failed', async () => {
+  const { pile, host } = await setup();
+  while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  const filing = pile.current!;
+  assert.equal(filing.kind, 'filing');
+  pile.choose(filing, filing.rows[0]!, true);
+  host.processFrontMatter = async () => false;
+  await pile.decide(filing, true);
+  assert.ok(host.exists('Work/Budget.md'));
+  assert.doesNotMatch((await host.read('Inbox/Idea 1.md'))!, /tangrow_processed_at/);
+  const root = receiptRoot();
+  const source = Object.assign(new EventTarget(), { todayReview: pile });
+  const off = owner.exports.mountMainReceipt(root as unknown as HTMLElement, source as unknown as import('../src/bot/piles').Piles, () => 'en');
+  root.all().find(e => e.text === 'See details')!.click();
+  assert.match(root.text, /Some changes are paused/);
+  assert.match(root.text, /Created note: Work\/Budget.md/);
+  assert.doesNotMatch(root.text, /Capture destinations \(0\)|Captures filed: 0|Inbox\/Idea|Draft text/);
+  root.querySelectorAll('.tangrow-bot-pile-row')[0]!.querySelectorAll('button')[0]!.click();
+  assert.ok(pile.busy);
+  await new Promise<void>(resolve => {
+    const stop = pile.subscribe(() => { if (!pile.busy) { stop(); resolve(); } });
+  });
+  assert.ok(!host.exists('Work/Budget.md'));
+  assert.match(root.text, /Filing undone/);
+  off();
+});
+
 test('a late filing receipt keeps the main feed at the end unless reading older messages', async () => {
   const { pile } = await setup();
   while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
@@ -216,7 +243,7 @@ test('a late filing receipt keeps the main feed at the end unless reading older 
   pile.choose(filing, filing.rows[0]!, true);
   await pile.decide(filing, true);
   assert.ok(pile.reviewed);
-  for (const scrollTop of [200, 25]) {
+  for (const late of [false, true]) for (const scrollTop of [200, 25]) {
     const feed = Object.assign(new ViewElement(), { clientHeight: 100, scrollTop });
     Object.defineProperty(feed, 'scrollHeight', { get: () => feed.text ? 420 : 300 });
     feed.createDiv = () => {
@@ -224,10 +251,15 @@ test('a late filing receipt keeps the main feed at the end unless reading older 
       feed.children.push(child);
       return child;
     };
-    const piles = Object.assign(new EventTarget(), { todayReview: pile, choice: true });
+    const piles = Object.assign(new EventTarget(), { todayReview: late ? undefined : pile, choice: true });
     const off = owner.exports.mountMainReceipts(feed as unknown as HTMLElement, { piles } as unknown as import('../src/bot/entry').Bot,
       { language: () => 'en' } as import('../src/bot/host').ViewHost, key => key);
     await new Promise(resolve => setImmediate(resolve));
+    if (late) {
+      assert.equal(feed.text, '');
+      piles.todayReview = pile;
+      piles.dispatchEvent(new Event('change'));
+    }
     assert.match(feed.text, /Captures filed: 1/);
     assert.deepEqual(feed.querySelectorAll('button').map(e => e.text), ['See details', 'Undo']);
     assert.equal(feed.scrollTop, scrollTop === 200 ? 420 : scrollTop);
