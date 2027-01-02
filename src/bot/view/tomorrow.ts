@@ -227,12 +227,13 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
   // A rejected write may have no receipt, and a paused edit never installed its replacement.
   const last = service.actions.last;
   if (last?.failed && last.result !== 'applied') {
-    const failed = last.failed;
-    if (failed.path !== item.path || failed.line !== item.line) return;
-    const match = TASK_LINE.exec(failed.original);
-    if (!match || match[2] !== item.status || match[4] !== item.label) return;
-    const rows = tasks.taskLines?.(item.path).filter(row => row.path === item.path && row.original === failed.original);
-    if (rows?.length === 1 && rows[0]!.line === item.line) note(parent, failure(t, last.result));
+    const failed = last.failed();
+    if (!failed || failed.path !== item.path || failed.line !== item.line) return;
+    const rows = tasks.taskLines?.(item.path).filter(row => row.path === item.path
+      && (row.original === failed.original || row.original === failed.replacement));
+    if (rows?.length !== 1 || rows[0]!.line !== item.line) return;
+    const match = TASK_LINE.exec(rows[0]!.original);
+    if (match && match[2] === item.status && match[4] === item.label) note(parent, failure(t, last.result));
     return;
   }
   const same = shown && shown.item.path === item.path && shown.item.line === item.line

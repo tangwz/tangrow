@@ -5,7 +5,8 @@ import { EngineRuntime, type EngineRuntimeDeps } from '../src/engine/runtime';
 import { revisionOfParts } from '../src/engine/revision';
 import { emptyRuns } from '../src/engine/runs';
 import { taskReview } from '../src/engine/task-review';
-import type { TaskCards } from '../src/bot/host';
+import type { Follow, FollowUps } from '../src/bot/follow-up';
+import type { BotHost, TaskCards } from '../src/bot/host';
 import { tomorrowReceipt } from '../src/bot/view/tomorrow';
 import { translator } from '../src/bot/view/labels';
 import { ViewElement } from './fixtures/bot-view';
@@ -478,3 +479,42 @@ test('the saved intent and recovered result have the same opaque receipt without
   assert.equal(card().state, 'applied');
   assert.equal(state.writes, 1);
 });
+
+for (const fault of ['read denied', 'lost reply', 'failed verification']) {
+  test('tomorrow detail stays bound to the attempted file · ' + fault, async () => {
+    const { FollowActions } = await import('../src/bot/follow-action');
+    const { detailAnswer } = await import('../src/bot/view/tomorrow');
+    const { engine, state, host, card } = setup();
+    state.failRead = fault === 'read denied';
+    state.lost = fault === 'lost reply';
+    if (fault === 'failed verification') host.saveTask = async () => false;
+    const actions = new FollowActions();
+    const bot = {
+      followFile: () => ({ file: state.file, revision: revisionOfParts(null, state.text, state.text) }),
+      note: () => ({ revision: 'a' })
+    } as unknown as BotHost;
+    const tasks = {
+      planTomorrow: engine.planTomorrow, list: () => [card()].filter(Boolean),
+      taskLines: () => [{ path, line: 3, original: state.text.split('\n').at(-1)! }]
+    } as unknown as TaskCards;
+    const row = { path, line: 3, raw: line, id: 'r' } as Follow;
+    const click = actions.capture(bot, tasks, row, tomorrow, () => true, () => {})!;
+    const render = () => {
+      const root = new ViewElement();
+      const item = { path, line: 3, status: ' ', label: state.text.split('\n').at(-1)!.slice(6) };
+      detailAnswer(root as unknown as HTMLElement, { actions, tasks } as FollowUps,
+        translator(() => 'en'), item);
+      return root.text;
+    };
+    assert.equal(await click(), state.failRead ? 'unchanged' : 'unverified');
+    assert.equal(state.text, state.failRead ? raw : raw.replace(line, planned));
+    const warning = state.failRead ? /The plan was not changed/u : /Could not confirm the change/u;
+    assert.match(render(), warning);
+    assert.match(render(), warning);
+    assert.doesNotMatch(render(), /Undo|Task edit result/u);
+    if (!state.failRead) assert.doesNotMatch(render(), /not changed/u);
+    state.file = structuredClone(state.file);
+    assert.equal(render(), '');
+    assert.equal(state.writes, state.failRead ? 0 : 1);
+  });
+}
