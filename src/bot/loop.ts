@@ -202,13 +202,30 @@ function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: nu
   return true;
 }
 
-function dataMessage(results: ToolResult[], locale: LoopRequest['locale']) {
+function recoveryEcho(outcome: LoopOutcome, guidance: string[]) {
+  const compact = (text: string) => text.replace(/\*\*|__|`/gu, '').replace(/\s+/gu, ' ').trim();
+  const sentences = guidance.flatMap(text => text.split(/(?<=。)|(?<=\.)\s+|\n/u)).map(compact).filter(Boolean);
+  // Context tags are renamed when the literal tag already occurs in a note.
+  const tags = new Set(guidance.flatMap(text => text.match(/(?<=<)tangrow-data(?:-\d+)?(?=>)/gu) ?? []));
+  const copied = (visible: string, quotes: string[]) => {
+    const supported = (fragment: string) => quotes.some(quote => quote.includes(fragment));
+    for (const match of visible.matchAll(/<\/?(tangrow-data(?:-\d+)?)(?=[:>\s]|$)[^<>]*>?/giu)) {
+      if (tags.has(match[1]!.toLowerCase()) && !supported(match[0])) return true;
+    }
+    return sentences.some(sentence => visible.includes(sentence) && !supported(sentence));
+  };
+  return copied(compact(outcome.missing), []) || outcome.blocks.some(block =>
+    copied(compact(block.text), block.evidence.map(item => compact(item.quote))));
+}
+
+function dataMessage(results: ToolResult[], locale: LoopRequest['locale'], notices?: string[]) {
   if (!results.length) return '';
   const blocks = results.map((result, i) => ({
     id: 'call-' + (i + 1), label: result.label, text: result.text,
     ...(result.suspicious ? { suspiciousSources: ['untrusted'] } : {})
   }));
   const { notice, data } = renderContextData({ blocks, notes: [], titleOnly: [] }, locale);
+  notices?.push(notice);
   return notice + '\n' + data + '\n';
 }
 
@@ -221,8 +238,9 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed, input.onLongRules);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
+    const notices: string[] = [];
     const messages: EngineMessage[] = [{ role: 'user', content: 'Today is ' + input.today + '.\nUser request:\n'
-      + input.goal + '\n' + dataMessage(pending, input.locale) }];
+      + input.goal + '\n' + dataMessage(pending, input.locale, notices) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
     const system = systemPrompt(input.locale, limit) + (input.taskData ? [
       ' Draft content only. Never send, contact people or act outside the vault. Explain that the user must send drafts personally.',
@@ -296,6 +314,11 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         outcome.missing = '';
         outcome.state = 'step-limit';
       } else if (answered) {
+        // Suppress a terminal echo only after the existing retry decision.
+        if (recovering && recoveryEcho(outcome, [system, ...notices, messages.at(-1)!.content])) {
+          outcome.blocks = [];
+          outcome.missing = '';
+        }
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
@@ -328,7 +351,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         messages.splice(1);
         if (continuations.length) {
           const first = messages[0]!;
-          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale) };
+          messages[0] = { role: 'user', content: first.content + dataMessage(continuations, input.locale, notices) };
         }
         messages.push({ role: 'user', content: input.locale === 'zh-CN'
           ? '指定笔记已完整提供。请只依据上面各段笔记正文回答，使用 action="finish"、calls=[]；如果笔记确实缺少所问对象的数据，第一句说明无法确定，并在 missing 中指出缺口。引文须逐字出自笔记正文。'
