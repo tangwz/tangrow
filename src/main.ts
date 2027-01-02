@@ -1,5 +1,5 @@
 import { FileView, MarkdownView, Menu, Modal, Notice, Plugin, Setting, TFile, TFolder, getAllTags, moment, parseYaml, getFrontMatterInfo, resolveSubpath, stringifyYaml, stripHeadingForLink, setTooltip, type Command, type EventRef, type WorkspaceLeaf } from 'obsidian';
-import { baseDefinitions, setupReadme, managedFileTranslations, matchingGeneratedVersion, upgradedBaseContent } from './bases';
+import { baseDefinitions, setupReadme, managedFileTranslations, upgradedBaseContent } from './bases';
 import { Platform, normalizePath, requestUrl } from 'obsidian';
 import { Access, LICENSE_KEYS, LICENSE_ENDPOINT } from './access';
 import { AiPanel } from './ai-panel';
@@ -91,7 +91,7 @@ import { ImmersiveCapture, NoteImmersion } from './immersive';
 import { normalizeRecentOpened, recordRecentOpened, renameRecentOpened, removeRecentOpened } from './recent-opened';
 import { stampHeadingDate } from './note-tools';
 import { hasValidSupportFolder, portableCollisionKey, SupportFolderConflictError, validateFolderSettings, type FolderSettingKey } from './folders';
-import { moveSupportFolder } from './support-migration';
+import { moveSupportFolder, translatedManagedContent } from './support-migration';
 import { addEditingActivity, createActivityState, normalizeActivityState, summarizeActivity, type EditingActivityState } from './activity';
 import { isActivityNote } from './activity-data';
 import { ReportSource } from './report-source';
@@ -927,18 +927,21 @@ export default class TangrowPlugin extends Plugin implements SidebarHost {
   private async localizeManagedFiles(previousLanguage: Locale): Promise<number> {
     if (!this.alive || !hasValidSupportFolder(this.settings)) return 0;
     let updated = 0;
-    for (const change of managedFileTranslations(this.settings, previousLanguage)) {
-      const file = this.app.vault.getAbstractFileByPath(`${this.settings.supportFolder}/${change.filename}`);
+    const folder = this.settings.supportFolder;
+    const changes = managedFileTranslations(this.settings, previousLanguage);
+    const filenames = new Set(changes.map((change) => change.filename));
+    for (const change of changes) {
+      const file = this.app.vault.getAbstractFileByPath(`${folder}/${change.filename}`);
       if (!(file instanceof TFile) || change.previous === change.next) continue;
-      // An untouched earlier release is generated output too; it moves straight to the current version.
-      const known = [change.previous, ...change.legacy];
-      if (matchingGeneratedVersion(change.filename, await this.app.vault.cachedRead(file), known, parseYaml) === undefined) continue;
+      const translateFile = (content: string) => translatedManagedContent(change, content, filenames, folder);
+      if (translateFile(await this.app.vault.cachedRead(file)) === undefined) continue;
       if (!this.alive) break;
       await this.app.vault.process(file, (content) => {
         if (!this.alive) return content;
-        if (matchingGeneratedVersion(change.filename, content, known, parseYaml) === undefined) return content;
+        const translated = translateFile(content);
+        if (translated === undefined) return content;
         updated++;
-        return change.next;
+        return translated;
       });
     }
     return updated;

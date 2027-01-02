@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { baseDefinitions, setupReadme } from '../src/bases';
+import { baseDefinitions, legacySetupReadmes, setupReadme } from '../src/bases';
 import { readSettings } from '../src/model';
 import type { Settings } from '../src/types';
 import type { MockApp, TFile as MockFile, createMockApp as MockAppFactory } from './obsidian-mock';
@@ -37,9 +37,9 @@ const harness = moduleObject.exports as {
 const previousFolder = '10-Life(Meta)/Tangrow';
 const targetFolder = '99-Tangrow';
 
-function fixture(): { app: MockApp; settings: Settings } {
+function fixture(language?: Settings['language']): { app: MockApp; settings: Settings } {
   const app = harness.createMockApp();
-  const settings = readSettings({ supportFolder: previousFolder });
+  const settings = readSettings({ supportFolder: previousFolder, language });
   for (const definition of baseDefinitions(settings)) app.vault.seedFile(`${previousFolder}/${definition.filename}`, definition.content);
   app.vault.seedFile(`${previousFolder}/README.md`, setupReadme(settings));
   return { app, settings };
@@ -287,6 +287,36 @@ test('a rollback rename that moves before rejecting keeps old settings and gener
   assert.deepEqual(contents(app), before);
   assert.equal(app.vault.getAbstractFileByPath(targetFolder), null);
 });
+
+for (const language of ['en', 'zh-CN'] as const) {
+  const versions = legacySetupReadmes(readSettings({ supportFolder: previousFolder, language }));
+  for (const [index, legacy] of versions.entries()) {
+    test(`migration upgrades the full ${language} guide (legacy ${index}) and keeps host links`, async () => {
+      const { app, settings } = fixture(language);
+      const file = app.vault.getAbstractFileByPath(`${previousFolder}/README.md`) as MockFile;
+      file.content = legacy;
+      const qualify = (text: string) => text.replace('[[Tangrow Notes.base|', `[[${targetFolder}/Tangrow Notes.base|`);
+      const rename = app.fileManager.renameFile;
+      app.fileManager.renameFile = async (folder, destination) => {
+        await rename(folder, destination);
+        file.content = qualify(file.content);
+      };
+      const result = await harness.moveSupportFolder(app, settings, targetFolder, async () => {});
+      assert.deepEqual(result.preservedFiles, []);
+      assert.equal(file.content, qualify(setupReadme(settings)));
+    });
+
+    test(`migration preserves a customized ${language} guide (legacy ${index})`, async () => {
+      const { app, settings } = fixture(language);
+      const file = app.vault.getAbstractFileByPath(`${previousFolder}/README.md`) as MockFile;
+      const custom = legacy + 'Personal notes\n';
+      file.content = custom;
+      const result = await harness.moveSupportFolder(app, settings, targetFolder, async () => {});
+      assert.deepEqual(result.preservedFiles, ['README.md']);
+      assert.equal(file.content, custom);
+    });
+  }
+}
 
 test('host link rewrites are preserved while generated storage paths follow the moved folder', async () => {
   const { app, settings } = fixture();
