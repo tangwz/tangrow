@@ -658,3 +658,75 @@ test('the desktop host runs real processes with stdin, removed variables, abort 
     assert.ok(file.startsWith(workspace.path));
   } finally { await workspace.dispose(); }
 });
+
+test('stopping a local tool also stops the helper processes it started (#397)', { skip: process.platform === 'win32', timeout: 15_000 }, async (t) => {
+  const globals = globalThis as { require?: unknown };
+  const previous = globals.require;
+  globals.require = createRequire(import.meta.url);
+  t.after(() => { globals.require = previous; });
+  const host = nodeAgentHost();
+  assert.ok(host);
+  const workspace = await host.workspace();
+  t.after(() => workspace.dispose());
+  const script = `
+    const helper = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+    require('node:fs').writeFileSync('helper', String(helper.pid));
+    setTimeout(() => {}, 60000);
+  `;
+  const controller = new AbortController();
+  const ready = watch(workspace.path, (_, file) => { if (file === 'helper') setTimeout(() => controller.abort(), 50); });
+  t.after(() => ready.close());
+  await host.run({ command: process.execPath, args: ['-e', script], cwd: workspace.path, input: '', signal: controller.signal, timeoutMs: 10_000 });
+  const { readFileSync } = await import('node:fs');
+  const helper = Number(readFileSync(workspace.path + '/helper', 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i++) {
+    try { process.kill(helper, 0); await new Promise((r) => setTimeout(r, 100)); }
+    catch { alive = false; }
+  }
+  assert.equal(alive, false, 'the helper process was stopped with the tool');
+});
+
+test('on Windows, stopping a local tool ends its whole process tree before the launcher exits (#397)', async (t) => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const real = createRequire(import.meta.url);
+  const spawned: Array<{ command: string; args: string[] }> = [];
+  const killed: string[] = [];
+  let launcher: InstanceType<typeof EventEmitter> | undefined;
+  const childProcess = {
+    spawn(command: string, args: string[]) {
+      spawned.push({ command, args });
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242, exitCode: null, signalCode: null,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        kill(name: string) { killed.push(name); return true; }
+      });
+      if (!launcher) launcher = child;
+      else setImmediate(() => launcher!.emit('close', 1, null));
+      return child;
+    }
+  };
+  const globals = globalThis as { require?: unknown };
+  const previous = globals.require;
+  globals.require = (id: string) => id === 'child_process' ? childProcess : real(id);
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const systemRoot = process.env.SystemRoot;
+  process.env.SystemRoot = 'C:\\Windows';
+  t.after(() => {
+    globals.require = previous;
+    Object.defineProperty(process, 'platform', platform);
+    if (systemRoot === undefined) delete process.env.SystemRoot; else process.env.SystemRoot = systemRoot;
+  });
+  const host = nodeAgentHost();
+  assert.ok(host);
+  const controller = new AbortController();
+  const running = host.run({ command: 'doubao.exe', args: ['auth', 'status'], cwd: '.', input: '', signal: controller.signal, timeoutMs: 10_000 });
+  controller.abort();
+  await running;
+  assert.equal(spawned.length, 2);
+  assert.match(spawned[1]!.command, /taskkill\.exe$/u);
+  assert.deepEqual(spawned[1]!.args, ['/PID', '4242', '/T', '/F']);
+  assert.deepEqual(killed, [], 'the launcher is not killed on its own, which would orphan its helpers');
+});
