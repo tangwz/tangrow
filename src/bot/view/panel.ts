@@ -388,6 +388,8 @@ export class BotPanel {
         if (this.selected) this.refreshStart = startBriefTask(body, this.bot, t, this.selected, () => this.openResults());
         break;
       case 'results': {
+        body.setAttribute('role', 'group');
+        body.setAttribute('aria-label', t('Results'));
         const brief = action === 'pile' ? undefined : body.createDiv();
         const slot = body.createDiv();
         if (this.bot.piles?.choice !== undefined) {

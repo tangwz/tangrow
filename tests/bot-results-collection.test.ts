@@ -4,6 +4,23 @@ import type { Draft } from '../src/bot/drafts';
 import type { ViewHost } from '../src/bot/host';
 import { assignments } from '../src/bot/view/assignments';
 import { accessPanel, until } from './fixtures/bot-access-ui';
+import { ViewElement } from './fixtures/bot-view';
+
+test('switching to Results focuses the named group without adding a tab stop', async t => {
+  const { root, button, click } = await accessPanel(t);
+  click('Tasks');
+  assert.notEqual(root.querySelector('.tangrow-bot-body')?.attributes.role, 'group');
+  Object.assign(root.ownerDocument, { activeElement: button('Results') });
+  const focus = t.mock.method(ViewElement.prototype, 'focus');
+  click('Results');
+  const body = root.querySelector('.tangrow-bot-body');
+  assert.ok(body);
+  assert.equal(focus.mock.callCount(), 1);
+  assert.equal(focus.mock.calls[0]!.this, body);
+  assert.equal(body.attributes.tabindex, '-1');
+  assert.equal(body.attributes.role, 'group');
+  assert.equal(body.attributes['aria-label'], 'Results');
+});
 
 async function collect(t: TestContext) {
   const { bot, root, button, click, sent } = await accessPanel(t);
