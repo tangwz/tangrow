@@ -274,16 +274,22 @@ for (const timing of ['before', 'after', 'switch', 'switch then remove']) test('
       assert.equal(visible().length, 1);
       assert.deepEqual(announcements, [message]);
     }
-    status.textContent = '';
     briefs.active = false;
     page.render();
     assert.equal(visible().length, 1);
-    assert.equal(status.text, '');
+    assert.equal(status.text, message);
     assert.deepEqual(announcements, [message]);
     expired = false;
     actions.last = { ...last, id: 'new' };
     page.render();
     assert.equal(visible().length, 0);
+    assert.equal(status.text, '');
+    expired = true;
+    page.render();
+    assert.equal(status.text, message);
+    preview.loading = true;
+    page.render();
+    assert.deepEqual(announcements, [message, message]);
     rollover();
     assert.equal(visible().length, 0);
   } finally { page.destroy(); }

@@ -13,6 +13,10 @@ export function briefUndo(status?: HTMLElement) {
 // Losing the receipt on rollover keeps the last action; showing another replaces it.
 export function trackBriefUndo(status: HTMLElement, allowed: boolean, last: { id?: string } | undefined, render: () => void) {
   if (!allowed || (last && !last.id)) owners.delete(status);
-  else if (last?.id && owners.get(status)?.id !== last.id) owners.set(status, { id: last.id, render });
+  else if (last?.id && owners.get(status)?.id !== last.id) {
+    // Orca needs a fresh insertion if the next receipt expires with the same message.
+    status.textContent = '';
+    owners.set(status, { id: last.id, render });
+  }
   return owners.get(status)?.expired;
 }
