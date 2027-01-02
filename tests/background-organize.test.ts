@@ -71,6 +71,27 @@ test('production and missing or incomplete owner grants fail before reading or s
   assert.deepEqual([reads, sent], [[], []]);
 });
 
+test('background distillation ignores high-confidence cards for a pure todo', async () => {
+  const { host, files, signal } = fixture();
+  const todo = '- [ ] 週五下午買牛奶。';
+  files.set(source, { ...files.get(source)!, body: todo, content: todo });
+  const result = await prepare(distill, host, signal);
+  assert.deepEqual(result.proposal.changes, []);
+});
+
+test('background distillation ignores a literature title above a pure todo', async () => {
+  const { host, files, signal, sent } = fixture();
+  const path = 'Inbox/實測24-B.md';
+  host.resolveLink = link => link === 'Inbox/實測24-B' || link === '實測24-B' ? path : null;
+  const body = '# 實測24-B\n\n- [ ] 週五下午買牛奶。';
+  files.set(path, { path, revision: 'B', fields: { tangrow_kind: 'literature' }, body,
+    content: `---\ntangrow_kind: literature\n---\n${body}` });
+  const result = await prepare({ ...distill, source: path }, host, signal);
+  assert.match(sent[0]!, /# 實測24-B/u);
+  assert.deepEqual(result.proposal.dropped, []);
+  assert.deepEqual(result.proposal.changes, []);
+});
+
 test('owner distillation proposes only, retaining original revisions and filtered text', async () => {
   const { host, files, signal, sent } = fixture();
   files.get(source)!.content = 'An idea [[Private]]';

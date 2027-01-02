@@ -106,6 +106,42 @@ function card(title: string, extra: Record<string, unknown> = {}): Record<string
   return { title, body: 'A first draft.', reason: 'Worth keeping.', confidence: 'high', duplicateOf: '', connections: [], ...extra };
 }
 
+async function proposedKinds(kind: 'capture' | 'literature', body: string, focus?: string) {
+  const files = vault();
+  files.files.set(CAPTURE, files.serialize({ tangrow_kind: kind }, body));
+  const selection = await distillCardsContext({ taskVersion: 2, path: CAPTURE, cardFolder: '50-Zettel', focus },
+    { loader: new ContextLoader(files), index: index(files), exclusions: EXCLUSIONS, budget: BUDGET });
+  assert.equal(selection.notes.find(note => note.role === 'source')?.text, body);
+  if (focus) assert.equal(selection.blocks.find(block => block.id === 'selection')?.text, focus);
+  const output = { cards: [card('Retries need identity')] };
+  const proposal = buildProposal(distillTask(files, selection) as TaskSpec, output, selection.plan, files, { id: 'p1', now: NOW });
+  assert.deepEqual(proposal.dropped, []);
+  return proposal.changes.map(change => change.kind);
+}
+
+test('distill-cards ignores pure checklists but keeps ideas in mixed notes', async () => {
+  const todo = '- [ ] 週五下午買牛奶。';
+  const idea = 'Retries must reuse an operation id to prevent duplicate writes.';
+  const propose = (body: string, focus?: string) => proposedKinds('capture', body, focus);
+  assert.deepEqual(await propose(todo), []);
+  assert.deepEqual(await propose(`${todo}\r\n\r\n  * [x] Done\r\n> 1. [/] Started`), []);
+  const mixed = `${todo}\n\n${idea}`;
+  assert.deepEqual(await propose(mixed, todo), []);
+  assert.deepEqual(await propose(mixed), ['create-note', 'mark-processed']);
+});
+
+test('distill-cards checks the literature body or selected passage without its headings', async () => {
+  const checklist = '# 實測24-B\n\n- [ ] 週五下午買牛奶。';
+  const idea = 'Retries must reuse an operation id to prevent duplicate writes.';
+  const propose = (body: string, focus?: string) => proposedKinds('literature', body, focus);
+  assert.deepEqual(await propose(checklist), []);
+  assert.deepEqual(await propose('Tasks\n=====\n\n- [ ] Buy milk'), []);
+  const mixed = `${checklist}\n\n${idea}`;
+  assert.deepEqual(await propose(mixed, checklist), []);
+  assert.deepEqual(await propose(mixed, idea), ['create-note']);
+  assert.deepEqual(await propose(mixed), ['create-note']);
+});
+
 test('distill-cards maps at most five cards with AI origin, seed stage and the capture as source', async () => {
   const files = vault();
   const selection = await distill(files);

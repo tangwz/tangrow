@@ -55,7 +55,10 @@ async function fixture(job: Job) {
       display: parseTaskDisplay(row.text), projects: [], areas: [], inSortScope: false
     })),
     note: file => ({ fields: notes.find(n => n.path === file)?.fields, exclusions: exclusions(), revision: 'one' }),
-    read: async file => ({ fields: host.note(file)?.fields ?? null, body: file === path ? line : '' }),
+    read: async file => ({
+      fields: host.note(file)?.fields ?? null,
+      body: file === path ? line + (job === 'organizing' ? '\nA launch outline makes dependencies visible.' : '') : ''
+    }),
     assignment: {
       destination: tag => ({ overview: path, inbox: 'Inbox', tag }), overview: async () => line,
       async apply(action, _, current) {
