@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBot } from '../src/bot/entry';
+import { flomoFingerprint } from '../src/flomo';
 import type { BotHost } from '../src/bot/host';
 import { consent } from '../src/bot/view/consent';
 import { translator } from '../src/bot/view/labels';
@@ -24,15 +25,16 @@ function trial() {
     note: () => ({ exclusions: {} }), read: async () => null, request: async () => { requests++; return assert.fail(); }
   };
   const bot = createBot(host)!;
-  async function open() {
+  async function open(settings: () => void = assert.fail) {
     const root = new ViewElement();
     let review = await bot.review();
     let confirm: Promise<boolean> | undefined;
     consent(root as unknown as HTMLElement, translator(() => 'en'), review, bot.grants, {
+      customAddressChanged: bot.customAddressChanged(review),
       automatic: bot.briefs.consentChoice, follow: bot.followUps.choice, pile: bot.piles.choice,
       work: bot.proactive.choices, limit: 20,
       recheck: async (scope, show) => { review = await bot.review(scope); show(review); },
-      cancel: () => bot.cancel(review), settings: assert.fail, refresh: assert.fail,
+      cancel: () => bot.cancel(review), settings, refresh: assert.fail,
       submit: async (grants, automatic, follow, pile, work) => { confirm = bot.confirm(review, grants, automatic, follow, { pile, ...work }); }
     });
     const input = (label: string) => {
@@ -54,6 +56,40 @@ function trial() {
   }
   return { host, bot, local, open, requests: () => requests };
 }
+
+test('same-host custom address changes offer a private settings check before saving access', async () => {
+  const { host, open, requests, bot } = trial();
+  const origin = 'https://example.invalid:8443';
+  const custom = { id: 'custom', label: 'Custom · stub · ' + origin, model: 'stub',
+    recipient: flomoFingerprint(origin + '/a/v1'), isDefault: true };
+  const other = host.connections()[0]!;
+  host.connections = () => [custom, { ...other, isDefault: false }];
+  const warning = /custom API base URL has changed/;
+  const first = await open();
+  assert.doesNotMatch(first.root.text, warning);
+  await first.save();
+  custom.model = 'another';
+  assert.doesNotMatch((await open()).root.text, warning);
+  custom.model = 'stub';
+  custom.recipient = flomoFingerprint(origin + '/b/v1');
+  let opened = 0;
+  const { root, save } = await open(() => { opened++; });
+  assert.match(root.text, warning);
+  assert.ok(!root.text.includes(custom.recipient));
+  root.querySelectorAll('button').find(el => el.text === 'Connection settings')!.click();
+  assert.equal(opened, 1);
+  assert.equal(bot.authorized(), false);
+  const select = root.querySelectorAll('select')[0]!;
+  select.value = other.id;
+  select.dispatchEvent(new Event('change'));
+  assert.doesNotMatch(root.text, warning);
+  select.value = custom.id;
+  select.dispatchEvent(new Event('change'));
+  assert.match(root.text, warning);
+  await save();
+  assert.doesNotMatch((await open()).root.text, warning);
+  assert.equal(requests(), 0);
+});
 
 test('daily help is opt-in, scope previews precede setup and the four-way choice is individually adjustable', async () => {
   const { bot, open, local, requests } = trial();

@@ -482,6 +482,7 @@ export class BotPanel {
       const saved = this.bot.grants;
       let scope = { memory: saved?.memory ?? true, log: saved?.log ?? true };
       consent(body, this.t, review, saved, {
+        customAddressChanged: this.bot.customAddressChanged(review),
         settings: () => this.host.openSettings(),
         cancel: () => this.back(),
         refresh: () => this.show('consent'),

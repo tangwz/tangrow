@@ -215,6 +215,11 @@ function controller(host: BotHost) {
       return await permitted(host, { ...grants, folders: lookupFolders(grants) }, source, selected) && saved === grants && gate.recheck(grants);
     },
     preview: () => preview(host),
+    customAddressChanged(seen: Review) {
+      const previous = active();
+      return previous?.connection === 'custom'
+        && seen.connections.some(c => c.id === 'custom' && c.recipient !== previous.recipient);
+    },
     previewCurrent(seen: Review) {
       try {
         return !stopped && !removal && vault === host.vaultId() && gate.unchanged(true)
