@@ -82,12 +82,12 @@ for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'
     const change = { target: 'Work.md', line: 3, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
     const item = { path: change.target, line: 4, label: 'Read ⏳ 2026-12-26', status: ' ' };
     let reason: TaskCard['tomorrow'] = 'confirmed';
-    let redacted = false;
+    let redacted = false, pruned = false;
     let lines = [{ ...item, original: change.replacement }];
     const actions = new FollowActions();
     actions.last = { id: 'receipt', result: 'applied', row: 'read' };
     const tasks = {
-      list: () => [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
+      list: () => pruned ? [] : [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
         edits: redacted ? [] : [{ change, restored: false }] }],
       taskLines: () => lines
     };
@@ -128,17 +128,75 @@ for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'
     if (outcome === 'expired') {
       assert.match(root.text, /Line 5 · The 7-day undo period has expired/u);
       assert.doesNotMatch(root.text, /Line 4/u);
+      assert.equal(status.text, 'The 7-day undo period has expired.');
+      status.textContent = '';
+      pruned = true;
+      const settled = render(status);
+      assert.match(settled.text, /Line 5 · The 7-day undo period has expired/u);
+      assert.equal(buttons(settled, 'Undo').length, 0);
+      assert.equal(render(new ViewElement()).text, '');
+      lines = [{ ...item, original: '* [ ] ' + item.label }];
+      assert.equal(render(status).text, '', 'a replacement row cannot inherit a pruned warning');
     } else if (outcome === 'different marker') {
       assert.equal(status.text, '', 'redaction cannot revive a previous row');
     } else {
-      assert.equal(root.text, '');
+      assert.equal(root.text, status.text);
       assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
     }
     status.textContent = '';
-    render(status);
+    const refreshed = render(status);
+    if (outcome === 'unavailable' || outcome === 'index gap') {
+      assert.equal(refreshed.text, root.text);
+      assert.equal(render(status, { ...item, line: 6 }).text, '');
+      assert.equal(render(status).text, '');
+    }
     assert.equal(status.text, '');
   });
 }
+
+test('a hidden Candy pane cannot consume the exclusion warning before the task detail redraws', async () => {
+  const { FollowUps } = await import('../src/bot/follow-up');
+  const { detailAnswer, lastAnswer } = await import('../src/bot/view/tomorrow');
+  const { taskReview } = await import('../src/engine/task-review');
+  const { exclusionReason } = await import('../src/engine/context');
+  const item = { path: 'Work/Read.md', line: 2, label: 'Read ⏳ 2026-12-26', status: ' ' };
+  const change = { id: 'edit', kind: 'edit-task', target: item.path, line: item.line, original: '- [ ] Read',
+    replacement: '- [ ] ' + item.label, edit: { kind: 'date' } };
+  const record = { id: 'receipt', taskId: 'edit-task', state: 'applied', followUp: {}, changes: [change],
+    items: { edit: { status: 'done' } }, appliedAt: new Date().toISOString() };
+  const engine = { changeSets: () => [{ source: 'bot', record }], proposals: () => [],
+    ownDevice: () => true, undoable: () => true, retryable: () => false };
+  const aiExcludedFolders: string[] = [];
+  const allowed = (path: string) => !exclusionReason(path, null, { aiExcludedFolders });
+  const tasks = { ...taskReview(engine as never, {} as never, allowed),
+    taskLines: () => allowed(item.path) ? [{ ...item, original: change.replacement }] : [] };
+  const service = new FollowUps({ tasks } as unknown as BotHost, new EventTarget() as ConstructorParameters<typeof FollowUps>[1], {} as never);
+  service.actions.last = { id: record.id, row: 'read', result: 'applied' };
+  const sidebar = Object.assign(new ViewElement(), { checkVisibility: (): boolean => false });
+  const status = new ViewElement();
+  const paintSidebar = () => lastAnswer(element(new ViewElement()), service, t, service.actions.receipt(service.tasks), element(sidebar));
+  const paintDetail = () => {
+    const root = new ViewElement();
+    detailAnswer(element(root), service, t, item, element(status));
+    return root;
+  };
+  paintSidebar();
+  assert.equal(buttons(paintDetail(), 'Undo').length, 1);
+  // Settings invalidate follow-ups synchronously; the task view redraws on a timer.
+  service.addEventListener('change', paintSidebar);
+  Object.assign(service, { dirty: false });
+  aiExcludedFolders.push(item.path);
+  service.invalidate();
+  assert.equal(tasks.list()[0]?.edits.length, 0);
+  assert.equal(paintDetail().text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+  assert.equal(status.text, 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.');
+  assert.equal(sidebar.text, '');
+  status.textContent = '';
+  sidebar.checkVisibility = () => true;
+  paintSidebar();
+  paintDetail();
+  assert.equal(sidebar.text + status.text, '');
+});
 
 for (const source of ['main', 'brief']) for (const outcome of [
   'applied and undone', 'unchanged', 'changed', 'duplicate', 'storage failure', 'expired', 'unavailable', 'external changes'
