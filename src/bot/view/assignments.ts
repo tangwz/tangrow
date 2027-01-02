@@ -1,3 +1,4 @@
+import { taskStatus } from './tomorrow';
 import { showDraft } from './assignment-body';
 import { typedReply, type Reply } from '../clarification';
 import { openTaskLabel } from '../../task-tools';
@@ -12,10 +13,14 @@ import type { ViewHost } from '../host';
 
 export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Translate,
   seed = '', target?: Row | Row[], showResults = false, kind?: 'relay' | 'proactive', draft?: string, showMain?: () => void,
-  showContent?: (visible: boolean) => void) {
+  showContent?: (visible: boolean) => void, statusRoot?: HTMLElement) {
   parent.addClass('tangrow-bot-assignments');
   const selected = Array.isArray(target) ? (target.length === 1 ? target[0] : undefined) : target;
   const service = bot.delegate;
+  const announcement = statusRoot && taskStatus(statusRoot);
+  const announce = () => {
+    if (announcement?.isConnected) announcement.textContent = t('Draft ready · Please review');
+  };
   const listTitle = t(showResults ? 'Assignment drafts' : 'Tasks');
   let revision = 0;
   let indicators: (() => void)[] = [];
@@ -353,6 +358,7 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
   }
   const changed = () => {
     if (!parent.isConnected) return;
+    if (announcement?.textContent && service.list.some(item => item.state === 'working')) announcement.textContent = '';
     // Only the read-only waiting screen follows progress. Once the editor
     // or the approval form is open, unrelated updates cannot replace it.
     if (waiting) {
@@ -375,7 +381,13 @@ export function assignments(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tr
     }
   };
   service.addEventListener('change', changed);
-  return Object.assign(() => { revision++; service.removeEventListener('change', changed); }, {
+  service.addEventListener('draft-returned', announce);
+  return Object.assign(() => {
+    revision++;
+    service.removeEventListener('change', changed);
+    service.removeEventListener('draft-returned', announce);
+    announcement?.remove();
+  }, {
     refresh() {
       for (const update of indicators) update();
       reportContent();

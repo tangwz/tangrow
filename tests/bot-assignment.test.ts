@@ -296,6 +296,8 @@ test('a failed write of the replacement draft leaves the previous result readabl
 
 test('a result that could not be saved is not shown as finished, and a retry still works', async t => {
   const { delegate, row, host, files } = await fixture();
+  const returned = t.mock.fn();
+  delegate.addEventListener('draft-returned', returned);
   const put = IDBObjectStore.prototype.put;
   let full = true, blocked = 0;
   t.mock.method(IDBObjectStore.prototype, 'put', function(this: IDBObjectStore, value: { items?: { outcome?: { blocks: { text: string }[] } }[] }, key?: IDBValidKey) {
@@ -315,6 +317,7 @@ test('a result that could not be saved is not shown as finished, and a retry sti
   const stored = async () => (await drafts(host)).items.map(d => [d.state, d.outcome?.blocks[0]?.text, d.returnedAt !== undefined]);
 
   await assert.rejects((await delegate.preview('outline', row)).decide('once', ['Work']));
+  assert.equal(returned.mock.callCount(), 0);
   assert.deepEqual([blocked, view(), delegate.unread, delegate.count], [1, [['decision', undefined, false]], 0, 1]);
   assert.deepEqual(await stored(), view());
   const note = files.get(task);
@@ -330,6 +333,7 @@ test('a result that could not be saved is not shown as finished, and a retry sti
   full = true;
   next = 'Revised';
   await assert.rejects((await delegate.preview('Revise', undefined, first.draft)).decide('once', ['Work']));
+  assert.equal(returned.mock.callCount(), 1);
   assert.deepEqual([blocked, delegate.list[0]!.state, delegate.unread], [2, 'decision', 0]);
   assert.equal((delegate.list[0]!.previous?.outcome ?? delegate.list[0]!.outcome)?.blocks[0]?.text, 'Draft');
   const again = createBot(host)!;

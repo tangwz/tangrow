@@ -162,6 +162,6 @@ export async function accessPanel(t: TestContext, options: Options = {}) {
     bar.querySelector('button')!.click();
     return items;
   }
-  return { bot, tab, task, root, reads, writes, sent, models, button, click, expand, input, check, field, type, ask, changeModel, menu,
+  return { bot, host, tab, task, root, reads, writes, sent, models, button, click, expand, input, check, field, type, ask, changeModel, menu,
     reveals: () => reveals };
 }

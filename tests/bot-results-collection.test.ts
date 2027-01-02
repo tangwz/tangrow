@@ -116,3 +116,51 @@ test('06 · an index-only refresh reports when a saved next step disappears or r
   release.refresh();
   assert.equal(visible, true);
 });
+
+for (const page of ['Tasks', 'Results']) {
+  test('assignment announces only the new saved draft on ' + page, async t => {
+    const { bot, host, root, click, button } = await accessPanel(t, { folders: ['Work'], proactive: true });
+    const pending = Promise.withResolvers<void>();
+    host.assignment!.apply = async () => {};
+    host.request = async (_, _req, dispatch) => {
+      await dispatch();
+      await pending.promise;
+      return { usage: { input: 1, output: 1 }, json: {
+        action: 'finish', complete: true, missing: '', blocks: [{ text: 'Private answer', evidence: [] }]
+      } };
+    };
+    click('Tasks');
+    await bot.delegate.restore();
+    click('Assign to Bot…');
+    click('Work/Tasks.md · 1\n- [ ] Submit invoice 📅 2026-12-27');
+    await until(() => !!button('Add tag and start'), 'assignment preview');
+    click('Add tag and start');
+    await until(() => bot.delegate.list[0]?.state === 'working', 'assignment started');
+    if (page === 'Results') click(page);
+    const regions = () => root.all().filter(el => el.attributes['aria-live'] === 'polite' && el.attributes.role === 'status');
+    const mounted = regions();
+    const ready = 'Draft ready · Please review';
+    const writes: string[] = [];
+    for (const region of mounted) {
+      let value = region.textContent;
+      Object.defineProperty(region, 'textContent', {
+        get: () => value,
+        set: text => { value = text; if (text) writes.push(text); }
+      });
+    }
+    pending.resolve();
+    await until(() => page === 'Tasks' ? !!button('Review before saving')
+      : root.querySelectorAll('button').some(el => el.text.includes(ready)), 'draft displayed');
+    const announcements = () => regions().filter(el => el.text === ready);
+    assert.equal(announcements().length, 1);
+    assert.ok(mounted.includes(announcements()[0]!));
+    assert.equal(announcements()[0]!.attributes['aria-atomic'], 'true');
+    if (page === 'Tasks') await until(() => !bot.delegate.unread, 'detail marks the draft read');
+    else assert.equal(bot.delegate.unread, 1);
+    bot.delegate.dispatchEvent(new Event('change'));
+    assert.deepEqual(writes, [ready]);
+    click('Chats');
+    click(page === 'Results' ? 'Results 1' : 'Tasks');
+    assert.equal(announcements().length, 0);
+  });
+}
