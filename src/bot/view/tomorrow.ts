@@ -23,7 +23,7 @@ export function failure(t: Translate, result: TaskCard['tomorrow']) {
   }
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard) {
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, focusTarget?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
   if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
     const edited = !undoable && entry.edits[0]?.change;
@@ -42,19 +42,44 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   if (!undoable) return;
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
+    if (undo.ownerDocument?.activeElement === undo) focusTarget?.focus({ preventScroll: true });
     undo.disabled = true;
     const failed = await tasks.undo(id).then(() => false, () => true);
     const updated = tasks.list().find(c => c.id === id);
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated);
+    if (updated) tomorrowReceipt(card, t, tasks, updated, focusTarget);
     if (!updated || failed && updated.undoable && updated.tomorrow === 'confirmed')
       note(card, failure(t, entry.deadline && Date.now() >= entry.deadline ? 'expired' : 'unavailable')).setAttribute('role', 'alert');
   });
 }
 
 // A vault change can unmount the question before the click finishes.
-export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard) {
+export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, focusTarget?: HTMLElement) {
   const last = service.actions?.last;
-  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry);
+  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, focusTarget);
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
+}
+
+// Index changes repaint the brief independently of the current receipt.
+export function briefAnswer(parent: HTMLElement, service: FollowUps, t: Translate) {
+  const heading = parent.createEl('h3', { text: t('Results'), attr: { tabindex: '-1' } });
+  const answer = parent.createDiv({ attr: { tabindex: '-1', role: 'group' } });
+  const doc = parent.ownerDocument;
+  let previous: string | undefined;
+  let id: string | undefined;
+  function update(allowed: boolean, receipt?: TaskCard) {
+    const state = allowed ? JSON.stringify([service.actions?.last, receipt]) : '';
+    if (state === previous) return;
+    const focused = doc.activeElement && answer.contains(doc.activeElement);
+    const same = receipt && receipt.id === id;
+    answer.empty();
+    if (allowed) lastAnswer(answer, service, t, receipt, answer);
+    answer.hidden = !answer.childElementCount;
+    answer.setAttribute('aria-label', t(receipt?.state === 'undone' ? 'Undo result' : 'Task edit result'));
+    previous = state;
+    id = receipt?.id;
+    if (focused && (!same || answer.hidden)) heading.focus({ preventScroll: true });
+    else if (focused && doc.activeElement !== answer) (answer.querySelector('button') ?? answer).focus({ preventScroll: true });
+  }
+  return { heading, answer, update };
 }

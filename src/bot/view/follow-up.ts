@@ -52,7 +52,7 @@ export function followQuestions(parent: HTMLElement, service: FollowUps, t: Tran
   if (project) projectCard(parent, service, project, t, service.questionId);
 }
 
-export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction, questionId?: string) {
+export function followCard(parent: HTMLElement, service: FollowUps, row: Follow, t: Translate, detail = false, first?: FirstAction, questionId?: string, resultsHeading?: HTMLElement) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
   function render(item: Follow) {
     card.empty();
@@ -135,6 +135,7 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
             return;
           }
           if (!direct) return run(() => service.review(item, { kind: 'date', marker: '⏳', date: day }));
+          if (plan.ownerDocument?.activeElement === plan) resultsHeading?.focus();
           busy = plan.disabled = true;
           const result = await direct().finally(() => { busy = false; });
           if (!result) return;
