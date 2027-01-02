@@ -16,6 +16,7 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   cancel: Action;
   refresh: Action;
   settings: Action;
+  customAddressChanged: boolean;
 }) {
   const current = saved ? review.connections.find(c => c.id === saved.connection) : review.connections.find(c => c.isDefault);
   const choice: Grants = {
@@ -34,6 +35,8 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   select.disabled = !review.connections.length;
   const selected = note(parent, '');
   selected.setAttribute('role', 'status');
+  const addressCheck = actions.customAddressChanged ? parent.createDiv() : undefined;
+  if (addressCheck) button(addressCheck, t('Connection settings'), actions.settings);
   if (!review.connections.length) {
     note(parent, t('No available connection. Enable AI and set up a supported connection first.'));
     const controls = parent.createDiv({ cls: 'tangrow-bot-actions' });
@@ -163,8 +166,11 @@ export function consent(parent: HTMLElement, t: Translate, review: Review, saved
   }, true);
   function changed() {
     const connection = review.connections.find(item => item.id === select.value);
-    selected.hidden = !!connection && connection.label.length <= 16;
+    const checkAddress = actions.customAddressChanged && connection?.id === 'custom';
+    selected.hidden = !checkAddress && !!connection && connection.label.length <= 16;
     selected.textContent = connection ? t('Selected connection: {name}', { name: connection.label }) : t('Choose an available connection to continue.');
+    if (checkAddress) selected.textContent += ' ' + t('The custom API base URL has changed. Before saving access, check the full address, including the path, in Tangrow settings under AI → Connections.');
+    if (addressCheck) addressCheck.hidden = !checkAddress;
     choice.connection = connection?.id ?? '';
     confirm.disabled = checking || saving || !connection || review.loading;
   }
