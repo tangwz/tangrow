@@ -103,22 +103,32 @@ test('undoing an appended assignment never flushes a stale overview editor over 
   }
 });
 
-test('assignment undo never trashes a same-content replacement or overwrites a late edit', async () => {
-  for (const change of ['replacement', 'late edit']) {
+test('assignment undo preserves a same-content replacement and late edits', async () => {
+  for (const change of ['replacement', 'replacement after reload', 'late edit', 'unchanged after reload']) {
     const { app: { vault }, host } = setup();
     host.allowTaskEdit = () => true;
     const dest = { overview: 'Work/Tasks.md', inbox: 'Inbox', tag: 'bot' };
     const patch = appendPatch(dest.overview, null, 'outline', dest.tag);
-    await applyAssignment(host, { kind: 'start', patch, snapshot: null }, dest, () => true);
+    const runtime = new harness.EngineRuntime({
+      host, now: Date.now, id: () => crypto.randomUUID(), device: () => 'here', locale: () => 'en',
+      canUse: () => true, notify() {}, persist: async () => {}
+    });
+    const receipt = crypto.randomUUID();
+    await runtime.assignment({ kind: 'start', patch, snapshot: null, receipt }, dest, () => true);
     const file = vault.getAbstractFileByPath(dest.overview);
     assert.ok(file instanceof harness.TFile);
-    const undo = () => applyAssignment(host, { kind: 'undo', patch }, dest, () => true);
-    if (change === 'replacement') {
+    const undo = () => runtime.assignment({ kind: 'undo', patch, receipt }, dest, () => true);
+    if (change.endsWith('after reload')) runtime.load(runtime.toJSON());
+    if (change.startsWith('replacement')) {
       await vault.delete(file);
       const replacement = vault.seedFile(dest.overview, file.content);
-      await undo();
+      replacement.stat.ctime = file.stat.ctime + (change === 'replacement' ? 0 : 1);
+      await assert.rejects(undo());
       assert.equal(vault.getAbstractFileByPath(dest.overview), replacement);
-      assert.equal(replacement.content, '');
+      assert.equal(replacement.content, file.content);
+    } else if (change === 'unchanged after reload') {
+      await undo();
+      assert.equal(file.content, '');
     } else {
       const read = vault.read.bind(vault);
       let reads = 0;

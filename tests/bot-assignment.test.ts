@@ -639,7 +639,8 @@ test('a returned draft and its authorized journal receipt commit together', asyn
 test('assignment detail retries a refused append undo but not a row reinserted after commit', async () => {
   const { assignments } = await import('../src/bot/view/assignments');
   const { ViewElement } = await import('./fixtures/bot-view');
-  for (const reinsert of [true, false]) {
+  for (const scenario of ['upgrade', 'reinsert', 'refused']) {
+    const reinsert = scenario !== 'refused';
     const { delegate, host, engine, files, state } = await fixture();
     files.delete(overview);
     let writes = 0;
@@ -664,7 +665,10 @@ test('assignment detail retries a refused append undo but not a row reinserted a
     state.fail = !reinsert;
     await assert.rejects(delegate.undo(draft!));
     state.fail = false;
-    runtime.load(runtime.toJSON());
+    const saved = runtime.toJSON();
+    // Earlier builds persisted only the reservation if completion could not be confirmed.
+    if (scenario === 'upgrade') delete saved.assignmentReceipts![0]!.reverted;
+    runtime.load(saved);
     const bot = createBot(host)!;
     await bot.delegate.restore();
     const item = bot.delegate.list[0]!;
@@ -675,7 +679,11 @@ test('assignment detail retries a refused append undo but not a row reinserted a
     const retry = card.querySelectorAll('button').find(b => b.text === 'Undo');
     assert.equal(!!retry, !reinsert);
     close();
-    if (reinsert) await assert.rejects(bot.delegate.undo(item));
+    if (reinsert) {
+      await assert.rejects(bot.delegate.undo(item));
+      await assert.rejects(host.assignment!.apply({ kind: 'undo', patch: item.patch, receipt: item.id },
+        host.assignment!.destination(item.patch.tag), () => true));
+    }
     else await bot.delegate.undo(item);
     assert.equal(files.get(overview), reinsert ? text : '');
     assert.equal(writes, 1);

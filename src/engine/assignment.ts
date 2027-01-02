@@ -61,7 +61,7 @@ function visibleTask(host: EngineHost, text: string, line: number, done = false)
 // Only a short-lived controller approval can reach this path. Never replay a
 // write on restart. File creation precedes linking so a race cannot leave a dangling link.
 export async function applyAssignment(host: EngineHost, action: AssignmentAction, dest: Destination, valid: () => boolean, settle?: () => Promise<void>,
-  authorize?: (action: AssignmentAction, created?: boolean) => Promise<boolean | (() => Promise<void>)>) {
+  authorize?: ReturnType<typeof import('./assignment-history').history>['authorize']) {
   if (action.kind === 'split' || action.kind === 'undo-split') {
     const { patch, lines, snapshot } = action;
     // The clicked parent is a precondition, never a destination for child rows.
@@ -95,6 +95,9 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
       || !['', '\n', '\r\n'].includes(append.separator) || !['\n', '\r\n'].includes(append.ending)
       : patch.unchanged ? original !== after || !TASK_LINE.test(original) || /[\r\n]/u.test(original)
       : tagged(original, tag) !== after)) throw new WriteConflict();
+  const file = append && (kind === 'start' || kind === 'undo') ? host.taskFile?.(path) : undefined;
+  const createdAt = file?.stat.ctime;
+  const sameFile = () => file === host.taskFile?.(path) && file?.stat.ctime === createdAt;
   const current = await host.read(path);
   const allowed = () => valid() && !!host.allowTaskEdit?.(path, current ?? '');
   if (!allowed()) throw new WriteConflict();
@@ -108,9 +111,17 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     if (action.kind !== 'start' || current !== action.snapshot) throw new WriteConflict();
     const next = (current ?? '') + append.separator + after + append.ending;
     if (!visibleTask(host, next, line) || (current?.length ?? -1) !== append.length || next.split(/\r?\n/u)[line] !== after) throw new WriteConflict();
-    await authorize?.(action);
-    if (current === null) await host.create(path, next, allowed);
-    else if (!await host.replace(path, current, next, allowed)) throw new WriteConflict();
+    if (file !== undefined && (file === null) !== (current === null)) throw new WriteConflict();
+    const reservation = await authorize?.(action, false, file);
+    if (current === null) {
+      let created: object | undefined;
+      await host.create(path, next, Object.assign(allowed, { created: (value: object) => { created = value; } }));
+      if (typeof reservation === 'object' && reservation.bind) {
+        const actual = host.taskFile?.(path);
+        if (!actual || actual !== created) throw new WriteConflict();
+        await reservation.bind(actual);
+      }
+    } else if (!await host.replace(path, current, next, () => allowed() && sameFile())) throw new WriteConflict();
     return confirm(next);
   }
   const rows = current?.split('\n');
@@ -135,12 +146,12 @@ export async function applyAssignment(host: EngineHost, action: AssignmentAction
     // A matching open editor can be stale. Only undo on disk and never flush the editor during read-back.
     const next = current.slice(0, -suffix.length);
     const refused = new WriteConflict();
-    const guard = Object.assign(allowed, { diskOnly: true, abort(): never { throw refused; } });
-    const release = await authorize?.(action);
+    const guard = Object.assign(() => allowed() && sameFile(), { diskOnly: true, abort(): never { throw refused; } });
+    const reservation = await authorize?.(action, false, file);
     try {
       if (!await host.replace(path, current, next, guard)) throw refused;
     } catch (error) {
-      if (error === refused && typeof release === 'function') await release();
+      if (error === refused && typeof reservation === 'object') await reservation.release?.();
       throw error;
     }
     await settle?.();
