@@ -176,13 +176,20 @@ test('Bot renders structured replies as safe Markdown with only verified evidenc
 for (const thread of ['main', 'chat/A']) {
   test('remount only shows supported fourth-step statements: ' + thread, async () => {
     const fact = 'Plan B takes 19 days.';
-    for (const [text, sources, accepted] of [
+    const table = 'Plan | Days saved\n--- | ---\nPlan B | 19 days';
+    for (const [text, sources, accepted, quotes = sources] of [
+      [fact, [table], false, ['Plan B | 19 days']],
+      ['Plan B | 19 days', [table], false, ['Plan B | 19 days']],
+      [table, [table], true],
+      [fact, ['Old draft: ' + fact + '\n' + fact], true, [fact]],
+      [['Plan B', 'Duration: 32 days.'], ['Plan B', 'Duration: 32 days.'], false],
+      [[fact, 'Plan A takes 32 days.'], [fact, 'Plan A takes 32 days.'], true],
       ['Plan B | Value\n--- | ---\nDuration | 32 days', ['Plan B | Value', 'Duration | 32 days'], false],
       ['Plan B | 19 days', ['Plan B: not 19 days.'], false],
       ['方案 B 需 19 小时。', [fact], false],
       ['方案 B 节省 19 天。', [fact], false],
       ['Plan B requires 19 days.', [fact], true]
-    ] as [string, string[], boolean][]) {
+    ] as [string | string[], string[], boolean, string[]?][]) {
       const { bot, host, files } = await setup();
       const selected = [path, 'Work/Other.md'].slice(0, sources.length);
       sources.forEach((body, i) => files.set(selected[i]!, body));
@@ -191,17 +198,27 @@ for (const thread of ['main', 'chat/A']) {
         await dispatch();
         calls++;
         const evidence = calls === 3 ? [{ note: 'N1', quote: 'unverified' }]
-          : sources.map((quote, i) => ({ note: 'N' + (i + 1), quote }));
+          : quotes.map((quote, i) => ({ note: 'N' + (i + 1), quote }));
+        const draft = calls === 3 ? 'draft' : text;
+        const blocks = Array.isArray(draft)
+          ? draft.map((line, i) => ({ text: line, evidence: [evidence[i]] }))
+          : [{ text: draft, evidence }];
         const json = calls < 3 ? { action: 'look', calls: [{ tool: 'search', query: 'absent' }] }
-          : { action: 'finish', complete: true, blocks: [{ text, evidence }] };
+          : { action: 'finish', complete: true, blocks };
         return { json, usage: { input: 1, output: 1 } };
       };
       const q = bot.questions;
       await q.send(await q.prepare({ thread, selected, goal: 'How long does Plan B take?' }));
       assert.equal(calls, 4);
-      const { root, view } = await mount(q, thread === 'main' ? undefined : conversation(selected));
+      const { root, view, thread: saved } = await mount(q, thread === 'main' ? undefined : conversation(selected));
       const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
-      assert.deepEqual(blocks.map(block => block.text), accepted ? [text] : []);
+      if (text === table) {
+        assert.deepEqual(root.all().filter(el => el.tag === 'th').map(el => el.text), ['Plan', 'Days saved']);
+      } else assert.deepEqual(blocks.map(block => block.text), accepted ? [text].flat() : []);
+      if (!accepted) {
+        assert.equal(saved.draft, 'How long does Plan B take?');
+        assert.deepEqual(saved.selected, selected);
+      }
       view.destroy();
     }
   });

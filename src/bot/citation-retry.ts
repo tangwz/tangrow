@@ -101,6 +101,9 @@ function unsupportedRetry(block: ResultBlock, text: string, tools: ReadTools) {
   if (parseSafeMarkdown(block.text, () => null).some(part => part.kind === 'table' || part.kind === 'code')) {
     return !quotes.includes(block.text);
   }
+  // A source row has no metric without its header. Pipes are shorthand
+  // only on the answer side, never evidence for a duration.
+  if (quotes.some(quote => quote.includes('|'))) return true;
   const sources = quotes.map(statement);
   if (sources.includes(statement(text))) return false;
   // A line break alone is not a statement boundary: it can join a heading
@@ -125,10 +128,17 @@ export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale:
     || block.evidence.some(source => retryEcho(source.quote)));
   const gap = incomplete && !!outcome.missing && (echo || !outcome.blocks[0]!.evidence.length);
   if (echo && !gap) return false;
-  if (!echo && outcome.blocks.some((block, i) => !(gap && i === 0) && unsupportedRetry(block, rendered[i]!, tools))) return false;
+  const offset = gap ? 1 : 0;
+  const facts = echo ? [] : outcome.blocks.slice(offset);
+  for (const [i, block] of facts.entries()) {
+    const text = rendered[i + offset]!;
+    // Do not let a standalone heading introduce a separately cited block.
+    if (facts.length > 1 && (!/[.!?。！？]$/u.test(text.trim())
+      || block.evidence.some(item => !/[.!?。！？]$/u.test(item.quote.trim())))) return false;
+    if (unsupportedRetry(block, text, tools)) return false;
+  }
   if (gap) {
     // A copied data envelope can span multiple blocks. Never render any part of that draft.
-    const facts = echo ? [] : outcome.blocks.slice(1);
     outcome.blocks = [{ text: locale === 'zh-CN' ? '无法从指定笔记中核实所问信息。'
       : 'I could not verify the requested information from the selected notes.', evidence: [] }, ...facts];
     outcome.missing = '';
