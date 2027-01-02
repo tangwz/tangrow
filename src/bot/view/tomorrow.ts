@@ -140,7 +140,13 @@ export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate
 
 type DetailTask = TaskLineRef & { path: string };
 type DetailEdit = TaskCard['edits'][number];
-const shownDetails = new WeakMap<HTMLElement, { id: string; item: DetailTask; expired?: DetailEdit }>();
+interface ShownDetail {
+  id: string;
+  item: DetailTask;
+  expired?: DetailEdit;
+  unchanged?: () => boolean | undefined;
+}
+const shownDetails = new WeakMap<HTMLElement, ShownDetail>();
 
 function matchesDetail(tasks: TaskCards, edit: DetailEdit | undefined, item: DetailTask): boolean | undefined {
   if (!edit || edit.change.target !== item.path) return false;
@@ -166,10 +172,10 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
     && shown.item.status === item.status && shown.item.label === item.label;
   if (!entry) {
     // History can prune an expired receipt on the next refresh. Keep only its warning in this detail.
-    if (status && same && shown.expired && service.actions.last?.id === shown.id
-      && matchesDetail(tasks, shown.expired, item)) {
-      shownDetails.set(status, shown);
-      note(parent, item.path + ' · ' + t('Line {line} · {title}', { line: item.line + 1, title: failure(t, 'expired') }));
+    if (status && same && shown.expired && service.actions.last?.id === shown.id) {
+      const current = matchesDetail(tasks, shown.expired, item);
+      if (current !== false) shownDetails.set(status, shown);
+      if (current) note(parent, item.path + ' · ' + t('Line {line} · {title}', { line: item.line + 1, title: failure(t, 'expired') }));
     }
     return;
   }
@@ -180,13 +186,16 @@ export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Transla
       // A missing index preserves only announcement eligibility, never Undo.
       if (matches === undefined) shownDetails.set(status, shown);
       else if (!edit && entry.tomorrow === 'unavailable') {
-        shownDetails.set(status, { id: entry.id, item });
+        const unchanged = shown.unchanged?.();
+        if (unchanged !== false) shownDetails.set(status, shown);
+        if (!unchanged) return;
         note(parent, failure(t, 'unavailable'));
         observeReceipt(tasks, entry, status, t);
       }
     }
     return;
   }
-  if (status) shownDetails.set(status, { id: entry.id, item, expired: entry.tomorrow === 'expired' ? edit : undefined });
+  if (status) shownDetails.set(status, { id: entry.id, item, unchanged: tasks.taskSnapshot?.(item.path),
+    expired: entry.tomorrow === 'expired' ? edit : undefined });
   tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, tasks, entry, status, item);
 }

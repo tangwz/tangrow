@@ -76,20 +76,21 @@ test('task detail restores its own tomorrow receipt after redraw and reopening, 
   tab.dispose();
 });
 
-for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'] as const) {
+for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker', 'replaced during gap'] as const) {
   test('task detail after a move · ' + outcome, async () => {
     const { detailAnswer } = await import('../src/bot/view/tomorrow');
     const change = { target: 'Work.md', line: 3, original: '- [ ] Read', replacement: '- [ ] Read ⏳ 2026-12-26' };
     const item = { path: change.target, line: 4, label: 'Read ⏳ 2026-12-26', status: ' ' };
     let reason: TaskCard['tomorrow'] = 'confirmed';
-    let redacted = false, pruned = false;
+    let redacted = false, pruned = false, unchanged = true;
     let lines = [{ ...item, original: change.replacement }];
     const actions = new FollowActions();
     actions.last = { id: 'receipt', result: 'applied', row: 'read' };
     const tasks = {
       list: () => pruned ? [] : [{ id: 'receipt', tomorrow: reason, undoable: reason === 'confirmed',
         edits: redacted ? [] : [{ change, restored: false }] }],
-      taskLines: () => lines
+      taskLines: () => lines,
+      taskSnapshot: () => () => unchanged
     };
     const service = { actions, tasks } as unknown as FollowUps;
     const render = (status: ViewElement, row = item) => {
@@ -108,7 +109,8 @@ for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'
       assert.equal(render(status).text, '');
       assert.equal(status.text, '', 'a readable different row cannot inherit the warning');
     }
-    if (outcome === 'index gap') {
+    if (outcome === 'index gap' || outcome === 'replaced during gap') {
+      unchanged = outcome !== 'replaced during gap';
       lines = [];
       assert.equal(render(status).text, '');
       assert.equal(status.text, '');
@@ -131,13 +133,17 @@ for (const outcome of ['unavailable', 'expired', 'index gap', 'different marker'
       assert.equal(status.text, 'The 7-day undo period has expired.');
       status.textContent = '';
       pruned = true;
+      lines = [];
+      assert.equal(render(status).text, '', 'never name an unverified row');
+      lines = [{ ...item, original: change.replacement }];
       const settled = render(status);
       assert.match(settled.text, /Line 5 · The 7-day undo period has expired/u);
       assert.equal(buttons(settled, 'Undo').length, 0);
       assert.equal(render(new ViewElement()).text, '');
       lines = [{ ...item, original: '* [ ] ' + item.label }];
       assert.equal(render(status).text, '', 'a replacement row cannot inherit a pruned warning');
-    } else if (outcome === 'different marker') {
+    } else if (outcome === 'different marker' || outcome === 'replaced during gap') {
+      assert.equal(root.text, '');
       assert.equal(status.text, '', 'redaction cannot revive a previous row');
     } else {
       assert.equal(root.text, status.text);
@@ -169,6 +175,7 @@ test('a hidden Candy pane cannot consume the exclusion warning before the task d
   const aiExcludedFolders: string[] = [];
   const allowed = (path: string) => !exclusionReason(path, null, { aiExcludedFolders });
   const tasks = { ...taskReview(engine as never, {} as never, allowed),
+    taskSnapshot: () => () => true,
     taskLines: () => allowed(item.path) ? [{ ...item, original: change.replacement }] : [] };
   const service = new FollowUps({ tasks } as unknown as BotHost, new EventTarget() as ConstructorParameters<typeof FollowUps>[1], {} as never);
   service.actions.last = { id: record.id, row: 'read', result: 'applied' };

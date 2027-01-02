@@ -47,6 +47,8 @@ export interface TaskCards {
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
   /** Every task line in readable notes, finished ones included, to spot identical lines before submitting. */
   taskLines?(path?: string): Array<{ path: string; line: number; original: string }>;
+  /** Compare a previously readable snapshot without exposing excluded content. Undefined while reindexing. */
+  taskSnapshot?(path: string): (() => boolean | undefined) | undefined;
   manualBatch(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
