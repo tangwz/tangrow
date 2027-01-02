@@ -35,6 +35,8 @@ for (const source of ['main', 'brief']) for (const outcome of [
     const deadline = Date.now() + 60_000;
     let external: TaskCard['tomorrow'];
     let whilePending: string[] = [];
+    let undoing = false;
+    let progress: ViewElement[] = [];
     let clicks = 0, revision = 0, attempted = false, navigated = false;
     const navigate = () => { navigated = true; };
     const tasks = {
@@ -43,13 +45,20 @@ for (const source of ['main', 'brief']) for (const outcome of [
         const undone = attempted && outcome === 'applied and undone';
         const expired = Date.now() >= deadline;
         const tomorrow = external ?? (expired ? 'expired' : attempted && conflict ? outcome : applied ? 'confirmed' : 'unchanged');
-        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undone ? 'undone' : 'applied',
-          undoable: applied && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
+        return !clicks ? [] : [{ id: 'receipt', deadline, tomorrow, state: undoing ? 'undoing' : undone ? 'undone' : 'applied',
+          undoable: applied && !undoing && !undone && tomorrow !== 'expired' && tomorrow !== 'unavailable',
           edits: external === 'unavailable' ? [] : [{ change, paused: !applied, restored: undone }] }];
       },
       async planTomorrow() { clicks++; refresh(); return applied ? 'applied' : 'unchanged'; },
       async undo(id: string) {
         const retry = attempted;
+        if (outcome === 'applied and undone') {
+          undoing = true;
+          refresh();
+          progress = [main, brief].flatMap(view => view.all().filter(node =>
+            node.attributes.role === 'alert' || node.textContent === 'Undo in progress'));
+          undoing = false;
+        }
         attempted = id === 'receipt';
         if (outcome === 'expired') ctx.mock.method(Date, 'now', () => deadline);
         if (outcome === 'unavailable') external = 'unavailable';
@@ -170,6 +179,8 @@ for (const source of ['main', 'brief']) for (const outcome of [
           assert.equal(navigated, false);
           return;
         }
+        assert.deepEqual(progress.map(node => node.text), ['Undo in progress', 'Undo in progress']);
+        assert.ok(progress.every(node => !node.attributes.role));
         assert.equal(status.text, 'Changes undone: 1. Skipped: 0.');
         for (const view of [main, brief]) {
           assert.equal(view.text.split('Undo result').length - 1, 1);

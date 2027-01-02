@@ -73,7 +73,11 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
 export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
   const state = observeReceipt(tasks, entry, status, t);
-  if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
+  if (tomorrow === 'confirmed' && entry.state === 'undoing') {
+    note(card, t('Undo in progress'));
+    return;
+  }
+  if (tomorrow !== 'confirmed') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
     const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: edited.line + 1, title: message }) : message);
