@@ -11,6 +11,7 @@ import { drafts, persist, markOpened } from '../src/bot/drafts';
 import { app } from './fixtures/bot-app';
 import { ViewElement } from './fixtures/bot-view';
 import { showDraft } from '../src/bot/view/assignment-body';
+import type { Draft } from '../src/bot/drafts';
 import { translator } from '../src/bot/view/labels';
 import type { ViewHost } from '../src/bot/host';
 
@@ -744,4 +745,18 @@ test('a nominated payment never starts a draft, even with a free morning slot', 
       assert.equal(calls.length, 2, action);
     } finally { bot.stop(); }
   }
+});
+
+test('a draft says how many unverified quotes were removed (#433)', () => {
+  const draft = { id: 'd', at: 0, goal: 'Outline', state: 'returned', changes: [],
+    patch: { path: 'Notes/Test.md', line: 0, tag: 'bot', original: '- [ ] Outline', after: '- [ ] Outline #bot' },
+    outcome: { state: 'done', blocks: [{ text: 'Plan', evidence: [] }], read: [], listed: [], steps: [], requests: 1,
+      missing: '', dropped: 2, usage: { input: 0, output: 0 } } } as unknown as Draft;
+  const root = new ViewElement();
+  showDraft(root as unknown as HTMLElement, { revealSource() {} } as unknown as ViewHost, translator(() => 'en'), draft, undefined);
+  assert.ok(root.all().some(element => element.text === 'Unverified quotes removed · 2'));
+  const none = new ViewElement();
+  showDraft(none as unknown as HTMLElement, { revealSource() {} } as unknown as ViewHost, translator(() => 'en'),
+    { ...draft, outcome: { ...draft.outcome!, dropped: 0 } }, undefined);
+  assert.ok(!none.all().some(element => /Unverified quotes/.test(element.text)));
 });

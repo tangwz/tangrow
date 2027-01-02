@@ -1052,7 +1052,7 @@ test('the main brief suggests one actionable task without a model step and Start
   const refresh = mainBrief(el, bot, host.ui!, english, { see, start: row => { selected = row; }, pile: assert.fail });
   refresh();
   refresh();
-  assert.match(root.text, /Morning. You have 7 important items today./);
+  assert.match(root.text, /(Morning\. )?You have 7 important items today\./);
   assert.match(root.text, /Start with Draft the outline/);
   assert.match(root.text, /Due 2026-12-24 · Overdue/);
   assert.doesNotMatch(root.text, /#work|\^chapter|\[ \]/);
@@ -2007,4 +2007,21 @@ test('a brief can schedule one indexed duplicate and invalidates the displayed c
   assert.equal(await bot.planToday(page.day, page.planToday), null);
   assert.equal(pending.length, 1);
   bot.stop();
+});
+
+test('the brief says good morning only when it was prepared before noon (#438)', () => {
+  const at = (hours: number) => new Date(2026, 11, 24, hours, 49).getTime();
+  const render = (preparedAt: number, urgent: number) => {
+    const page = { day: '2026-12-24', consent: 'c', preparedAt, urgent, planToday: [] };
+    const bot = { authorized: () => true, briefs: { page: () => page } } as unknown as Parameters<typeof mainBrief>[1];
+    const { root, el } = resultView();
+    mainBrief(el, bot, { language: () => 'en', setIcon() {} } as unknown as Parameters<typeof mainBrief>[2], english,
+      { see() {}, start() {}, pile: assert.fail })();
+    return root.text;
+  };
+  assert.match(render(at(8), 3), /Morning\. You have 3 important items today\./);
+  assert.doesNotMatch(render(at(21), 3), /Morning/);
+  assert.match(render(at(21), 3), /You have 3 important items today\./);
+  assert.match(render(at(14), 0), /Your brief is ready\./);
+  assert.doesNotMatch(render(at(14), 0), /Morning/);
 });

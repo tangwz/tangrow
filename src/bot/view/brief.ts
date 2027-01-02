@@ -71,7 +71,8 @@ export function mainBrief(parent: HTMLElement, bot: Bot, host: ViewHost, t: Tran
     parent.empty();
     if (page) {
       note(parent, readyAt(page, t));
-      const greeting = page.urgent ? t('Morning. You have {count} important items today.', { count: page.urgent }) : t('Morning. Your brief is ready.');
+      const morning = page.preparedAt === undefined || new Date(page.preparedAt).getHours() < 12;
+      const greeting = page.urgent ? t(morning ? 'Morning. You have {count} important items today.' : 'You have {count} important items today.', { count: page.urgent }) : t(morning ? 'Morning. Your brief is ready.' : 'Your brief is ready.');
       const text = page.planToday.length ? [greeting, t('I’ve picked out what to plan for today.')].join(host.language() === 'en' ? ' ' : '') : greeting;
       parent.createDiv({ cls: 'tangrow-bot-bubble', text });
       if (task) {

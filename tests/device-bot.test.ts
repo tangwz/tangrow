@@ -141,12 +141,13 @@ test('#222 assignment clarification keeps the selected word across focus changes
       previews.push({ id: prior.id, reply });
       const folders = [{ path: 'Notes', count: 1 }];
       return { patch: prior.patch, connection: { label: 'Fixture' }, folders, allowed: folders, suggestions: [],
-        requiredPaths: [], decide() { starts++; } };
+        requiredPaths: [], priorText: '上一版', priorPaths: [], decide() { starts++; } };
     }
   });
   const bot = { delegate, relays: { completed: () => false }, briefs: { page: () => undefined } } as unknown as Bot;
   context.after(assignments(element(root), bot, {} as ViewHost, t, '', undefined, false, undefined, draft.id));
-  const field = root.all().find(el => el.attributes['aria-label'] === 'What should I prepare?')!;
+  const field = root.all().find(el => el.attributes['aria-label'] === 'What to change')!;
+  assert.ok(root.all().some(el => el.tag !== 'textarea' && el.text === 'What to change'), 'the revision field has a visible title (#436)');
   type(field, 'yema');
   composingEnter(field);
   type(field, '页码');
@@ -161,6 +162,7 @@ test('#222 assignment clarification keeps the selected word across focus changes
   assert.deepEqual(previews, [{ id: draft.id, reply: { source: 'typed', text: '页码' } }]);
   assert.match(root.text, /Your answer · 页码/);
   assert.ok(root.all().some(el => el.textContent === 'Start' && !el.disabled));
+  assert.ok(root.all().some(el => el.text === 'Unchecked, Bot cannot see the previous draft and writes a new one.'), 'says what leaving it unchecked means (#435)');
   assert.equal(starts, 0);
 });
 
