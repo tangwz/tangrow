@@ -412,7 +412,7 @@ test('unsafe edits or damaged proof cannot be loaded as tomorrow operations', as
   assert.equal(readEngineRuns(data, f.state.now).changeSets.length, 0);
 });
 
-test('Obsidian adapter never saves either editor or returns replacement text after a late conflict', async () => {
+async function obsidianAdapter() {
   const bundle = await build({
     stdin: { contents: `
       export { createMockApp, MarkdownView } from './tests/obsidian-mock';
@@ -422,16 +422,64 @@ test('Obsidian adapter never saves either editor or returns replacement text aft
   });
   const owner = { exports: {} as typeof import('./obsidian-mock') & typeof import('../src/engine/obsidian-host') };
   new Function('module', bundle.outputFiles[0]!.text)(owner);
-  for (const mode of ['already dirty', 'late edit', 'composing', 'consent', 'disk', 'file']) {
-    const app = owner.exports.createMockApp();
+  return owner.exports;
+}
+
+test('only a failed preflight read allows retry after staging a tomorrow edit', async () => {
+  const adapter = await obsidianAdapter();
+  for (const failure of ['preflight', 'process', 'readback']) {
+    const app = adapter.createMockApp();
     const original = '- [ ] Read #work';
     const text = 'Notes\r\n' + original;
     const f = fixture(text, original);
     const file = app.vault.seedFile(path, text);
-    const host = new owner.exports.ObsidianEngineHost(app as never, f.host.saveRecord);
+    const host = new adapter.ObsidianEngineHost(app as never, f.host.saveRecord);
     host.allowTaskEdit = () => true;
     f.deps.host = host;
-    const views = [new owner.exports.MarkdownView(), new owner.exports.MarkdownView()];
+    const read = app.vault.read.bind(app.vault);
+    const process = app.vault.process.bind(app.vault);
+    let reads = 0, attempts = 0;
+    app.vault.read = async file => {
+      reads++;
+      if ((reads === 2 && failure === 'preflight') || (reads === 3 && failure === 'readback')) throw Error('Locked');
+      return read(file);
+    };
+    app.vault.process = async (file, transform) => {
+      attempts++;
+      if (failure === 'process') throw Error('Disconnected');
+      return process(file, transform);
+    };
+    if (failure === 'preflight') {
+      assert.equal(await f.write(), 'unchanged');
+      assert.equal(f.entry().record.followUp?.issue, 'unchanged');
+      assert.equal(attempts, 0);
+      assert.equal(file.content, text);
+      f.reload();
+      assert.equal(await f.write(), 'applied');
+    } else {
+      assert.equal(await f.write(), 'unverified');
+      assert.equal(attempts, 1);
+      assert.equal(await f.write(), 'unverified');
+      assert.equal(f.state.disk.changeSets.length, 1);
+      assert.equal(f.entry().record.state, 'applying');
+    }
+    assert.equal(attempts, 1);
+    assert.equal(file.content === text, failure === 'process');
+  }
+});
+
+test('Obsidian adapter never saves either editor or returns replacement text after a late conflict', async () => {
+  const adapter = await obsidianAdapter();
+  for (const mode of ['already dirty', 'late edit', 'composing', 'consent', 'disk', 'file']) {
+    const app = adapter.createMockApp();
+    const original = '- [ ] Read #work';
+    const text = 'Notes\r\n' + original;
+    const f = fixture(text, original);
+    const file = app.vault.seedFile(path, text);
+    const host = new adapter.ObsidianEngineHost(app as never, f.host.saveRecord);
+    host.allowTaskEdit = () => true;
+    f.deps.host = host;
+    const views = [new adapter.MarkdownView(), new adapter.MarkdownView()];
     for (const view of views) {
       view.file = file;
       view.editor.setValue(text);
