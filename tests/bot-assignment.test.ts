@@ -637,10 +637,11 @@ test('a returned draft and its authorized journal receipt commit together', asyn
 });
 
 test('a crash after undo retires the draft without repeating a task write', async () => {
-  for (const append of [true, false]) {
+  for (const target of ['created', 'appended', 'tagged']) {
     const { delegate, row, files, host } = await fixture();
+    if (target === 'created') files.delete(overview);
     const initial = [...files];
-    const { draft } = await (await delegate.preview('outline', append ? undefined : row)).decide('once', ['Work']);
+    const { draft } = await (await delegate.preview('outline', target === 'tagged' ? row : undefined)).decide('once', ['Work']);
     const db = host.databases;
     const apply = host.assignment!.apply;
     let attempts = 0;
@@ -2309,7 +2310,27 @@ test('a newly created overview is the only index addition allowed during start p
     assert.equal(restored.list[0]?.outcome?.blocks[0]?.text, 'Draft');
     assert.equal(files.get(overview), '- [ ] outline #bot\n');
     await restored.undo(restored.list[0]!);
-    assert.equal(files.get(overview), '');
+    assert.equal(files.has(overview), false);
+  }
+});
+
+test('assignment undo keeps an existing empty overview and refuses edits before or during trash', async () => {
+  for (const change of ['empty', 'edited', 'late']) {
+    const { files, engine, delegate } = await fixture();
+    if (change === 'empty') files.set(overview, '');
+    else files.delete(overview);
+    const { draft } = await (await delegate.preview('outline')).decide('once', ['Work']);
+    const edited = files.get(overview)! + 'Manual note';
+    const trash = engine.trash;
+    engine.trash = async (...args) => {
+      assert.equal(change, 'late');
+      files.set(overview, edited);
+      return trash(...args);
+    };
+    if (change === 'edited') files.set(overview, edited);
+    if (change === 'empty') await delegate.undo(draft!);
+    else await assert.rejects(delegate.undo(draft!));
+    assert.equal(files.get(overview), change === 'empty' ? '' : edited);
   }
 });
 
