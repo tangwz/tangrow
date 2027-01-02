@@ -244,7 +244,9 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
       const after = await this.unsaved(file);
       if (after.view || after.disk !== state.content) throw new WriteConflict();
     }
-    if (!unchanged) {
+    // Native property writes normalize CRLF on undo. Keep those on the same atomic path as apply.
+    const crlf = /^---[ \t]*\r\n/u;
+    if (!unchanged && !crlf.test(state.view ? state.content : state.disk)) {
       await this.app.fileManager.processFrontMatter(file, update);
       return true;
     }
@@ -252,14 +254,16 @@ export class ObsidianEngineHost implements EngineHost, ValidationHost {
     // through `stringifyYaml`, body kept byte for byte) inside one atomic vault update that also checks the guard.
     let written = false;
     await this.app.vault.process(file, (content) => {
-      if (!unchanged(content) || this.views(file).some((view) => view.getViewData() !== content)) return content;
+      if ((unchanged && !unchanged(content)) || this.views(file).some((view) => view.getViewData() !== content)) return content;
       const info = getFrontMatterInfo(content);
       const fields: unknown = info.exists ? parseYaml(info.frontmatter) ?? {} : {};
       // Unreadable properties are never rewritten; the properties API refuses them too.
       if (!isRecord(fields)) throw new WriteConflict();
       update(fields);
       written = true;
-      return `---\n${stringifyYaml(fields)}---\n${info.exists ? content.slice(info.contentStart) : content}`;
+      const eol = info.exists && crlf.test(content) ? '\r\n' : '\n';
+      const yaml = stringifyYaml(fields).replace(/\r?\n/gu, eol);
+      return `---${eol}${yaml}---${eol}${info.exists ? content.slice(info.contentStart) : content}`;
     });
     return written;
   }
