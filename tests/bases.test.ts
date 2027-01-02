@@ -59,6 +59,23 @@ test('support README documents additive storage and body-task boundary', () => {
   for (const base of baseDefinitions(EN_SETTINGS)) assert.ok(readme.includes(base.filename));
 });
 
+test('generated guides explain purchase terms, license privacy and service continuity', () => {
+  const en = setupReadme(EN_SETTINGS);
+  const zh = setupReadme({ ...EN_SETTINGS, language: 'zh-CN' });
+  assert.match(en, /Start 24-hour trial/);
+  assert.match(en, /all local features, including future versions.*AI usage is billed by the provider/);
+  assert.match(en, /up to 3 devices.*at least once every 30 days/);
+  assert.match(en, /redemption code \(when activating\), a device digest, platform, plugin version, and lease/);
+  assert.match(en, /Never note content, file names, folders, tags, or usage statistics/);
+  assert.match(en, /until their lease expires.*needs no activation.*GitHub Releases/);
+  assert.match(zh, /开始 24 小时试用/);
+  assert.match(zh, /当前及以后所有版本的本地功能.*AI 的用量费用由你连接的服务商收取/);
+  assert.match(zh, /最多同时激活 3 台设备.*每 30 天内至少联网一次续期/);
+  assert.match(zh, /兑换码（仅激活时）、设备摘要、平台、插件版本和租约/);
+  assert.match(zh, /不包括笔记正文、文件名、目录、标签或使用统计/);
+  assert.match(zh, /租约到期前照常使用.*GitHub Releases.*不需要激活/);
+});
+
 const LEGACY_ENGLISH_HASHES: Record<string, string> = {
   'Tangrow Notes.base': '4225d665eee65a54b609fb0c1584cffb772cd7e1ae0b431af8f4ecfdc8c59004',
   'Tangrow Recent.base': '6eadcd0eb6e960b5e4ac641926cdeedb704f53160a24ef44091c97cf5f3a9c7f',
@@ -80,12 +97,17 @@ const LEGACY_ENGLISH_HASHES: Record<string, string> = {
 const CURRENT_ENGLISH_HASHES: Record<string, string> = {
   ...LEGACY_ENGLISH_HASHES,
   'Tangrow Inbox.base': 'c85d17a97cdeb6e632e79ce261ea5cdcee9d3cd0026beeb4df5a13658747be8b',
-  'README.md': 'bf84c6d0371517e048aeb5545cf878d9cfca163f82bfead7ca0fd7f8abbd08bd'
+  'README.md': 'ff1f09169d6563055343b7c59efe4ba71c415d4e08031929b414734bd5120e7c'
 };
 
 function sha256(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
+
+test('previous English and Chinese guides remain recognizable after the purchase update', () => {
+  assert.equal(sha256(legacySetupReadmes(LEGACY_EN_SETTINGS)[0]!), 'bf84c6d0371517e048aeb5545cf878d9cfca163f82bfead7ca0fd7f8abbd08bd');
+  assert.equal(sha256(legacySetupReadmes({ ...LEGACY_EN_SETTINGS, language: 'zh-CN' })[0]!), '4e2d39412b85a5f830665b0917677867bc6b45d12d0bfb6972eef56756c32ab6');
+});
 
 function knownVersions(settings: Settings): Map<string, string[]> {
   return new Map<string, string[]>([

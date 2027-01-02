@@ -197,22 +197,42 @@ export function upgradedBaseContent(definition: BaseDefinition, content: string,
   return matched === undefined || matched === definition.content ? undefined : definition.content;
 }
 
-/** The guide's privacy paragraph, current first. Earlier releases stay recognized as generated output. */
-const WORKING_LOCALLY = [
+/** Keep released paragraphs intact for managed-file matching, newest first. */
+const LEGACY_WORKING_LOCALLY = [
   'Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device. It sends only the redemption code (when activating), a device digest, platform, plugin version, and lease, never note content. Note content leaves this device only through AI features you turn on, which send it to the connection you choose: an API service or a local AI tool. flomo sync only brings your flomo memos into the vault. Obsidian Sync or your configured vault sync may still synchronize vault files.',
   'Tangrow needs no account, collects no analytics, and bundles no third-party artwork. The official build contacts the license service only to activate, renew, or release this device, and never sends note content. Note text goes to the Claude API only when you turn on instant suggestions and click an AI button. Obsidian Sync or your configured vault sync may still synchronize vault files.'
 ] as const;
 
 export function setupReadme(settings: Settings): string {
-  return readme(settings, WORKING_LOCALLY[0]);
+  return readme(settings, [
+    'Tangrow needs no account, collects no analytics, and bundles no third-party artwork. AI features you enable send note content to the connection you choose: an API service or a local AI tool. flomo sync only brings your flomo memos into the vault. Obsidian Sync or your configured vault sync may still synchronize vault files.',
+    '',
+    '## Trial and purchase',
+    '',
+    'On each device, the free trial begins only when you select “Start 24-hour trial”.',
+    '',
+    'One purchase covers all local features, including future versions. AI usage is billed by the provider you connect, through an API key or a local AI tool. Claudian is a separate plugin.',
+    '',
+    'A code covers up to 3 devices. Go online to activate and at least once every 30 days to renew.',
+    '',
+    'For help with a purchase, see Tangrow settings → Guide and purchase → Purchase channels.',
+    '',
+    '## License service and privacy',
+    '',
+    'The official build contacts the license service only to activate, renew, or release this device. What does it send?',
+    '',
+    'Only the redemption code (when activating), a device digest, platform, plugin version, and lease. Never note content, file names, folders, tags, or usage statistics.',
+    '',
+    'During an outage, activated devices keep working until their lease expires. If the service shuts down for good, an official build that needs no activation will be published on GitHub Releases.'
+  ]);
 }
 
 /** Earlier released versions of the generated guide, newest first. */
 export function legacySetupReadmes(settings: Settings): string[] {
-  return WORKING_LOCALLY.slice(1).map((paragraph) => readme(settings, paragraph));
+  return LEGACY_WORKING_LOCALLY.map((paragraph) => readme(settings, [paragraph]));
 }
 
-function readme(settings: Settings, workingLocally: string): string {
+function readme(settings: Settings, guidance: string[]): string {
   const definitions = baseDefinitions(settings);
   const t = (source: string, values: Record<string, string> = {}): string => translate(settings.language, source, values);
   return [
@@ -242,7 +262,7 @@ function readme(settings: Settings, workingLocally: string): string {
     '',
     t('## Working locally'),
     '',
-    t(workingLocally),
+    ...guidance.map((line) => t(line)),
     ''
   ].join('\n');
 }
