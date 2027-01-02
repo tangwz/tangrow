@@ -5,6 +5,7 @@ import type { TaskCard } from '../../engine/task-review';
 import type { TaskCards } from '../host';
 import type { FollowUps } from '../follow-up';
 import { button, note } from './controls';
+import { briefUndo } from './brief-undo';
 import type { Translate } from './labels';
 
 export function planText(t: Translate, path: string, line: number, from: string | undefined, day: string | undefined, due?: string) {
@@ -45,6 +46,7 @@ interface ReceiptState {
   announced?: TaskCard['tomorrow'];
   views: WeakMap<HTMLElement, TaskCard['tomorrow']>;
   pending: number;
+  progress?: HTMLElement[];
 }
 
 const receipts = new WeakMap<TaskCards, Map<string, ReceiptState>>();
@@ -82,7 +84,17 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
 export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement, detail?: DetailTask) {
   const { tomorrow, id, undoable } = entry;
   const state = observeReceipt(tasks, entry, status, t);
-  if (tomorrow !== 'confirmed' || entry.state === 'undoing') {
+  if (tomorrow === 'confirmed' && entry.state === 'undoing') {
+    // The stored checkpoint also survives a failed readback and a restart.
+    if (state.pending) (state.progress ??= []).push(note(card, t('Undo in progress')));
+    else {
+      const warning = note(card, failure(t, 'unverified'));
+      if (!state.announced) warning.setAttribute('role', 'alert');
+      state.announced = tomorrow;
+    }
+    return;
+  }
+  if (tomorrow !== 'confirmed') {
     const edited = !undoable && entry.edits[0]?.change;
     const message = failure(t, tomorrow);
     const warning = note(card, edited ? edited.target + ' · ' + t('Line {line} · {title}', { line: (detail?.line ?? edited.line) + 1, title: message }) : message);
@@ -107,6 +119,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
       note(card, failure(t, 'changed')).setAttribute('role', 'alert');
       return;
     }
+    const owner = briefUndo(status);
     if (status) status.textContent = '';
     let result: UndoResult | undefined;
     state.pending++;
@@ -114,7 +127,13 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     catch { /* A rejected undo has no confirmed counts. */ }
     finally { state.pending--; }
     const updated = tasks.list().find(c => c.id === id);
+    const unverified = updated?.state === 'undoing' && updated.tomorrow === 'confirmed';
+    if (!state.pending) {
+      if (unverified) for (const progress of state.progress ?? []) progress.textContent = failure(t, 'unverified');
+      state.progress = undefined;
+    }
     state.announced = updated?.tomorrow;
+    if (owner && owner !== briefUndo(status)) return;
     card.empty();
     if (updated) tomorrowReceipt(card, t, tasks, updated, status, detail);
     if (result) {
@@ -122,12 +141,21 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
       if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
       return;
     }
+    if (unverified) {
+      if (status) status.textContent = failure(t, 'unverified');
+      return;
+    }
     // Planning failures keep their alert. A previous conflict is not this attempt's result.
     const reason = updated?.tomorrow;
     if (reason && reason !== 'confirmed' && !undoOutcome(reason)) return;
-    const message = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline ? failure(t, 'expired')
+    const expired = reason === 'expired' || entry.deadline && Date.now() >= entry.deadline;
+    const message = expired ? failure(t, 'expired')
       : conflict(reason) ? t('Action failed. Check the task and try again.') : failure(t, 'unavailable');
     if (status) status.textContent = message;
+    if (expired && owner) {
+      owner.expired = message;
+      owner.render();
+    }
     if (reason === 'expired' || reason === 'unavailable') return;
     const warning = note(card, message);
     if (!status) warning.setAttribute('role', 'alert');

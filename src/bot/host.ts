@@ -62,6 +62,7 @@ export interface TaskCards {
     saved?: (id: string) => void): Promise<void>;
   review(id: string): Promise<void>;
   apply(id: string, selected: Set<string>): Promise<{
+    changeSetId: string;
     summary: { done: string[]; paused: Array<{ id: string; reason: string }> };
   }>;
   dismiss(id: string): Promise<void>;
