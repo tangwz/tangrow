@@ -340,6 +340,44 @@ test('citation retry preserves the date and original question, not the rejected 
   assert.doesNotMatch(request, /REJECTED/);
 });
 
+test('changing the clock does not change a factual citation retry or supply an event date', async () => {
+  for (const goal of ['What was the peak and when did it occur?', '峰值是多少，具体发生时间是什么？']) {
+    const requests = [];
+    for (const today of ['2026-12-30', '2025-04-17']) {
+      const f = fixture();
+      f.scope.selected = [agenda];
+      f.input.goal = goal;
+      f.input.today = today;
+      f.files.set(agenda, 'Peak: 19.');
+      const miss = look(search('absent'));
+      const result = await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }),
+        { action: 'finish', complete: true, blocks: [
+          { text: 'Peak: 19 on ' + today, evidence: [{ note: 'N1', quote: 'Peak: 19.' }] }
+        ] });
+      assert.equal(result.error, 'invalid-output');
+      assert.ok(f.history[3]!.includes(goal));
+      assert.ok(!f.history[3]!.includes(today));
+      requests.push(f.history[3]);
+    }
+    assert.equal(requests[0], requests[1]);
+  }
+});
+
+test('relative requests retain the calendar reference and real note dates survive factual retries', async () => {
+  for (const goal of ['明天到期的是哪项？', '下周有哪些安排？', 'Which tasks are overdue?', 'What is due in 3 days?', 'When is B due?']) {
+    const f = fixture();
+    f.scope.selected = [agenda];
+    f.input.goal = goal;
+    const text = 'B: 2026-12-27';
+    f.files.set(agenda, text);
+    const miss = look(search('absent'));
+    const result = await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }),
+      { action: 'finish', complete: true, blocks: [{ text, evidence: [{ note: 'N1', quote: text }] }] });
+    assert.equal(f.history[3]!.startsWith('Today is 2026-12-26.'), goal !== 'When is B due?');
+    assert.equal(result.blocks[0]?.evidence[0]?.quote, text);
+  }
+});
+
 test('citation retry ignores ordered list markers, not decimals or unsupported durations', async () => {
   const evidence = [{ note: 'N1', quote: 'Plan B takes 19 days.' }];
   const text = '1. Plan B takes 19 days.\n  2) 19 days.';

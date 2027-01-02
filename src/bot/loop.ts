@@ -4,7 +4,7 @@ import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
-import { retryPrompt, validateRetry } from './citation-retry';
+import { needsCalendarReference, retryPrompt, validateRetry } from './citation-retry';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
 
@@ -225,7 +225,8 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
     const tools = new ReadTools(access, input.cache ?? new SearchCache());
     let pending = await tools.initial(input.confirmed, input.onLongRules);
     if (input.taskData) pending.push({ label: 'Task line', text: input.taskData, fragments: [], suspicious: suspiciousTask(input.taskData) });
-    const request = 'Today is ' + input.today + '.\nUser request:\n' + input.goal + '\n';
+    const question = 'User request:\n' + input.goal + '\n';
+    const request = 'Today is ' + input.today + '.\n' + question;
     const messages: EngineMessage[] = [{ role: 'user', content: request + dataMessage(pending, input.locale) }];
     const limit = input.preparation ? 6 : MAX_STEPS;
     const system = systemPrompt(input.locale, limit) + (input.taskData ? [
@@ -320,7 +321,7 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
           const context = dataContext(tools.citationExcerpts(), input.locale);
           retryGuidance = system + '\n' + context.notice;
           messages.splice(0, messages.length,
-            { role: 'user', content: request + context.content },
+            { role: 'user', content: (needsCalendarReference(input.goal) ? request : question) + context.content },
             { role: 'user', content: retryPrompt[input.locale] });
         }
         continue;

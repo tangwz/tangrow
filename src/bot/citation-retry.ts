@@ -7,6 +7,15 @@ export const retryPrompt = {
   en: 'The previous citations did not match the note text. Answer the original question again with action="finish", calls=[]. Support each claim with an exact quote from the body, without titles or IDs. State any unsupported part first, set complete=false and identify the gap in missing.'
 };
 
+// The lookup clock can be mistaken for a date in the note on a body-only retry.
+export function needsCalendarReference(goal: string) {
+  return /今天|今日|今晚|今早|昨[天日晚]|明[天日早晚]|[前后後]天|[去今明]年|最近|近期|近来|目前|现在|現在|至今|过期|逾期|即将|还剩|還剩/u.test(goal)
+    || /(?:上|下|本|这|這|近|[过過]去的?|未[来來]|接下来)[\d一二三四五六七八九十两]*[个個]?(?:天|日|周|週|星期|月|季度|年)/u.test(goal)
+    || /(?:天|周|週|个月|年)[前后後]|(?:周|週|星期)[一二三四五六日天]/u.test(goal)
+    || /\b(?:today|tonight|tomorrow|yesterday|now|recent(?:ly)?|current(?:ly)?|upcoming|overdue|ago|so far|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(goal)
+    || /\b(?:last|this|next|past|previous|in|within)\s+(?:(?:\d+|a|an|one|two|three|few)\s+)?(?:days?|weeks?|months?|quarters?|years?|weekend|morning|evening|afternoon)\b/i.test(goal);
+}
+
 const compact = (text: string) => text.toLowerCase().replace(/\s+/gu, '');
 const instructions = Object.values(retryPrompt).flatMap(prompt => prompt.split(/[.。；，,]/u)).map(compact).filter(Boolean);
 
