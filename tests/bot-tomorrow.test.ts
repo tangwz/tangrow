@@ -284,15 +284,85 @@ test('the runtime serializes two windows, publishes one undo receipt and only ve
   assert.equal(review.list().at(-1)?.undoable, true);
 });
 
-function renderReceipt(runs: EngineRuns, f: ReturnType<typeof fixture>) {
-  const runtime = new EngineRuntime(f.deps);
+function renderReceipt(runs: EngineRuns, f: ReturnType<typeof fixture>, status?: HTMLElement) {
+  const runtime = new EngineRuntime({ ...f.deps, persist: async () => { f.state.disk = runtime.activeRuns(); } });
   runtime.load(runs);
+  f.host.saveRecord = record => runtime.saveRecord(record);
   const root = new ViewElement();
   renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), {
     ...taskReview(runtime, f.host, () => true), undo: (id: string) => runtime.undo(id)
-  } as unknown as TaskCards);
+  } as unknown as TaskCards, undefined, undefined, undefined, status);
   return root;
 }
+
+test('revoking access to a displayed tomorrow receipt announces the change without note details or replay', async () => {
+  const f = fixture();
+  await f.write();
+  const runtime = new EngineRuntime(f.deps);
+  runtime.load(f.reload());
+  let revoked = false;
+  const tasks = taskReview(runtime, f.host, target => !revoked || target !== path) as unknown as TaskCards;
+  const render = (status: ViewElement) => {
+    const root = new ViewElement();
+    renderTaskCards(root as unknown as HTMLElement, translator(() => 'en'), tasks, undefined, undefined, undefined, status as unknown as HTMLElement);
+    return root;
+  };
+  const status = new ViewElement();
+  assert.match(render(status).text, /Undo within/);
+  const message = 'Cannot verify the saved note and access. Check for unsaved edits or a change in permissions.';
+  for (let i = 0; i < 2; i++) {
+    revoked = true;
+    const hidden = render(status);
+    assert.equal(status.text, message);
+    assert.equal(hidden.text, message);
+    assert.deepEqual(hidden.querySelectorAll('button'), []);
+    status.textContent = '';
+    render(status);
+    assert.equal(status.text, '');
+    const reopened = new ViewElement();
+    render(reopened);
+    assert.equal(reopened.text, '');
+    revoked = false;
+    assert.match(render(status).text, /Undo within/);
+  }
+});
+
+test('undo from a saved tomorrow receipt announces only the engine-confirmed outcome', async () => {
+  for (const changed of [false, true]) {
+    const f = fixture();
+    await f.write();
+    const status = new ViewElement();
+    const root = renderReceipt(f.reload(), f, status as unknown as HTMLElement);
+    assert.equal(status.text, '');
+    const edited = after.replace(day, '2027-01-12');
+    if (changed) f.state.text = edited;
+    root.querySelectorAll('button')[0]!.click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(status.text, changed ? 'Changes undone: 0. Skipped: 1. This task has changed. Undo left it untouched.' : 'Changes undone: 1. Skipped: 0.');
+    assert.equal(f.state.text, changed ? edited : before);
+  }
+});
+
+test('a failed retry after manual rescheduling does not repeat the saved conflict counts', async t => {
+  const f = fixture();
+  t.mock.method(Date, 'now', () => f.state.now);
+  await f.write();
+  const status = new ViewElement();
+  const root = renderReceipt(f.reload(), f, status as unknown as HTMLElement);
+  const edited = after.replace(day, '2027-01-12');
+  f.state.text = edited;
+  const undo = async () => {
+    root.querySelectorAll('button')[0]!.click();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await undo();
+  assert.match(status.text, /Skipped: 1/);
+  const save = t.mock.method(f.host, 'saveRecord', async () => { throw Error('full'); });
+  await undo();
+  assert.equal(save.mock.callCount(), 1);
+  assert.equal(status.text, 'Action failed. Check the task and try again.');
+  assert.equal(f.state.text, edited);
+});
 
 test('after refresh the receipt identifies the exact change and offers undo, with no approval action', async () => {
   const f = fixture();

@@ -7,9 +7,7 @@ import { describeError } from '../i18n';
 import type { Locale } from '../types';
 import { SidebarUI, icon } from '../ui';
 import type { ApplySummary, UndoSummary } from './apply';
-import { initialSelection, insertionPreview, linkage, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
-import { readManagedBlock } from './managed-block';
-import { readWikiReceipt } from './wiki-receipt';
+import { initialSelection, insertionPreview, linkage, newNoteText, reviewItems, selectionScale, toggleSelection, type InsertionPreview, type ReviewItem } from './review-model';
 import type { EngineRuntime } from './runtime';
 import type { StoredChangeSet, StoredProposal } from './runs';
 import type { Change, ChangeKind, DropReason, EngineHost, PauseReason } from './types';
@@ -665,9 +663,7 @@ export class TangrowEngineReview extends ItemView {
   private renderPreview(row: HTMLElement, change: Change): void {
     if (change.kind === 'create-note') {
       const body = row.createEl('pre', { cls: 'tangrow-engine-diff' });
-      const block = change.fields.tangrow_kind === 'wiki' ? readManagedBlock(change.body) : null;
-      const preview = block ? `${change.body.slice(0, block.start)}${readWikiReceipt(block.content).content}${change.body.slice(block.end)}` : change.body;
-      body.createSpan({ cls: 'tangrow-engine-diff-added', text: preview.trim() || this.ui.t('(empty note)') });
+      body.createSpan({ cls: 'tangrow-engine-diff-added', text: newNoteText(change).trim() || this.ui.t('(empty note)') });
       return;
     }
     if (change.kind === 'set-property' || change.kind === 'mark-processed') {

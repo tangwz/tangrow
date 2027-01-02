@@ -42,6 +42,7 @@ export function setupCheckout(panel, shownPrice) {
     resume.hidden = true;
     resume.onclick = null;
     get("buy").hidden = true;
+    get("guide").hidden = true;
   }
 
   function reset() {
@@ -121,6 +122,7 @@ export function setupCheckout(panel, shownPrice) {
     get("order").textContent = view.id ? text("order") + " " + view.id : "";
     if (view.state === "closed") showOffer(null);
     show(view.state);
+    get("guide").hidden = view.state !== "sent";
     if (view.state === "available" || view.state === "retry") {
       showOffer(view.price);
       if (purchase.hidden) return show("closed");

@@ -4,7 +4,7 @@ import type { TaskCards } from '../host';
 import { button, check, note } from './controls';
 import type { Translate } from './labels';
 import { identicalResults, taskDiff, taskPosition } from './task-diff';
-import { tomorrowReceipt } from './tomorrow';
+import { tomorrowReceipt, undoMessage } from './tomorrow';
 export { taskActions } from './task-picker';
 
 export class TaskCardState {
@@ -87,7 +87,7 @@ interface CardContext {
 function renderCard(parent: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, state: TaskCardState,
   context: CardContext, read?: ConflictReader) {
   const card = parent.createDiv({ cls: 'tangrow-bot-card' });
-  if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry);
+  if (entry.tomorrow) return tomorrowReceipt(card, t, tasks, entry, context.status);
   let generation = 0;
   function hide() {
     generation++;
@@ -239,9 +239,8 @@ function fillCard(parent: HTMLElement, card: HTMLElement, t: Translate, tasks: T
   }
   if (undoable) {
     const undo = button(actions, t('Undo'), () => report(undo, async () => {
-      const { undone, skipped } = await tasks.undo(id);
-      return { result: id, message: t('Changes undone: {undone}. Skipped: {skipped}.',
-        { undone: undone.length, skipped: skipped.length }) };
+      const result = await tasks.undo(id);
+      return { result: id, message: undoMessage(t, result) };
     }));
     undo.setAttribute('data-tangrow-task-result', id);
     if (status && group) {

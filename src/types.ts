@@ -197,7 +197,12 @@ export interface Snapshot {
 }
 export interface SidebarHost {
   assignmentTag?(): string;
-  assistantEntry?(): { taskHints?(expanded?: Pick<TaskItem, 'path' | 'line'>): Map<string, string>; today?(): { label: string; open(): Promise<void> } | undefined; label: string; detail: string; icon: string; open(): Promise<void> } | undefined;
+  assistantEntry?(): {
+    taskStatus?(parent: HTMLElement): HTMLElement;
+    taskHints?(expanded?: Pick<TaskItem, 'path' | 'line'>): Map<string, string>;
+    today?(): { label: string; open(): Promise<void> } | undefined;
+    label: string; detail: string; icon: string; open(): Promise<void>;
+  } | undefined;
   app: App;
   access: import('./access').Access;
   requireAccess(): boolean;
@@ -237,7 +242,7 @@ export interface SidebarHost {
   addProjectTask(projectNotePath: string, title: string): Promise<void>;
   completeTask(path: string, line: number, expectedLabel?: string): Promise<void>;
   taskViewData(): TaskViewData;
-  taskActions?(parent: HTMLElement, item: TaskLineRef & { path: string }): void;
+  taskActions?(parent: HTMLElement, item: TaskLineRef & { path: string }, actionStatus?: HTMLElement): void;
   editTask(path: string, ref: TaskLineRef, edit: TaskEdit): Promise<TaskEditResult>;
   openTasks(options?: { tag?: string }): Promise<void>;
   /** Tags of capture notes (`captures`) or of all included notes (`all`). */

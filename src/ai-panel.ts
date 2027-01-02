@@ -12,7 +12,7 @@ import { REPORT_SECTION_LABELS, reportMarkdown, type RunReport } from './engine/
 import type { ChatTurn } from './chat-conversation';
 import { chatSourceLabels, matchesSearch, noteName as sessionNoteName, orderSessions, type ChatSession, type RunSpec } from './chat-sessions';
 import type { ChatAnchor } from './chat-store';
-import { changeDetail, type ChatRun, type RunChangeLine, type RunChangeSet, type RunResult } from './chat-runs';
+import { changeDetail, proposedText, type ChatRun, type RunChangeLine, type RunChangeSet, type RunResult } from './chat-runs';
 import { commandAction, filterCommands, findCommand, suggestCommand, suggestedActions, TEXT_TASKS, type PanelCommand } from './ai-commands';
 import { renderChatTurn, renderSafeReply, turnElapsed } from './ai-chat-view';
 import { estimateTokens } from './engine/context';
@@ -678,8 +678,15 @@ export class AiPanel {
       line('✓', this.t(READ_ONLY_TASKS.has(run.task) ? 'Done{took} · the model found nothing to report' : 'Done{took} · the model suggested no changes', { took }), 'done');
       return;
     }
-    line('✓', this.t('Done{took}', { took }), 'done');
+    // "Done" alone reads as if the notes had changed already (docs/AI-WORKSPACE.md 3.6).
+    line('✓', this.t(this.unwritten(run) ? 'Draft ready{took} · changes not written yet' : 'Done{took}', { took }), 'done');
     if (run.proposalId) this.renderProposal(block, run);
+  }
+
+  /** The run's proposal still has changes to confirm, and nothing from it was written so far. */
+  private unwritten(run: ChatRun): boolean {
+    const stored = run.proposalId ? this.host.engine.proposal(run.proposalId) : undefined;
+    return !!stored?.proposal.changes.length && !this.host.engine.expired(stored) && !run.outcome?.sets.length;
   }
 
   /**
@@ -836,6 +843,8 @@ export class AiPanel {
     const selected = this.checked(stored, items);
     const scale = selectionScale(stored.proposal.changes, new Set(present));
     area.createDiv({ cls: 'tangrow-ai-scale', text: this.t('Create {created} · modify {modified}', { created: scale.created, modified: scale.modified }) });
+    // Organizing uses the default connection, which may differ from the model shown under the input.
+    if (run.service) area.createDiv({ cls: 'tangrow-muted tangrow-ai-note', text: this.t('Service: {service}', { service: run.service }) });
     const list = area.createDiv({ cls: 'tangrow-ai-changes' });
     let judging = false;
     for (const item of items) {
@@ -869,6 +878,9 @@ export class AiPanel {
     box.addEventListener('change', () => toggle(box.checked));
     const detail = changeDetail(item.change);
     this.renderChangeLine(row, { id: item.change.id, kind: item.change.kind, target: item.change.target, ...(detail ? { detail } : {}), ...(item.change.reason ? { reason: item.change.reason } : {}) }, item.suspicious, notes);
+    const text = proposedText(item.change);
+    // Beside the label, so selecting the text does not toggle the checkbox.
+    if (text) list.createDiv({ cls: 'tangrow-ai-change-body', text: text.more ? `${text.text}\n${this.t('… The rest is in Review in full.')}` : text.text });
   }
 
   private renderChangeLine(row: HTMLElement, change: RunChangeLine, suspicious: boolean, notes: readonly string[] = []): void {

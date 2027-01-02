@@ -3,8 +3,8 @@ import type { Locale } from './types';
 import { icon, nameTooltipButton, type SidebarUI } from './ui';
 
 export function renderTaskActions(parent: HTMLElement, host: Pick<import('./types').SidebarHost, 'taskActions'>,
-  { path, line, label, status }: import('./task-lists').TaskItem) {
-  host.taskActions?.(parent, { path, line, label, status });
+  { path, line, label, status }: import('./task-lists').TaskItem, actionStatus?: HTMLElement) {
+  host.taskActions?.(parent, { path, line, label, status }, actionStatus);
 }
 
 interface TaskMetadataOptions {

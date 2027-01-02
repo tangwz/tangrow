@@ -48,6 +48,7 @@ export class TangrowTasks extends ItemView {
   private rowEls = new Map<string, { row: HTMLElement; text: HTMLElement; group: TaskGroup }>();
   /** The detail panel drawn last, removed when another row opens in place. */
   private detailEl: HTMLElement | null = null;
+  private actionStatus?: HTMLElement;
   private readonly writes = new Map<string, Promise<void>>();
   /**
    * Per row, the states (status and label) this view's own writes moved its task through, the version the last one
@@ -103,6 +104,7 @@ export class TangrowTasks extends ItemView {
     this.touched.clear();
     this.generation++;
     this.writes.clear();
+    this.actionStatus = undefined;
     this.contentEl.empty();
   }
 
@@ -210,7 +212,10 @@ export class TangrowTasks extends ItemView {
     const scroll = root.querySelector('.tangrow-tasks-main')?.scrollTop ?? 0;
     this.suggest?.dispose();
     this.suggest = undefined;
-    root.empty();
+    // Undo can finish after a vault refresh replaces the entire task list.
+    if (this.actionStatus) {
+      for (const child of Array.from(root.children)) if (child !== this.actionStatus) child.remove();
+    } else root.empty();
     const data = this.host.taskViewData();
     ownerBot: this.taskHints = this.host.assistantEntry?.()?.taskHints?.(
       this.expanded ? data.items.find(item => item.key === this.expanded) : undefined);
@@ -558,7 +563,10 @@ export class TangrowTasks extends ItemView {
     this.ui.button(actions, later ? 'Bring back from Later' : 'Move to Later', () => this.write(item, { kind: 'tag', tag: laterTag, present: !later }),
       { icon: later ? 'sun' : 'moon', disabled: !writable || !laterTag });
     this.ui.button(actions, 'Open in note', () => this.host.openNote(item.path, item.line), { icon: 'file-text', level: 'text' });
-    if (writable) renderTaskActions(detail, this.host, item);
+    if (writable) {
+      ownerBot: this.actionStatus ??= this.host.assistantEntry?.()?.taskStatus?.(this.contentEl);
+      renderTaskActions(detail, this.host, item, this.actionStatus);
+    }
     const tags = field('Tags');
     const laterKey = laterTag.normalize('NFC').toLowerCase();
     for (const tag of item.display.tags) {
