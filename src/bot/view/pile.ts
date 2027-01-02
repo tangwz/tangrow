@@ -68,11 +68,13 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       if (!pile.receipts.length) { if (!pile.error) line(t('No changes made.')); return; }
       const cards = pile.receipts.filter(row => row.kind === 'card');
       const filing = pile.receipts.find(row => row.kind === 'filing');
-      const values = { cards: cards.length, notes: filing?.count ?? 0 };
+      const remaining = cards.filter(row => row.state !== 'undone').length;
       if (pile.receipts.every(row => row.state === 'undone')) line(t('All changes undone.'));
-      else if (filing?.partialWrites) line(t('New cards: {cards}. Filing partially applied: {n} changes.', { cards: cards.length, n: filing.partialWrites }));
-      else
-        line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.', values));
+      else if (filing?.state === 'undone') line(t('New cards: {cards}. Filing undone.', { cards: remaining }));
+      else if (filing?.state === 'kept') line(t('New cards: {cards}. Some filing changes were kept.', { cards: remaining }));
+      else if (filing?.partialWrites) line(t('New cards: {cards}. Filing partially applied. Changes: {n}.', { cards: remaining, n: filing.partialWrites }));
+      else line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.',
+        { cards: remaining, notes: filing?.count ?? 0 }));
       const bar = actions();
       const see = button(bar, t('See details'), () => { details = !details; render(); });
       see.setAttribute('aria-expanded', String(details));

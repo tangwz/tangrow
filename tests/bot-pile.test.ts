@@ -210,6 +210,7 @@ test('a paused decision does not hide a written card or claim the whole review s
 
 test('partial filing shows the created note that undo removes even when marking failed', async () => {
   const { pile, host } = await setup();
+  await pile.decide(pile.current!, true);
   while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
   const filing = pile.current!;
   assert.equal(filing.kind, 'filing');
@@ -225,13 +226,19 @@ test('partial filing shows the created note that undo removes even when marking 
   assert.match(root.text, /Some changes are paused/);
   assert.match(root.text, /Created note: Work\/Budget.md/);
   assert.doesNotMatch(root.text, /Capture destinations \(0\)|Captures filed: 0|Inbox\/Idea|Draft text/);
-  root.querySelectorAll('.tangrow-bot-pile-row')[0]!.querySelectorAll('button')[0]!.click();
+  root.querySelectorAll('.tangrow-bot-pile-row')[1]!.querySelectorAll('button')[0]!.click();
   assert.ok(pile.busy);
   await new Promise<void>(resolve => {
     const stop = pile.subscribe(() => { if (!pile.busy) { stop(); resolve(); } });
   });
   assert.ok(!host.exists('Work/Budget.md'));
   assert.match(root.text, /Filing undone/);
+  assert.ok(host.exists('Cards/Limits.md'));
+  assert.match(root.text, /New cards: 1. Filing undone/);
+  assert.doesNotMatch(root.text, /Filing partially applied|All changes undone/);
+  const card = root.querySelectorAll('.tangrow-bot-pile-row')[0]!;
+  assert.match(card.text, /Cards\/Limits.md/);
+  assert.equal(card.querySelectorAll('button')[0]?.text, 'Undo');
   off();
 });
 
