@@ -259,7 +259,7 @@ Journal 视图可显示“当日创建的速记／卡片／稿件”，但必须
 <!-- tangrow:agent-property-table:start -->
 | 字段 | 约定 | 兼容与范围 |
 | --- | --- | --- |
-| `tangrow_kind` | 内容角色。 `capture` / `note` / `project` / `area` / `draft` / `card` / `hub` / `literature` / `clip` / `task` / `focus` / `habit` / `wiki` | 保留已有种类和未知值。`draft` 代表稿件，`wiki` 留给规划中的主题百科。 |
+| `tangrow_kind` | 内容角色。 `capture` / `note` / `project` / `area` / `draft` / `card` / `hub` / `literature` / `clip` / `task` / `focus` / `habit` / `activity` / `wiki` | 保留已有种类和未知值。`draft` 代表稿件，`wiki` 留给规划中的主题百科。 |
 | `tangrow_id` | 知识对象的稳定身份。新建知识对象及提炼产物采用 UUID。 | 旧对象可以缺少 ID 或沿用已有合法标识。ID 不参与笔记链接语法。 |
 | `created` | 创建时的 ISO 时间。 | 沿用已有字段，回顾、移动和角色变化都不刷新。 |
 | `tangrow_source` | 旧关联或处理速记时登记的单条来源链接。 | 只有带处理凭据等证据的旧数据才计作提炼来源。 |

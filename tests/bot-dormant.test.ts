@@ -1377,12 +1377,13 @@ test('a stored conversation with only a Bot answer can start over without adding
 test('unconfigured owner startup reads one vault marker and adds no work over the same build with the stub', async () => {
   const stub = await boot({ ...builds.buildOptions, define: builds.ownerBuildOptions!.define });
   const owner = await boot(builds.ownerBuildOptions!);
-  assert.deepEqual(stub.reads, []);
+  const activity = 'tangrow:editing-activity:v1';
+  assert.deepEqual(stub.reads, [activity]);
   assert.equal(stub.views.includes('tangrow-bot'), false);
   assert.equal(owner.views.filter(type => type === 'tangrow-bot').length, 1);
   assert.equal(owner.commands.get('open-assistant'), '打开糖果');
   assert.notEqual(stub.commands.get('open-assistant'), '打开糖果');
-  assert.deepEqual(owner.reads, ['tangrow-bot-v1']);
+  assert.deepEqual(owner.reads.filter(key => key !== activity), ['tangrow-bot-v1']);
   assert.deepEqual(owner.effects, stub.effects);
   assert.equal(owner.effects.filter(effect => /^(db:|request|save)/.test(effect)).length, 0);
 });

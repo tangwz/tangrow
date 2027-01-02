@@ -154,6 +154,8 @@ export interface ReportSnapshot {
   data: ReportData;
   records: ReportRecord[];
   activity: ActivitySummary;
+  /** Devices whose editing time is included. */
+  activityDevices?: number;
   generatedAt: number;
   quality: { unreadable: number; linksReady: boolean };
   cards?: CardReport;

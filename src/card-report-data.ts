@@ -255,7 +255,7 @@ export function groupWorkbenchMaterials(materials: readonly MaterialReportRow[],
   return [...known.values(), clippings, other].filter((group) => group.materials.length > 0);
 }
 
-const NON_MATERIAL_KINDS = new Set(['card', 'hub', 'wiki', 'draft', 'capture', 'project', 'task', 'focus', 'habit']);
+const NON_MATERIAL_KINDS = new Set(['card', 'hub', 'wiki', 'draft', 'capture', 'project', 'task', 'focus', 'habit', 'activity']);
 const JOURNAL_KINDS = new Set(['daily', 'weekly', 'monthly', 'quarterly', 'yearly']);
 
 export function materialReason(note: MetricNote & { knowledge?: { sources: readonly CardRelationship[] } },

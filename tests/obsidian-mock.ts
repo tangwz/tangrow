@@ -219,6 +219,7 @@ export class Keymap {
 }
 
 export function createMockApp() {
+  const localStorage = new Map<string, string>();
   const vault = new MockVault();
   const scope = new Scope();
   const keymap = new Keymap(scope);
@@ -329,7 +330,9 @@ export function createMockApp() {
       });
     }
   };
-  return { vault, workspace, metadataCache, fileManager, scope, keymap };
+  return {
+    loadLocalStorage: (key: string): unknown => JSON.parse(localStorage.get(key) ?? 'null'),
+    saveLocalStorage: (key: string, value: unknown): void => { if (value == null) localStorage.delete(key); else localStorage.set(key, JSON.stringify(value)); }, vault, workspace, metadataCache, fileManager, scope, keymap };
 }
 export type MockApp = ReturnType<typeof createMockApp>;
 

@@ -72,7 +72,7 @@ export interface WorkbenchProjectTaskSource extends TaskSummary {
   overviewLinks?: readonly string[];
 }
 
-const NON_OUTPUT_KINDS = new Set(['card', 'clip', 'literature', 'hub', 'topic', 'focus', 'habit']);
+const NON_OUTPUT_KINDS = new Set(['card', 'clip', 'literature', 'hub', 'topic', 'focus', 'habit', 'activity']);
 
 export type ProjectNoteProperty = 'tangrow_area' | 'tangrow_project_type';
 
