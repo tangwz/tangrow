@@ -130,6 +130,8 @@ function preparedDrafts(bot: Bot, page: BriefPage) {
 export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   parent.empty();
   const status = taskStatus(parent);
+  const header = parent.createDiv();
+  let todayLog: HTMLButtonElement | undefined;
   const briefs = bot.briefs;
   let clearExpiry: (() => void) | undefined;
   let expanded = false;
@@ -222,22 +224,24 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     previous = state;
     clearExpiry?.();
     clearExpiry = receipt?.undoable ? scheduleTaskExpiry(parent, [receipt], render) : undefined;
-    for (const child of Array.from(parent.children)) if (child !== status) child.remove();
-    parent.createEl('h3', { text: t('Results') });
+    // The task index can hide the brief for one paint without changing log access.
+    if (!approved || !connected || !bot.grants?.log || (!pending && !page)) todayLog = undefined;
+    for (const child of Array.from(parent.children)) if (child !== status && child !== header && child !== todayLog) child.remove();
+    header.empty();
+    header.createEl('h3', { text: t('Results') });
     if (!approved || !connected) {
       note(parent, t('Review access before preparing a brief.'));
       button(parent, t('Manage read access'), consent);
       return;
     }
-    lastAnswer(parent, bot.followUps, t, receipt, status);
-    if (loading || pending) {
-      note(parent, t('Loading the task index…')).setAttribute('role', 'status');
-    }
-    if (expiryWarning) note(parent, expiryWarning);
+    lastAnswer(header, bot.followUps, t, receipt, status);
+    if (loading || pending) note(header, t('Loading the task index…')).setAttribute('role', 'status');
+    if (expiryWarning) note(header, expiryWarning);
     if (loading || pending) return;
     if (page && drafts) {
       queueMicrotask(seen);
-      if (bot.grants?.log) button(parent, t('Open today’s log'), async () => {
+      if (bot.grants?.log) todayLog ??= button(parent, t('Open today’s log'), async () => {
+        if (disposed || !todayLog || !bot.grants?.log || !briefs.approved || !bot.authorized()) return;
         if (!await bot.openLog().catch(() => false)) note(parent, t('No log available today.'));
       });
       parent.createEl('h4', { text: t('Today’s brief · {count} overdue', { count: page.overdue }) });
