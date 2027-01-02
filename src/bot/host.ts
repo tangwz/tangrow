@@ -46,7 +46,9 @@ export interface TaskCards {
   completeProject?(target: string, consent: string, saved?: (id: string) => void): Promise<void>;
   manualRows(): Array<Omit<TaskEditRequest, 'edit'>>;
   /** Every task line in readable notes, finished ones included, to spot identical lines before submitting. */
-  taskLines?(): Array<{ path: string; line: number; original: string }>;
+  taskLines?(path?: string): Array<{ path: string; line: number; original: string }>;
+  /** Compare a previously readable snapshot without exposing excluded content. Undefined while reindexing. */
+  taskSnapshot?(path: string): (() => boolean | undefined) | undefined;
   manualBatch(requests: readonly TaskEditRequest[]): Promise<void>;
   submitBatch(requests: readonly TaskEditRequest[], consent: string): Promise<string>;
   discardPending(): Promise<void>;
