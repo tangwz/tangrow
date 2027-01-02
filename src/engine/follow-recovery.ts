@@ -13,10 +13,10 @@ const files = new WeakMap<StoredChangeSet, () => boolean>();
 
 // Pin the live object per operation. Sync can recreate the note between clicks.
 export function bindTomorrowFile(entry: StoredChangeSet, host: EngineHost) {
-  const path = entry.record.changes[0]!.target;
-  const file = host.taskFile?.(path);
-  const sameFile = () => !!file && file === host.taskFile?.(path);
-  files.set(entry, sameFile);
+  const target = () => entry.record.changes[0]!.target;
+  const file = host.taskFile?.(target());
+  const sameFile = () => !!file && file === host.taskFile?.(target());
+  if (file) files.set(entry, sameFile);
   return sameFile;
 }
 
@@ -57,6 +57,22 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
   const file = host.taskFile?.(path);
   const replacement = tomorrowLine(original, day);
   if (!file || !Number.isFinite(file.stat.ctime) || !replacement) return 'unchanged';
+  // A fresh button can outlive the last visible receipt. Check the staged intent
+  // inside the engine queue, even if another edit moved this unique task line.
+  const pending = runs.changeSets.filter(entry => {
+    const { record } = entry;
+    if (!record.followUp) return false;
+    const change = record.changes[0];
+    return change?.kind === 'edit-task' && change.target === path
+      && (record.state === 'applying' || (record.followUp.issue === 'unverified' && record.items[change.id]?.status === 'paused'))
+      && change.replacement === replacement && entry.device === deps.device();
+  });
+  // Missing at load is not evidence of replacement. Pin the first available file.
+  if (pending.some(entry => {
+    const change = entry.record.changes[0];
+    return change?.kind === 'edit-task' && change.original === original
+      && (files.get(entry) ?? bindTomorrowFile(entry, host))();
+  })) return 'unverified';
   const created = file.stat.ctime;
   const inspected = await host.readForWrite?.(path).catch(() => undefined);
   const before = inspected?.content;
@@ -77,9 +93,19 @@ export async function planTomorrow(deps: EngineRuntimeDeps, runs: EngineRuns, re
   record.items[change.id] = { status: 'writing', before: prior, predicted: revisionOf(host, next)! };
   const entry: StoredChangeSet = { source: 'bot', device: deps.device(), proposalId, record: structuredClone(record) };
   const sameFile = bindTomorrowFile(entry, host);
+  // Retire old claims on the same output in the intent checkpoint. Otherwise a
+  // restart could mistake this write for proof of an earlier interrupted one.
+  const retired = pending.map(previous => {
+    const saved = previous.record;
+    previous.record = structuredClone(saved);
+    previous.record.followUp!.issue = 'unavailable';
+    finish(previous.record, false);
+    return { previous, saved };
+  });
   runs.changeSets.push(entry);
   try { await deps.persist('bot'); }
   catch {
+    for (const { previous, saved } of retired) previous.record = saved;
     runs.changeSets.splice(runs.changeSets.indexOf(entry), 1);
     return 'unchanged';
   }
@@ -144,7 +170,8 @@ export async function verifyTomorrow(entry: StoredChangeSet, host: EngineHost) {
   const change = record.changes[0], proof = record.followUp;
   if (!proof || change?.kind !== 'edit-task' || !['applying', 'undoing'].includes(record.state)) return false;
   if (host.taskReady?.(change) === 'busy') return false;
-  const sameFile = bindTomorrowFile(entry, host);
+  // A deferred check follows renames but must not adopt a replacement at the old path.
+  const sameFile = files.get(entry) ?? bindTomorrowFile(entry, host);
   const read = sameFile() && await host.readForWrite?.(change.target).catch(() => undefined);
   if (!read || read.fromEditor || read.content === null || !await confirmed(host, change.target, read.content, sameFile).catch(() => false)) return false;
   const matched = digest(read.content) === proof.expected;

@@ -347,11 +347,12 @@ export class EngineRuntime {
     ownerBot: if (entry.source === 'bot') {
       const current = this.runs.changeSets.find(e => e.record.id === entry.record.id && e.source === 'bot');
       if (!current || !this.ownDevice(current)) return false;
+      const now = this.deps.now();
+      if (!canUndo(current.record, now)) return false;
       if (current.record.followUp && (current.record.state !== 'applied' || this.history?.readable === false
         || !bindTomorrowFile(current, this.deps.host)())) return false;
-      const now = this.deps.now();
-      return canUndo(current.record, now) && (current.record.state === 'undoing' && !this.verifyOnly?.(current.record.id)
-        || taskWindowOpen(current.record, now));
+      return current.record.state === 'undoing' && !this.verifyOnly?.(current.record.id)
+        || taskWindowOpen(current.record, now);
     }
     return this.ownDevice(entry) && canUndo(entry.record, this.deps.now());
   }

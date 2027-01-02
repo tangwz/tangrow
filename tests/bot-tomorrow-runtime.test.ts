@@ -5,7 +5,8 @@ import { EngineRuntime, type EngineRuntimeDeps } from '../src/engine/runtime';
 import { revisionOfParts } from '../src/engine/revision';
 import { emptyRuns } from '../src/engine/runs';
 import { taskReview } from '../src/engine/task-review';
-import type { TaskCards } from '../src/bot/host';
+import type { Follow, FollowUps } from '../src/bot/follow-up';
+import type { BotHost, TaskCards } from '../src/bot/host';
 import { tomorrowReceipt } from '../src/bot/view/tomorrow';
 import { translator } from '../src/bot/view/labels';
 import { ViewElement } from './fixtures/bot-view';
@@ -59,6 +60,122 @@ function setup() {
   const undo = () => engine.undo(state.disk.changeSets[0]!.record.id);
   return { state, host, engine, click, card, undo, reload: () => engine.load(structuredClone(state.disk)) };
 }
+
+test('a confirmed refusal allows a manual retry and undo after unlocking', async () => {
+  const { state, click, undo, card } = setup();
+  state.failRead = true;
+  assert.equal(await click(), 'unchanged');
+  assert.equal(await click(), 'unchanged');
+  assert.equal(state.disk.changeSets.length, 0);
+  state.failRead = false;
+  assert.equal(await click(), 'applied');
+  assert.equal(card().undoable, true);
+  await undo();
+  assert.equal(state.text, raw);
+});
+
+test('an uncertain tomorrow write cannot be staged again, even after another task or recovery', async () => {
+  const { state, host, engine, reload } = setup();
+  const other = '- [ ] Another task';
+  state.text += '\r\n' + other;
+  const plan = (original = line, index = 3) => engine.planTomorrow({
+    ...request, original, line: index, revision: revisionOfParts(null, state.text, state.text)
+  }, () => true);
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await plan(), 'unverified');
+  host.replace = replace;
+  assert.equal(await plan(), 'unverified');
+  assert.equal(state.disk.changeSets.length, 1);
+  assert.equal(state.writes, 0);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  assert.equal(await plan(other, 4), 'applied');
+  assert.equal(await plan(), 'unverified');
+  state.text = state.text.replace(line, '\r\n' + line);
+  reload();
+  await engine.recover();
+  assert.equal(await plan(line, 4), 'unverified');
+  assert.equal(state.disk.changeSets.length, 2);
+  assert.equal(state.writes, 1);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  state.file = structuredClone(state.file);
+  assert.equal(engine.undoable(state.disk.changeSets[0]!), false);
+  assert.equal(await plan(line, 4), 'applied');
+});
+
+for (const recovered of [false, true]) {
+  test('an unresolved tomorrow edit follows a rename · recovered: ' + recovered, async () => {
+    const { engine, host, state, click, reload } = setup();
+    const replace = host.replace;
+    host.replace = async () => { throw Error('Disconnected'); };
+    assert.equal(await click(), 'unverified');
+    host.replace = replace;
+    if (recovered) {
+      reload();
+      await engine.recover();
+    }
+    state.path = 'Work/New.md';
+    await engine.renamed(path, state.path);
+    assert.equal(await engine.planTomorrow({ ...request, path: state.path }, () => true), 'unverified');
+    assert.equal(state.disk.changeSets.length, 1);
+    assert.equal(state.writes, 0);
+  });
+}
+
+test('deferred verification cannot transfer an unresolved edit to a replacement file', async () => {
+  const { engine, host, state, click, reload } = setup();
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await click(), 'unverified');
+  host.replace = replace;
+  reload();
+  state.busy = true;
+  await engine.recover();
+  state.file = structuredClone(state.file);
+  state.busy = false;
+  engine.wakeTasks?.();
+  await engine.whenIdle();
+  const old = state.disk.changeSets[0]!.record.id;
+  state.saving = () => { throw Error('Storage full'); };
+  assert.equal(await click(), 'unchanged');
+  assert.equal(engine.changeSet(old)?.record.state, 'applying');
+  state.saving = () => {};
+  assert.equal(await click(), 'applied');
+  assert.equal(state.writes, 1);
+  const fresh = state.disk.changeSets[1]!.record.id;
+  reload();
+  await engine.recover();
+  assert.deepEqual(engine.changeSets().filter(entry => engine.undoable(entry)).map(entry => entry.record.id), [fresh]);
+  await assert.rejects(engine.undo(old));
+  assert.equal(state.text, raw.replace(line, planned));
+  assert.equal((await engine.undo(fresh)).undone.length, 1);
+  assert.equal(state.text, raw);
+  reload();
+  await engine.recover();
+  assert.equal(await click(), 'applied');
+});
+
+test('an absent file at load cannot bypass an unresolved edit before recovery wakes', async () => {
+  const { engine, host, state, click, reload, undo } = setup();
+  const replace = host.replace;
+  host.replace = async () => { throw Error('Disconnected'); };
+  assert.equal(await click(), 'unverified');
+  host.replace = replace;
+  state.exists = false;
+  reload();
+  state.busy = true;
+  await engine.recover();
+  state.busy = false;
+  state.exists = true;
+  assert.equal(await click(), 'unverified');
+  reload();
+  await engine.recover();
+  assert.equal(await click(), 'unverified');
+  assert.equal(state.disk.changeSets.length, 1);
+  await assert.rejects(undo());
+  assert.equal(state.writes, 0);
+  assert.equal(state.text, raw);
+});
 
 test('raw snapshot includes YAML, and the queued click owns a copy of its request', async () => {
   const { engine, state, click } = setup();
@@ -478,3 +595,48 @@ test('the saved intent and recovered result have the same opaque receipt without
   assert.equal(card().state, 'applied');
   assert.equal(state.writes, 1);
 });
+
+for (const fault of ['read denied', 'lost reply', 'failed verification']) {
+  test('tomorrow detail stays bound to the attempted file · ' + fault, async () => {
+    const { FollowActions } = await import('../src/bot/follow-action');
+    const { detailAnswer } = await import('../src/bot/view/tomorrow');
+    const { engine, state, host, card } = setup();
+    state.failRead = fault === 'read denied';
+    state.lost = fault === 'lost reply';
+    if (fault === 'failed verification') host.saveTask = async () => false;
+    const actions = new FollowActions();
+    const bot = {
+      followFile: () => ({ file: state.file, revision: revisionOfParts(null, state.text, state.text) }),
+      note: () => ({ revision: 'a' })
+    } as unknown as BotHost;
+    const tasks = {
+      planTomorrow: engine.planTomorrow, list: () => [card()].filter(Boolean),
+      taskLines: () => [{ path, line: 3, original: state.text.split('\n').at(-1)! }]
+    } as unknown as TaskCards;
+    const row = { path, line: 3, raw: line, id: 'r' } as Follow;
+    const click = actions.capture(bot, tasks, row, tomorrow, () => true, () => {})!;
+    const render = () => {
+      const root = new ViewElement();
+      const item = { path, line: 3, status: ' ', label: state.text.split('\n').at(-1)!.slice(6) };
+      detailAnswer(root as unknown as HTMLElement, { actions, tasks } as FollowUps,
+        translator(() => 'en'), item);
+      return root.text;
+    };
+    assert.equal(await click(), state.failRead ? 'unchanged' : 'unverified');
+    assert.equal(state.text, state.failRead ? raw : raw.replace(line, planned));
+    const warning = state.failRead ? /The plan was not changed/u : /Could not confirm the change/u;
+    assert.match(render(), warning);
+    assert.match(render(), warning);
+    assert.doesNotMatch(render(), /Undo|Task edit result/u);
+    if (!state.failRead) {
+      const repeat = actions.capture(bot, tasks, row, tomorrow, () => true, () => {})!;
+      assert.equal(await repeat(), 'unverified');
+      assert.equal(state.disk.changeSets.length, 1);
+      assert.match(render(), warning);
+      assert.doesNotMatch(render(), /not changed|Undo/u);
+    }
+    state.file = structuredClone(state.file);
+    assert.equal(render(), '');
+    assert.equal(state.writes, state.failRead ? 0 : 1);
+  });
+}

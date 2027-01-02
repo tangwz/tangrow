@@ -17,7 +17,7 @@ export function planText(t: Translate, path: string, line: number, from: string 
 export function failure(t: Translate, result: TaskCard['tomorrow']) {
   switch (result) {
     case 'history': return t('Tangrow could not read your organizing history. Organizing and Bot are paused. Your records are preserved. Reload Tangrow after syncing or updating the plugin.');
-    case 'unchanged': return t('The plan was not changed. Check the task, unsaved edits and access.');
+    case 'unchanged': return t('The plan was not changed. Check the task, unsaved edits and access, then try again.');
     case 'changed': return t('This task has changed. Undo left it untouched.');
     case 'duplicate': return t('More than one task matches. Nothing was undone.');
     case 'expired': return t('The 7-day undo period has expired.');
@@ -218,12 +218,27 @@ function matchesDetail(tasks: TaskCards, edit: DetailEdit | undefined, item: Det
   return rows.length === 1 && rows[0]!.line === item.line && rows[0]!.original === current;
 }
 
-export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask, status?: HTMLElement) {
+export function detailAnswer(parent: HTMLElement, service: FollowUps, t: Translate, item: DetailTask,
+  status?: HTMLElement, error?: HTMLElement) {
   const tasks = service.tasks;
   const entry = service.actions.receipt(tasks);
   const shown = status && shownDetails.get(status);
   if (status) shownDetails.delete(status);
   if (!tasks) return;
+  // A rejected write may have no receipt, and a paused edit never installed its replacement.
+  const last = service.actions.last;
+  if (last?.failed && last.result !== 'applied') {
+    const failed = last.failed();
+    if (!failed || failed.path !== item.path || failed.line !== item.line) return;
+    const rows = tasks.taskLines?.(item.path).filter(row => row.path === item.path
+      && (row.original === failed.original || row.original === failed.replacement));
+    if (rows?.length !== 1 || rows[0]!.line !== item.line) return;
+    const match = TASK_LINE.exec(rows[0]!.original);
+    if (match && match[2] === item.status && match[4] === item.label) {
+      (error ?? note(parent, '')).textContent = failure(t, last.result);
+    }
+    return;
+  }
   const same = shown && shown.item.path === item.path && shown.item.line === item.line
     && shown.item.status === item.status && shown.item.label === item.label;
   if (!entry) {

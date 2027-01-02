@@ -173,6 +173,7 @@ export function followCard(parent: HTMLElement, service: FollowUps, row: Follow,
         note(history, [event.day, label, event.value].filter(Boolean).join(' · '));
       }
     }
+    return error;
   }
-  render(row);
+  return render(row);
 }

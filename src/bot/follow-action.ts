@@ -16,7 +16,12 @@ export async function reviewTask(tasks: TaskCards | undefined, { path, line, raw
 
 export class FollowActions {
   private acting = new Set<string>();
-  last?: { result: TomorrowResult; id?: string; row: string };
+  last?: {
+    result: TomorrowResult;
+    id?: string;
+    row: string;
+    failed?: () => { path: string; line: number; original: string; replacement?: string } | undefined;
+  };
 
   receipt(tasks?: TaskCards) {
     const id = this.last?.id;
@@ -27,7 +32,8 @@ export class FollowActions {
   capture(host: BotHost, tasks: TaskCards | undefined, row: Follow, day: string, current: () => boolean, refresh: () => void, trial?: Trial) {
     const { path, line, raw: original } = row;
     const send = tasks?.planTomorrow;
-    if (!send || !tomorrowLine(original, day)) return;
+    const replacement = tomorrowLine(original, day);
+    if (!send || !replacement) return;
     const shown = host.followFile?.(path);
     const version = host.note(path)?.revision;
     const valid = () => {
@@ -55,7 +61,12 @@ export class FollowActions {
         }
       } catch { result = 'unverified'; }
       finally { this.acting.delete(row.id); }
-      this.last = { result, id, row: row.id };
+      // Readback can fail after the write, so pin the file, not its pre-write revision.
+      const failed = result === 'applied' ? undefined : () => {
+        if (!shown || host.followFile?.(path)?.file !== shown.file) return;
+        return { path, line, original, replacement: result === 'unchanged' ? undefined : replacement };
+      };
+      this.last = { result, id, row: row.id, failed };
       refresh();
       return result;
     };

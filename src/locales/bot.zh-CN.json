@@ -205,7 +205,7 @@
   "Checking the task line…": "正在核对任务原行…",
   "Cannot verify this task. Check the note and access.": "暂时无法核对这条任务，请检查笔记和授权。",
   "Could not confirm the change. Check the note before trying again.": "无法确认改动是否已写入，请先核对笔记。",
-  "The plan was not changed. Check the task, unsaved edits and access.": "未改计划日期，请核对任务、未保存的编辑和授权。",
+  "The plan was not changed. Check the task, unsaved edits and access, then try again.": "未改计划日期，请核对任务、未保存的编辑和授权后重试。",
   "This task has changed. Undo left it untouched.": "这条任务已被修改，撤销时保留了你的改动。",
   "More than one task matches. Nothing was undone.": "有多条相同的任务，无法确定是哪一条，未撤销。",
   "Undo within 7 days on this device.": "7 天内可在本机撤销。",

@@ -172,9 +172,9 @@ export function registerTab(host: ViewHost, bot: Bot) {
       const first = !disposed && bot.relays?.firstFor().find(f => f.row.path === item.path && f.row.line === item.line);
       if (first) firstCard(parent, bot.relays, first, t, true);
       const follow = !disposed && bot.followUps?.find(item);
-      if (follow) followCard(parent, bot.followUps, follow, t, true,
-        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined, undefined, actionStatus);
-      if (!disposed && bot.followUps) detailAnswer(parent, bot.followUps, t, item, actionStatus);
+      const error = follow ? followCard(parent, bot.followUps, follow, t, true,
+        bot.delegate?.enabled ? (target, goal) => this.delegateTask(target, undefined, goal) : undefined, undefined, actionStatus) : undefined;
+      if (!disposed && bot.followUps) detailAnswer(parent, bot.followUps, t, item, actionStatus, error);
       if (disposed || !host.tasks || !bot.questions.ready()) return;
       taskActions(parent, t, host.tasks, item, later);
       if (!bot.delegate?.enabled) return;
