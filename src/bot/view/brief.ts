@@ -12,7 +12,7 @@ import { localNotes, readyAt, unfinishedBrief } from './brief-status';
 import { evidence } from './evidence';
 import { firstCard } from './first';
 import { followCard, projectCard, type FirstAction } from './follow-up';
-import { lastAnswer, taskStatus } from './tomorrow';
+import { briefAnswer, taskStatus } from './tomorrow';
 import { scheduleTaskExpiry } from './tasks';
 import type { Bot } from '../entry';
 import { button, note } from './controls';
@@ -130,6 +130,7 @@ function preparedDrafts(bot: Bot, page: BriefPage) {
 export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: () => void, prepare: boolean, openMemory?: (day: string) => void, first?: FirstAction) {
   parent.empty();
   const status = taskStatus(parent);
+  const { heading, answer, update } = briefAnswer(parent, bot.followUps, t, status);
   const header = parent.createDiv();
   let todayLog: ReturnType<typeof todayLogButton> | undefined;
   const briefs = bot.briefs;
@@ -228,15 +229,14 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
     previous = state;
     clearExpiry?.();
     clearExpiry = receipt?.undoable ? scheduleTaskExpiry(parent, [receipt], render) : undefined;
-    for (const child of Array.from(parent.children)) if (child !== status && child !== header && child !== todayLog?.log) child.remove();
+    for (const child of Array.from(parent.children)) if (child !== status && child !== heading && child !== answer && child !== header && child !== todayLog?.log) child.remove();
     header.empty();
-    header.createEl('h3', { text: t('Results') });
+    update(approved && connected, receipt);
     if (!approved || !connected) {
       note(parent, t('Review access before preparing a brief.'));
       button(parent, t('Manage read access'), consent);
       return;
     }
-    lastAnswer(header, bot.followUps, t, receipt, status);
     if (loading || pending) note(header, t('Loading the task index…')).setAttribute('role', 'status');
     if (expiryWarning) note(header, expiryWarning);
     if (loading || pending) return;
@@ -279,7 +279,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
             const details = card.createEl('details');
             details.createEl('summary', { text: t('Follow-up') });
             details.addEventListener('toggle', () => {
-              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t, false, first, undefined, status);
+              if (details.open && details.childElementCount === 1) followCard(details, bot.followUps, match, t, false, first, undefined, status, heading);
             });
           }
           if (task.planToday) note(card, t('Suggested for today'));
@@ -323,7 +323,7 @@ export function results(parent: HTMLElement, bot: Bot, t: Translate, consent: ()
       let shown = 0;
       const more = button(list, t('Show more follow-ups'), () => append());
       function append() {
-        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t, false, first, undefined, status);
+        for (const item of extra.slice(shown, shown + 5)) followCard(list, bot.followUps, item, t, false, first, undefined, status, heading);
         shown += 5;
         list.appendChild(more);
         more.hidden = shown >= extra.length;

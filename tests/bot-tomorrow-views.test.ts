@@ -18,6 +18,11 @@ const next = () => new Promise<void>(resolve => setImmediate(resolve));
 const element = (view: ViewElement) => view as unknown as HTMLElement;
 const buttons = (view: ViewElement, label: string) => view.querySelectorAll('button').filter(b => b.text === label);
 
+function mockFocus(root: ViewElement, doc: { activeElement: ViewElement | null }, ctx: import('node:test').TestContext) {
+  for (const node of root.all()) Object.assign(node, { ownerDocument: doc, contains: (el: ViewElement) => node.all().includes(el) });
+  ctx.mock.method(ViewElement.prototype, 'focus', function (this: ViewElement) { doc.activeElement = this; });
+}
+
 test('task detail restores its own tomorrow receipt after redraw and reopening, without transferring it to another task', async () => {
   const { registerTab } = await import('../src/bot/view');
   const change = { target: 'Work.md', line: 3, original: '- [ ] Read ⏳ 2026-12-01', replacement: '- [ ] Read ⏳ 2026-12-26' };
@@ -334,6 +339,7 @@ for (const source of ['main', 'brief']) for (const outcome of [
     const ui = { tasks, setIcon() {} } as unknown as ViewHost;
     const main = new ViewElement();
     const brief = Object.assign(new ViewElement(), { ownerDocument: Object.assign(new EventTarget(), {
+      activeElement: null as ViewElement | null,
       defaultView: { setTimeout, clearTimeout, IntersectionObserver: class { observe() {} disconnect() {} } } }) });
     const mountThread = (root: ViewElement) => new QuestionView(element(root), ui, questions, t, navigate, navigate, undefined, navigate,
       undefined, undefined, follow);
@@ -362,10 +368,16 @@ for (const source of ['main', 'brief']) for (const outcome of [
       const details = brief.querySelectorAll('details')[0]!;
       Object.assign(details, { open: true }).dispatchEvent(new Event('toggle'));
       const clicked = source === 'main' ? main : brief;
-      buttons(clicked, 'Do it tomorrow')[0]!.click();
+      const plan = buttons(clicked, 'Do it tomorrow')[0]!;
+      if (clicked === brief) {
+        mockFocus(brief, brief.ownerDocument, ctx);
+        plan.focus();
+      }
+      plan.click();
       await next();
       refresh();
       assert.equal(clicks, 1);
+      if (clicked === brief) assert.ok(brief.ownerDocument.activeElement === brief.querySelectorAll('h3')[0]);
       for (const view of [main, brief]) {
         const text = applied ? 'Undo within 7 days on this device.' : 'The plan was not changed.';
         assert.equal(view.text.split(text).length - 1, 1, view.text);
@@ -462,6 +474,57 @@ for (const source of ['main', 'brief']) for (const outcome of [
       }
       assert.equal(navigated, false);
     } finally { page.destroy(); thread.destroy(); }
+  });
+}
+
+for (const outcome of ['restored', 'changed', 'moved focus'] as const) {
+  test('brief keeps Undo through metadata refresh and respects focus during undo · ' + outcome, async ctx => {
+    const doc = Object.assign(new EventTarget(), { activeElement: null as ViewElement | null,
+      defaultView: { IntersectionObserver: class { observe() {} disconnect() {} } } });
+    const root = Object.assign(new ViewElement(), { ownerDocument: doc });
+    const actions = new FollowActions();
+    actions.last = { id: 'a', row: 'row', result: 'applied' };
+    let attempted = false;
+    const elsewhere = new ViewElement('input');
+    const change = { target: 'Work.md', line: 0, original: '- [ ] Read ⏳ 2026-12-25', replacement: '- [ ] Read ⏳ 2026-12-26' };
+    const tasks = {
+      list: () => [{ id: 'a', state: attempted && outcome !== 'changed' ? 'undone' : 'applied',
+        tomorrow: attempted && outcome === 'changed' ? 'changed' : 'confirmed', undoable: !attempted || outcome === 'changed',
+        edits: [{ change, restored: attempted && outcome !== 'changed' }] }],
+      async undo(id: string) {
+        assert.equal(id, 'a');
+        if (outcome === 'moved focus') elsewhere.focus();
+        await next();
+        attempted = true;
+        page.render();
+        return outcome === 'changed' ? { undone: [], skipped: [id] } : { undone: [id], skipped: [] };
+      }
+    };
+    let loading = false;
+    const briefs = Object.assign(new EventTarget(), { approved: true, active: true, restore: async () => {}, page: () => undefined });
+    const bot = { briefs, followUps: { actions, tasks, highlights: [], projects: [] },
+      authorized: () => true, preview: () => ({ loading }) } as unknown as Bot;
+    const page = results(element(root), bot, t, () => {}, false);
+    ctx.after(() => page.destroy());
+    await next();
+    const undo = buttons(root, 'Undo')[0]!;
+    mockFocus(root, doc, ctx);
+    undo.focus();
+    loading = true;
+    page.render();
+    assert.ok(doc.activeElement === buttons(root, 'Undo')[0], 'focus should still be on the live Undo');
+    doc.activeElement.click();
+    await next();
+    assert.ok(attempted);
+    loading = false;
+    page.render();
+    if (outcome === 'moved focus') return assert.equal(doc.activeElement, elsewhere);
+    assert.ok(root.all().includes(doc.activeElement));
+    assert.match(doc.activeElement.text, outcome === 'changed' ? /This task has changed/ : /Undo result/);
+    briefs.approved = false;
+    page.render();
+    assert.equal(doc.activeElement, root.querySelectorAll('h3')[0]);
+    assert.doesNotMatch(root.text, /Work\.md/);
   });
 }
 

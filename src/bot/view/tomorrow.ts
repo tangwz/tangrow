@@ -81,7 +81,7 @@ export function undoMessage(t: Translate, result: UndoResult, reason?: TaskCard[
   return result.skipped.length && conflict(reason) ? counts + ' ' + failure(t, reason) : counts;
 }
 
-export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement, detail?: DetailTask) {
+export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCards, entry: TaskCard, status?: HTMLElement, detail?: DetailTask, focusTarget?: HTMLElement) {
   const { tomorrow, id, undoable } = entry;
   const state = observeReceipt(tasks, entry, status, t);
   if (tomorrow === 'confirmed' && entry.state === 'undoing') {
@@ -113,6 +113,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
   if (!undoable) return;
   const undo = button(card, t('Undo'), async () => {
     if (undo.disabled || card.isConnected === false) return;
+    if (undo.ownerDocument?.activeElement === undo) focusTarget?.focus({ preventScroll: true });
     undo.disabled = true;
     if (detail && !matchesDetail(tasks, entry.edits[0], detail)) {
       card.empty();
@@ -135,7 +136,7 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
     state.announced = updated?.tomorrow;
     if (owner && owner !== briefUndo(status)) return;
     card.empty();
-    if (updated) tomorrowReceipt(card, t, tasks, updated, status, detail);
+    if (updated) tomorrowReceipt(card, t, tasks, updated, status, detail, focusTarget);
     if (result) {
       if (status) status.textContent = undoMessage(t, result, updated?.tomorrow);
       if (!updated) note(card, failure(t, 'unavailable')).setAttribute('role', 'alert');
@@ -163,10 +164,34 @@ export function tomorrowReceipt(card: HTMLElement, t: Translate, tasks: TaskCard
 }
 
 // A vault change can unmount the question before the click finishes.
-export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement) {
+export function lastAnswer(parent: HTMLElement, service: FollowUps, t: Translate, entry?: TaskCard, status?: HTMLElement, focusTarget?: HTMLElement) {
   const last = service.actions?.last;
-  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent));
+  if (entry && service.tasks) tomorrowReceipt(parent.createDiv({ cls: 'tangrow-bot-card' }), t, service.tasks, entry, status ?? taskStatus(parent), undefined, focusTarget);
   else if (last && last.result !== 'applied' && !last.id) note(parent, failure(t, last.result)).setAttribute('role', 'alert');
+}
+
+// Index changes repaint the brief independently of the current receipt.
+export function briefAnswer(parent: HTMLElement, service: FollowUps, t: Translate, status: HTMLElement) {
+  const heading = parent.createEl('h3', { text: t('Results'), attr: { tabindex: '-1' } });
+  const answer = parent.createDiv({ attr: { tabindex: '-1', role: 'group' } });
+  const doc = parent.ownerDocument;
+  let previous: string | undefined;
+  let id: string | undefined;
+  function update(allowed: boolean, receipt?: TaskCard) {
+    const state = allowed ? JSON.stringify([service.actions?.last, receipt]) : '';
+    if (state === previous) return;
+    const focused = id && doc.activeElement && answer.contains(doc.activeElement);
+    const same = receipt && receipt.id === id;
+    answer.empty();
+    if (allowed) lastAnswer(answer, service, t, receipt, status, answer);
+    answer.hidden = !answer.childElementCount;
+    answer.setAttribute('aria-label', t(receipt?.state === 'undone' ? 'Undo result' : 'Task edit result'));
+    previous = state;
+    id = receipt?.id;
+    if (focused && (!same || answer.hidden)) heading.focus({ preventScroll: true });
+    else if (focused && doc.activeElement !== answer) (answer.querySelector('button') ?? answer).focus({ preventScroll: true });
+  }
+  return { heading, answer, update };
 }
 
 type DetailTask = TaskLineRef & { path: string };
