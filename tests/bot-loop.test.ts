@@ -378,7 +378,7 @@ test('relative requests retain the calendar reference and real note dates surviv
   }
 });
 
-test('citation retry distinguishes a countdown across the due date from a current measurement', async () => {
+test('citation retry uses the clock for relative deadlines but not date lookup or measurements', async () => {
   async function request(goal: string, today: string) {
     const f = fixture();
     f.scope.selected = [agenda];
@@ -390,12 +390,25 @@ test('citation retry distinguishes a countdown across the due date from a curren
     await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }), finish({ note: 'N1', quote }));
     return f.history[3]!;
   }
-  for (const goal of ['B 距離到期還有幾天？', '离 B 到期还有多久？', '四天后哪些任务到期？',
-    'How many days until B is due?', 'How long before B is due?', 'What is due in four days?', 'What is due in twenty-one days?']) {
+  const relative = [
+    'B 距離到期還有幾天？', '离 B 到期还有多久？', '四天后哪些任务到期？',
+    '哪些任务已经到期？', '哪些任務已經到期？', 'B 到期了吗？', '哪些還沒到期？', '哪些任务即将截止？',
+    'B 是否已过截止日期？', '哪些任務快到期？', '哪些任务逾期了？', '哪些任务尚未到期？',
+    'How many days until B is due?', 'How long before B is due?', 'What is due in four days?', 'What is due in twenty-one days?',
+    'Which tasks are past due as of the current date?', 'Which tasks are past due?', 'What is the current date?',
+    'Is B due yet?', 'Which tasks are due soon?', 'Which tasks are not yet due?', 'Has the deadline passed?',
+    'Which tasks have expired?', 'Which deadlines are approaching?', 'Is B overdue?'
+  ];
+  for (const goal of relative) {
     assert.match(await request(goal, '2026-12-26'), /^Today is 2026-12-26\./, goal);
     assert.match(await request(goal, '2026-12-28'), /^Today is 2026-12-28\./, goal);
   }
-  for (const goal of ['What was the peak current?', 'What current did B draw?', '峰值电流是多少？']) {
+  const factual = [
+    'What was the peak current?', 'What current did B draw?', 'What was the current density?', 'What caused the ocean current?',
+    'What was the failure due to?', 'Was the spike due to retries?', 'When is B due?', 'What is the due date for B?', 'What date is B due?',
+    '峰值电流是多少？', '峰值发生在什么时间？', 'B 的到期日是哪天？', 'B 什么时候到期？', '列出任务的截止日期。'
+  ];
+  for (const goal of factual) {
     assert.equal(await request(goal, '2026-12-26'), await request(goal, '2026-12-28'), goal);
   }
 });
