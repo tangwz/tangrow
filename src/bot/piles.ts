@@ -2,7 +2,7 @@ import { briefLock, otherBrief } from './brief-plan';
 import { exclusionReason } from '../engine/context';
 import { revisionOfParts } from '../engine/revision';
 import type { BotHost, PilePort, DecisionResult } from './host';
-import { Pile, type Decision, type Prepared, type Receipt } from './pile';
+import { Pile, type Decision, type PileLog, type Prepared, type Receipt } from './pile';
 import { candidates, permitted, pilePlan, prepare, reservedTargets, takeBack } from './pile-preparation';
 import { dayKey } from '../model';
 import type { Briefs } from './briefs';
@@ -12,7 +12,6 @@ import { consume, discover, pressure, renameQueued, waitingDrafts, type Queue } 
 import { budget } from './budget';
 import { readBatches, saveBatches, stageBatches } from './storage/piles';
 
-type Log = Omit<Decision, 'edits'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
 export interface Batch {
   id: string;
   day: string;
@@ -21,7 +20,7 @@ export interface Batch {
   attempted: string[];
   complete: boolean;
   prepared: Prepared[];
-  log: Log[];
+  log: PileLog[];
   archived?: Receipt[];
 }
 const week = 7 * 86400000;
@@ -114,19 +113,26 @@ export class Piles extends EventTarget {
     await saveBatches(this.host, all, allowed, versions, queue);
   }
 
-  private async decide(port: PilePort, batch: Batch, decision: Decision) {
+  private async decide(port: PilePort, batch: Batch, decision: Decision): Promise<DecisionResult> {
     const epoch = schedule(this.host).epoch;
     const { proposalId, item, selected, edits } = decision;
     if (!this.valid(batch, port)) throw new Error('Access changed.');
     const all = await this.read();
     const current = all.find(b => b.id === batch.id);
     const prepared = current?.prepared.find(p => p.proposal.id === proposalId);
-    if (!current || !prepared || !this.valid(current, port) || !permitted(this.host, prepared, port)
-      || current.log.some(l => l.proposalId === proposalId && l.item === item)) throw new Error('Stale decision.');
-    const cursor = this.restore(current, port).current;
+    if (!current || !prepared || !this.valid(current, port) || !permitted(this.host, prepared, port)) {
+      throw new Error('Stale decision.');
+    }
+    const pile = this.restore(current, port);
+    const previous = current.log.find(l => l.proposalId === proposalId && l.item === item);
+    if (pile.retryCheckpoint !== decision.retry || (previous && !decision.retry)) throw new Error('Stale decision.');
+    if (decision.retry && (!previous || previous !== current.log.at(-1) || previous.checkpoint !== decision.retry
+      || (selected.length && JSON.stringify(selected) !== JSON.stringify(previous.selected)))) throw new Error('Stale retry.');
+    const cursor = pile.current;
     if (!cursor || cursor.proposalId !== proposalId || (cursor.kind === 'card'
       ? item !== cursor.card.id || selected.some(id => id !== item) : item !== 'filing')) throw new Error('Stale review.');
-    const entry: Log = { proposalId, item, selected };
+    // A retry reuses the durable intent. Only an explicit skip replaces it.
+    const entry: PileLog = previous && selected.length ? previous : { proposalId, item, selected };
     if (selected.length) {
       for (const path of prepared.readPaths) {
         const note = await this.host.read(path);
@@ -134,16 +140,21 @@ export class Piles extends EventTarget {
         if (!note || exclusionReason(path, note.fields, port.exclusions())
           || (revision && revisionOfParts(note.fields, note.body, note.body) !== revision)) throw new Error('Source changed.');
       }
-      entry.checkpoint = crypto.randomUUID();
+      entry.checkpoint = decision.retry ?? crypto.randomUUID();
     }
-    current.log.push(entry);
-    await this.save(all, current, port);
+    if (entry !== previous) {
+      if (previous) current.log.pop();
+      current.log.push(entry);
+      await this.save(all, current, port);
+    }
     if (!entry.checkpoint) { batch.log = current.log; return null; }
-    entry.result = await port.apply({ prepared, selected, edits, checkpoint: entry.checkpoint,
+    entry.result = await port.apply({ prepared, selected, edits, checkpoint: entry.checkpoint, retry: !!decision.retry,
       valid: () => schedule(this.host).epoch === epoch && this.valid(current, port) && permitted(this.host, prepared, port) });
     await this.save(all, current, port);
     batch.log = current.log;
-    return entry.result;
+    if (entry.result.summary.done.length) return entry.result;
+    const receipt = port.checkpoint(entry.checkpoint);
+    return { ...entry.result, retryable: receipt?.proposalId === proposalId && receipt.result?.retryable };
   }
 
   private restore(batch: Batch, port: PilePort) {
@@ -155,7 +166,9 @@ export class Piles extends EventTarget {
         if (!valid()) throw new Error('Access changed.');
         const all = await this.read();
         const current = all.find(b => b.id === batch.id);
-        if (!current || this.restore(current, port).current?.proposalId !== proposalId) throw new Error('Stale skip.');
+        const restored = current && this.restore(current, port);
+        if (!current || restored?.current?.proposalId !== proposalId) throw new Error('Stale skip.');
+        if (restored.retryCheckpoint) current.log.pop();
         current.log.push({ proposalId, selected: [], item: '', skip: true });
         await this.save(all, current, port);
         batch.log = current.log;
@@ -177,16 +190,7 @@ export class Piles extends EventTarget {
         return result;
       })
     }, batch.archived);
-    if (batch.archived) return pile;
-    for (const entry of batch.log) {
-      if (entry.skip) { pile.skipUnavailable(entry.proposalId); continue; }
-      // An interrupted approval with no durable outcome is paused, never resent.
-      const receipt = entry.checkpoint && port.checkpoint(entry.checkpoint);
-      if (receipt && receipt.proposalId !== entry.proposalId) throw new Error('Checkpoint mismatch.');
-      const result = receipt ? receipt.result : entry.result ?? (entry.checkpoint
-        ? { changeSetId: entry.checkpoint, summary: { done: [], paused: entry.selected.map(id => ({ id })) } } : null);
-      pile.restore(entry, result, receipt && receipt.undo || entry.undo);
-    }
+    if (!batch.archived) pile.replay(batch.log, port);
     return pile;
   }
 

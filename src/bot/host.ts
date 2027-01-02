@@ -100,6 +100,7 @@ export interface ViewHost extends AppPort {
 export interface PendingApproval { id: string; created: number; count: number }
 
 export type DecisionResult = {
+  retryable?: boolean;
   changeSetId: string;
   summary: { done: string[]; paused: { id: string }[] };
 } | null;

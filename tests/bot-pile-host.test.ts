@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ViewElement } from './fixtures/bot-view';
+import { pileHistory } from '../src/engine/pile-approval';
 import { build } from 'esbuild';
 import { IDBFactory } from 'fake-indexeddb';
 import type { App } from 'obsidian';
@@ -11,6 +13,7 @@ import { changeSchedule } from '../src/bot/scheduler';
 
 const bundle = await build({
   stdin: { contents: `
+    export { mountPile } from './src/bot/view/pile';
     export { createMockApp } from './tests/obsidian-mock';
     export { EngineRuntime } from './src/engine/runtime';
     export { ObsidianEngineHost } from './src/engine/obsidian-host';
@@ -19,7 +22,7 @@ const bundle = await build({
   bundle: true, write: false, format: 'cjs', platform: 'node', alias: { obsidian: './tests/obsidian-mock.ts' },
   define: { __TANGROW_OWNER_BUILD__: 'true' }
 });
-const owner = { exports: {} as typeof import('./obsidian-mock') & typeof import('../src/engine/runtime')
+const owner = { exports: {} as typeof import('../src/bot/view/pile') & typeof import('./obsidian-mock') & typeof import('../src/engine/runtime')
   & typeof import('../src/engine/obsidian-host') & typeof import('../src/engine/background-organize') };
 new Function('module', bundle.outputFiles[0]!.text)(owner);
 
@@ -67,14 +70,7 @@ async function fixture(grant = true) {
     exists: path => engineHost.exists(path), resolveLink: (link, from) => engineHost.resolveLink(link, from),
     prepare: owner.exports.prepareBackgroundProposal,
     apply: input => runtime.applyPile(input),
-    checkpoint(id) {
-      const entry = runtime.changeSet(id);
-      if (entry) return { proposalId: entry.proposalId, result: { changeSetId: id,
-        summary: {
-          done: entry.record.changes.filter(c => entry.record.items[c.id]?.status === 'done').map(c => c.id),
-          paused: entry.record.changes.filter(c => entry.record.items[c.id]?.status === 'paused')
-        } } };
-    },
+    checkpoint: id => pileHistory(runtime).checkpoint(id),
     canUndo: id => !!runtime.changeSet(id) && runtime.undoable(runtime.changeSet(id)!),
     undo: id => { undone.push(id); return runtime.undo(id); }
   };
@@ -686,4 +682,118 @@ test('the current day receipt survives restart and moves off the main thread the
   assert.ok(b.piles.screens[0]?.pile.reviewed);
   assert.equal(f.sent.length, requests);
   b.stop();
+});
+
+for (const kind of ['card', 'filing'] as const) test(kind + ' write failure retries the same approved checkpoint after restart', async () => {
+  const f = await fixture();
+  const bot = await f.start();
+  const pile = bot.piles.screens[0]!.pile;
+  if (kind === 'filing') {
+    await pile.decide(pile.current!, true);
+    while (pile.current?.kind === 'card') await pile.decide(pile.current, false);
+  }
+  const item = pile.current!;
+  assert.equal(item.kind, kind);
+  if (item.kind === 'filing') pile.choose(item, item.rows[0]!, true);
+  const method = kind === 'card' ? 'create' : 'processFrontMatter';
+  const original = f.engineHost[method];
+  f.engineHost[method] = async () => { throw new Error('Locked'); };
+  const attempts: string[] = [];
+  const apply = f.port.apply;
+  f.port.apply = input => { attempts.push(input.checkpoint); return apply(input); };
+  const before = await f.engineHost.read('Inbox/Idea.md');
+  await pile.decide(item, true, item.kind === 'card' ? [{ id: item.card.id, body: 'My rewrite' }] : []);
+  assert.equal(pile.current, item);
+  assert.equal(pile.retryCheckpoint, attempts[0]);
+  assert.equal(await f.engineHost.read('Inbox/Idea.md'), before);
+  assert.equal(pile.receipts.length, kind === 'card' ? 0 : 1);
+  bot.stop();
+  Object.assign(f.engineHost, { [method]: original });
+  f.restart();
+  const restored = (await f.start()).piles.screens[0]!.pile;
+  assert.equal(restored.retryCheckpoint, attempts[0]);
+  assert.equal(attempts.length, 1);
+  const root = Object.assign(new ViewElement(), { ownerDocument: { activeElement: null } });
+  const create = root.createDiv.bind(root);
+  root.createDiv = options => {
+    const box = create(options);
+    return Object.assign(box, { contains: (node: ViewElement) => box.all().includes(node) });
+  };
+  const release = owner.exports.mountPile(root as unknown as HTMLElement, restored, () => 'zh-CN', true);
+  const retry = root.querySelectorAll('button').find(button => button.text === '重试');
+  assert.ok(retry);
+  retry.click();
+  retry.click();
+  await f.drain();
+  assert.doesNotMatch(root.text, /重试/u);
+  release();
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+  assert.equal(restored.retryCheckpoint, undefined);
+  assert.equal(restored.receipts.at(-1)?.id, attempts[0]);
+  assert.equal(f.sent.length, 2);
+  if (kind === 'card') assert.match((await f.engineHost.read('Cards/Alpha.md'))!, /My rewrite/u);
+  else assert.match((await f.engineHost.read('Inbox/Idea.md'))!, /tangrow_processed_at/u);
+});
+
+test('retry rejects stale approvals and changed sources; skip advances durably without writing', async () => {
+  const f = await fixture();
+  const a = await f.start();
+  const b = await f.start();
+  const pile = a.piles.screens[0]!.pile;
+  const stale = b.piles.screens[0]!.pile;
+  let writes = 0;
+  f.engineHost.create = async () => { writes++; throw new Error('Locked'); };
+  await pile.decide(pile.current!, true);
+  await stale.decide(stale.current!, true);
+  assert.equal(stale.error, 'decision');
+  assert.equal(writes, 1);
+  const checkpoint = pile.retryCheckpoint;
+  assert.ok(checkpoint);
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.retryCheckpoint, checkpoint);
+  assert.equal(writes, 2);
+  const path = 'Inbox/Idea.md';
+  await f.engineHost.replace(path, (await f.engineHost.read(path))!, 'Changed');
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.error, 'decision');
+  assert.equal(writes, 2);
+  await pile.decide(pile.current!, false);
+  a.stop(); b.stop();
+  f.restart();
+  const restored = (await f.start()).piles.screens[0]!.pile;
+  assert.equal(restored.position, 2);
+  assert.equal(restored.retryCheckpoint, undefined);
+  assert.equal(restored.receipts.length, 0);
+});
+
+test('a write that landed before the host threw is never offered for retry', async () => {
+  const f = await fixture();
+  const pile = (await f.start()).piles.screens[0]!.pile;
+  const create = f.engineHost.create.bind(f.engineHost);
+  f.engineHost.create = async (...args) => { await create(...args); throw new Error('After write'); };
+  await pile.decide(pile.current!, true);
+  assert.equal(pile.position, 2);
+  assert.equal(pile.retryCheckpoint, undefined);
+  assert.equal(pile.receipts.length, 1);
+  assert.ok(await f.engineHost.read('Cards/Alpha.md'));
+});
+
+test('retry rechecks the target and consent before writing', async () => {
+  for (const mode of ['conflict', 'revoked']) {
+    const f = await fixture();
+    const pile = (await f.start()).piles.screens[0]!.pile;
+    const create = f.engineHost.create;
+    f.engineHost.create = async () => { throw new Error('Locked'); };
+    await pile.decide(pile.current!, true);
+    assert.ok(pile.retryCheckpoint);
+    f.engineHost.create = create;
+    const path = 'Cards/Alpha.md';
+    if (mode === 'conflict') f.app.vault.seedFile(path, 'Manual');
+    else f.intercept(() => f.local.clear());
+    await pile.decide(pile.current!, true);
+    assert.equal(await f.engineHost.read(path), mode === 'conflict' ? 'Manual' : null);
+    assert.equal(pile.receipts.length, 0);
+    if (mode === 'conflict') assert.equal(pile.retryCheckpoint, undefined);
+    else assert.equal(pile.available, false);
+  }
 });

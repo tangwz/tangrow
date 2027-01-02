@@ -92,6 +92,14 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
         }
         if (cards.length) line(t('An undone card must be drafted again.'));
       }
+    } else if (pile.retryCheckpoint) {
+      if (!pile.busy && !pile.error) status.textContent = t('Write paused. Check file permissions and locks, then retry the confirmed changes.');
+      line(t('Item {n} of {total}', { n: pile.position, total: pile.total }));
+      if (item.kind === 'card') line(t('Create in {path}', { path: item.card.target }));
+      else for (const row of item.rows) if (row.checked) line(row.path);
+      const bar = actions();
+      button(bar, t('Retry'), () => { opened = true; void pile.decide(item, true); }, true);
+      button(bar, t('Skip'), () => { opened = true; void pile.decide(item, false); });
     } else if (!opened) {
       box.createEl('strong', { text: t('Yesterday’s notes are ready') });
       button(actions(), t('Go through'), () => { opened = true; render(); }, true).dataset.openPile = 'true';

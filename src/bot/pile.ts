@@ -18,7 +18,10 @@ export interface Decision {
   item: string;
   selected: string[];
   edits: Edit[];
+  retry?: string;
 }
+
+export type PileLog = Omit<Decision, 'edits' | 'retry'> & { skip?: true; checkpoint?: string; result?: DecisionResult; undo?: 'undone' | 'kept' };
 
 /** The owner host stages validated proposals. It must bind decisions to the original
  * revisions/grant, serialize across windows and deduplicate retries by proposal + item.
@@ -108,6 +111,8 @@ export class Pile {
   private locked = false;
   private issue?: 'decision' | 'undo';
   private paused = false;
+  private retryId?: string;
+  get retryCheckpoint() { return this.retryId; }
   constructor(prepared: readonly Prepared[], private readonly host: PileHost, archived: Receipt[] = []) {
     this.history.push(...structuredClone(archived));
     this.items = itemsOf(structuredClone(prepared));
@@ -134,7 +139,7 @@ export class Pile {
   }
 
   choose(item: Item, row: FilingRow, checked: boolean) {
-    if (!this.locked && item === this.current && item.kind === 'filing' && item.rows.includes(row)) {
+    if (!this.locked && !this.retryId && item === this.current && item.kind === 'filing' && item.rows.includes(row)) {
       row.checked = checked;
       this.notify();
     }
@@ -166,7 +171,7 @@ export class Pile {
     try {
       this.notify();
       const result = await this.host.decide({ proposalId: item.proposalId,
-        item: item.kind === 'card' ? item.card.id : 'filing', selected: changes.map(change => change.id), edits });
+        item: item.kind === 'card' ? item.card.id : 'filing', selected: changes.map(change => change.id), edits, retry: this.retryId });
       if (accept && !result) throw new Error('No decision receipt.');
       this.record(item, changes, rows, result);
     } catch { this.issue = 'decision'; }
@@ -175,11 +180,26 @@ export class Pile {
 
   skipUnavailable(proposalId: string) {
     if (this.current?.proposalId !== proposalId) throw new Error('Stale skip.');
+    this.retryId = undefined;
     while (this.current?.proposalId === proposalId) this.index++;
   }
 
   /** Read-only replay of the device journal. Never calls decide or applies an edit. */
-  restore(decision: Pick<Decision, 'proposalId' | 'item' | 'selected'>, result: DecisionResult, undo?: 'undone' | 'kept') {
+  replay(log: PileLog[], port: Pick<PilePort, 'checkpoint'>) {
+    for (const entry of log) {
+      if (entry.skip) { this.skipUnavailable(entry.proposalId); continue; }
+      // An interrupted approval with no durable outcome is paused, never resent.
+      const receipt = entry.checkpoint && port.checkpoint(entry.checkpoint);
+      if (receipt && receipt.proposalId !== entry.proposalId) throw new Error('Checkpoint mismatch.');
+      const result = receipt ? receipt.result : entry.result ?? (entry.checkpoint
+        ? { changeSetId: entry.checkpoint, summary: { done: [], paused: entry.selected.map(id => ({ id })) } } : null);
+      // Older journals may already have advanced past a failed item.
+      const retryable = entry === log.at(-1) && !entry.result?.summary.done.length && receipt && receipt.result?.retryable;
+      this.restore(entry, result && { ...result, retryable: !!retryable }, receipt && receipt.undo || entry.undo);
+    }
+  }
+
+  private restore(decision: PileLog, result: DecisionResult, undo?: 'undone' | 'kept') {
     const item = this.current;
     if (!item || item.proposalId !== decision.proposalId || decision.item !== (item.kind === 'card' ? item.card.id : 'filing')) {
       throw new Error('Invalid decision journal.');
@@ -192,7 +212,13 @@ export class Pile {
   }
 
   private record(item: Item, changes: Change[], rows: FilingRow[], result: DecisionResult) {
+    this.retryId = undefined;
     if (result) {
+      if (result.retryable && !result.summary.done.length) {
+        this.retryId = result.changeSetId;
+        if (item.kind === 'filing') for (const row of item.rows) row.checked = rows.includes(row);
+        return;
+      }
       const { done, paused } = result.summary;
       const partial = paused.length > 0 || changes.some(change => !done.includes(change.id));
       if (partial) this.paused = true;
