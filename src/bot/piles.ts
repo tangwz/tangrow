@@ -371,7 +371,7 @@ export class Piles extends EventTarget {
           const latest = await this.read();
           if (!valid()) return;
           const all = this.retained(latest, port);
-          if (JSON.stringify(queue) !== original || latest.length !== all.length || latest.some(b => b.scope && !this.valid(b, port))) {
+          if (JSON.stringify({ ...queue, seen: undefined }) !== original || latest.length !== all.length || latest.some(b => b.scope && !this.valid(b, port))) {
             await this.save(all, batch, port, [], queue);
           }
           if (!valid() || clock.quiet()) return;

@@ -2467,3 +2467,36 @@ test('giving the background a new folder never queues captures older than the ne
   assert.equal(bot.questions.folderChange, undefined);
   bot.stop();
 });
+
+test('a capture that syncs in after yesterday was organized is still queued the next day, without repeating handled notes (#430)', async () => {
+  const { host, bot } = await fixture();
+  host.ownerTrial = true;
+  host.pile = {} as NonNullable<BotHost['pile']>;
+  host.automatic = { now: () => new Date(), desktop: () => true, quiet: () => true, watch: () => () => {} };
+  host.today = () => '2026-12-20';
+  assert.ok(await bot.confirm(await bot.review(), { ...grants, folders: ['Work'] }, false, false, { pile: true }));
+  const auth = host.loadLocal('tangrow-bot-v1') as import('../src/bot/store').Authorization;
+  const { discover, consume } = await import('../src/bot/pile-queue');
+  const { changeQueue } = await import('../src/bot/storage/piles');
+  const note = (path: string, day: number, hour: number) =>
+    ({ path, modified: new Date(2026, 11, day, hour).getTime(), fields: { tangrow_kind: 'capture' } });
+  const scan = async (notes: ReturnType<typeof note>[]) => {
+    const { queue } = await discover(host, auth, auth.briefConsent!, { ...host.index(), notes }, 'Inbox');
+    return queue;
+  };
+  const handled = note('Work/handled.md', 21, 20);
+  host.today = () => '2026-12-22';
+  const first = await scan([handled]);
+  assert.deepEqual(first.items.map(item => item.path), ['Work/handled.md']);
+  consume(first, 'distill-cards', ['Work/handled.md']);
+  consume(first, 'para-file', ['Work/handled.md']);
+  await changeQueue(host, () => first);
+  host.today = () => '2026-12-23';
+  const notes = [handled, note('Work/late.md', 21, 22), note('Work/next.md', 22, 20)];
+  const next = await scan(notes);
+  assert.deepEqual(next.items.map(item => item.path), ['Work/late.md', 'Work/next.md']);
+  await changeQueue(host, () => ({ ...first, seen: undefined }));
+  const upgraded = await scan(notes);
+  assert.deepEqual(upgraded.items.map(item => item.path), ['Work/next.md'], 'a queue saved before this change never resends older notes');
+  bot.stop();
+});

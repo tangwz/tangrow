@@ -13,7 +13,12 @@ export interface Queue {
   through: string;
   items: Pending[];
   continued?: string;
+  /** Eligible paths dated within the last LATE_DAYS days that a scan has already seen. A note missing here
+   * arrived later, for example by sync with its original modified time, and still needs work. */
+  seen?: string[];
 }
+
+const LATE_DAYS = 14;
 
 /** This device stores only eligible paths and the remaining kinds of work.
  * Never scan earlier than the first yesterday covered by the current grant. */
@@ -23,6 +28,10 @@ export async function discover(host: BotHost, auth: Authorization, scope: string
   const yesterday = previousDayKey(host.today());
   const first = previous?.from ?? (old && !previous ? yesterday : auth.pileFrom ?? yesterday);
   const prior = new Map(previous?.items.map(item => [item.path, item]));
+  const before = previous?.seen && new Set(previous.seen);
+  let horizon = yesterday;
+  for (let i = 0; i < LATE_DAYS; i++) horizon = previousDayKey(horizon);
+  const seen: string[] = [];
   const items: Pending[] = [];
   for (const { path, modified, fields } of index.notes) {
     if (!Number.isFinite(modified)) continue;
@@ -30,7 +39,9 @@ export async function discover(host: BotHost, auth: Authorization, scope: string
     if (date > yesterday || date < first || fields?.tangrow_processed_at || fields?.tangrow_capture_processing != null
       || !allowedSource(path, fields, index.exclusions, { folders: auth.folders, channel: 'main', memory: false, log: false })) continue;
     const known = prior.get(path);
-    if (previous && date <= previous.through && !known) continue;
+    const late = !!before && date >= horizon && !before.has(path);
+    if (date >= horizon) seen.push(path);
+    if (previous && date <= previous.through && !known && !late) continue;
     const kind = fields?.tangrow_kind;
     const same = known?.modified === modified;
     const card = (!same || known.card) && (kind === 'capture' || kind === 'literature');
@@ -38,8 +49,8 @@ export async function discover(host: BotHost, auth: Authorization, scope: string
     if (card || filing) items.push({ path, modified, card, filing });
   }
   const queue: Queue = { scope, from: first, through: yesterday,
-    items: items.sort((a, b) => a.modified - b.modified), continued: previous?.continued };
-  return { queue, original: JSON.stringify(previous) };
+    items: items.sort((a, b) => a.modified - b.modified), continued: previous?.continued, seen };
+  return { queue, original: JSON.stringify(previous && { ...previous, seen: undefined }) };
 }
 
 export function consume(queue: Queue, task: 'distill-cards' | 'para-file', paths: string[]) {
@@ -71,7 +82,9 @@ export async function renameQueued(host: BotHost, consent: string, from: string,
     const auth = readGrant(host);
     if (!queue || !auth || auth.briefConsent !== consent || !auth.automaticPile) return;
     const matches = (path: string) => path === from || path.startsWith(from + '/');
-    if (!queue.items.some(item => matches(item.path))) return;
+    const seen = queue.seen?.some(matches);
+    if (seen) queue.seen = queue.seen!.map(path => matches(path) ? to + path.slice(from.length) : path);
+    if (!queue.items.some(item => matches(item.path))) return seen ? queue : undefined;
     const exclusions = host.pile!.exclusions();
     queue.items = queue.items.filter(item => {
       if (!matches(item.path)) return true;
