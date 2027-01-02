@@ -202,11 +202,14 @@ export function renderConnections(container: HTMLElement, context: ConnectionsCo
       line.createSpan({ cls: 'tangrow-settings-model-window-name', text: name });
       const input = line.createEl('input', { type: 'number', attr: { min: '1000', step: '1000', inputmode: 'numeric', 'aria-label': t('Context window of {model}', { model: name }) } });
       input.placeholder = t('Unknown');
-      const saved = plugin.settings.aiModelWindows[`${id} ${model}`];
-      if (saved) input.value = String(saved);
+      const key = `${id} ${model}`;
+      const draft = `window:${key}`;
+      input.value = drafts.get(draft) ?? String(plugin.settings.aiModelWindows[key] ?? '');
+      keepDraft(input, draft);
       button(line, 'Save', async () => {
         const value = input.value.trim();
         await plugin.setModelWindow(id, model, value ? Number(value) : null);
+        if (drafts.get(draft) === value) drafts.delete(draft);
         new Notice(t(value ? 'Context window saved.' : 'Context window removed.'));
       });
     }

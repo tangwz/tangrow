@@ -2183,6 +2183,52 @@ for (const focused of [false, true]) {
   });
 }
 
+test('a failed disable preserves unsaved context windows per connection and model', async (context) => {
+  const { plugin, root, navigate, dispose } = fixture();
+  context.after(dispose);
+  plugin.settings.aiEnabled = true;
+  plugin.settings.aiAgentModels = {
+    'doubao-cli': { strong: 'shared', fast: 'other' },
+    codex: { strong: 'shared', fast: 'shared' }
+  };
+  Object.assign(plugin, {
+    localAgents: true, agentKit: localAgentKit,
+    agentPresence: new Map([['doubao-cli', true], ['codex', true]])
+  });
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  plugin.detectAgent = async () => { await pending; return undefined; };
+  navigate('AI');
+  const list = connections(root);
+  await list.expand('doubao-cli');
+  await list.expand('codex');
+  const field = (id: string, model: string) => list.rowOf(id)!.descendants()
+    .find((el) => el.getAttribute('aria-label') === `Context window of ${model}`)!;
+  const input = field('doubao-cli', 'shared');
+  input.focus();
+  input.value = '57000';
+  input.dispatchEvent(new Event('input'));
+  const toggle = root.descendants().find((el) => el.getAttribute('aria-label') === 'AI features' && el.tagName === 'INPUT')!;
+  toggle.focus();
+  toggle.checked = false;
+  plugin.saveFailures = 1;
+  await toggle.onchange?.();
+  await settleOnboardingWrites();
+  assert.equal(toggle.checked, true);
+  assert.equal(field('doubao-cli', 'shared').value, '57000');
+  assert.equal(field('doubao-cli', 'other').value, '');
+  assert.equal(field('codex', 'shared').value, '');
+  assert.equal(plugin.settings.aiModelWindows['doubao-cli shared'], undefined);
+  finish();
+  await settleOnboardingWrites();
+  assert.equal(field('doubao-cli', 'shared').value, '57000');
+  const line = field('doubao-cli', 'shared').parentElement!;
+  await line.descendants().find((el) => el.textContent === 'Save')!.onclick?.();
+  assert.equal(plugin.settings.aiModelWindows['doubao-cli shared'], 57000);
+  await plugin.setModelWindow('doubao-cli', 'shared', 64000);
+  assert.equal(field('doubao-cli', 'shared').value, '64000', 'a saved draft no longer masks changes');
+});
+
 test('turning AI off cancels pending tool checks without restarting them', async (context) => {
   const { plugin, navigate, dispose } = fixture();
   context.after(dispose);
