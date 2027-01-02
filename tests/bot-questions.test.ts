@@ -173,6 +173,40 @@ test('Bot renders structured replies as safe Markdown with only verified evidenc
   assert.deepEqual(buttons.map(el => el.text), ['“facts”', path + ' · Read']);
 });
 
+for (const thread of ['main', 'chat/A']) {
+  test('remount only shows supported fourth-step statements: ' + thread, async () => {
+    const fact = 'Plan B takes 19 days.';
+    for (const [text, sources, accepted] of [
+      ['Plan B | Value\n--- | ---\nDuration | 32 days', ['Plan B | Value', 'Duration | 32 days'], false],
+      ['Plan B | 19 days', ['Plan B: not 19 days.'], false],
+      ['方案 B 需 19 小时。', [fact], false],
+      ['方案 B 节省 19 天。', [fact], false],
+      ['Plan B requires 19 days.', [fact], true]
+    ] as [string, string[], boolean][]) {
+      const { bot, host, files } = await setup();
+      const selected = [path, 'Work/Other.md'].slice(0, sources.length);
+      sources.forEach((body, i) => files.set(selected[i]!, body));
+      let calls = 0;
+      host.request = async (_, _req, dispatch) => {
+        await dispatch();
+        calls++;
+        const evidence = calls === 3 ? [{ note: 'N1', quote: 'unverified' }]
+          : sources.map((quote, i) => ({ note: 'N' + (i + 1), quote }));
+        const json = calls < 3 ? { action: 'look', calls: [{ tool: 'search', query: 'absent' }] }
+          : { action: 'finish', complete: true, blocks: [{ text, evidence }] };
+        return { json, usage: { input: 1, output: 1 } };
+      };
+      const q = bot.questions;
+      await q.send(await q.prepare({ thread, selected, goal: 'How long does Plan B take?' }));
+      assert.equal(calls, 4);
+      const { root, view } = await mount(q, thread === 'main' ? undefined : conversation(selected));
+      const blocks = root.all().filter(el => el.attributes.class === 'tangrow-ai-answer-block');
+      assert.deepEqual(blocks.map(block => block.text), accepted ? [text] : []);
+      view.destroy();
+    }
+  });
+}
+
 test('both native question entry points render a verified selected excerpt and put a genuine gap first', async () => {
   for (const thread of ['main', 'chat/A']) {
     const { bot, host, files } = await setup();

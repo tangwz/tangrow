@@ -1,6 +1,7 @@
 import { inlineText, parseSafeMarkdown, type Inline } from '../engine/chat-markdown';
 import { looksLikeInstructions } from '../engine/injection';
 import type { LoopOutcome, LoopRequest, ResultBlock } from './loop';
+import type { ReadTools } from './tools';
 
 export const retryPrompt = {
   'zh-CN': '上次引文与正文不符。请根据指定笔记重新回答原问题，action="finish"，calls=[]。每一项答案都要有对应的原句作证；quote 只复制正文，不含标题或编号。没有直接依据的部分，第一句说明无法确定，complete=false，missing 写明缺项。',
@@ -21,7 +22,7 @@ function asksDueStatus(question: string) {
   if (/\b(?:when|date|day|time)\b/i.test(question)) return false;
   return /^(?:is|are)\s+.+\s+due[?.!]*$/i.test(question)
     || /^(?:which|what)\b.*\b(?:is|are)\s+due[?.!]*$/i.test(question)
-    || /^(?:list|show)\s+(?:the\s+)?(?:tasks|items|payments|assignments)\s+due[?.!]*$/i.test(question);
+    || /^(?:list|show)\s+(?:all\s+)?(?:(?:the|my|our)\s+)?(?:tasks|items|payments|assignments)\s+due[?.!]*$/i.test(question);
 }
 
 // The lookup clock can be mistaken for a date in the note on a body-only retry.
@@ -70,51 +71,50 @@ function renderedText(text: string) {
   }).join('\n');
 }
 
-const values = (text: string): string[] => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
 const statement = (text: string) => text.trim().replace(/\s+/gu, ' ').replace(/[.。]$/u, '');
 
-// Only project a single value into a labelled list or table. Never join a subject
-// from one quote to a value from another, even within the same note.
-function labelledValue(line: string, quote: string) {
-  const numbers = values(quote);
-  const claims = values(line);
-  if (numbers.length !== 1 || claims.length !== 1 || claims[0] !== numbers[0]) return false;
-  const cells = line.split(/\s*\|\s*/u);
-  const [subject, value] = cells;
-  if (cells.length === 2 && subject && value && quote.startsWith(subject + ' ') && quote.endsWith(' ' + value)) {
-    const omitted = quote.slice(subject.length, -value.length).trim();
-    return !omitted || /^[a-z]+$/u.test(omitted);
-  }
-
-  // Translated labels can retain a standalone identifier across scripts.
-  const labels = quote.match(/\b[A-Z]+\b/g) ?? [];
-  const label = labels[0];
-  if (!label || labels.length !== 1 || /\p{Script=Han}/u.test(quote) || !/\p{Script=Han}/u.test(line)) return false;
-  const words = line.match(/\p{Script=Latin}+/gu) ?? [];
-  return words.length === 1 && words[0] === label && (cells.length === 1 || cells.length === 2 && cells.includes(label));
+// Only canonicalize complete, positive duration statements. Preserve the full
+// subject and quantity; a shared number or identifier is not a translation.
+function duration(text: string) {
+  const match = /^(.+?) (?:takes|requires|\|) (\d+(?:\.\d+)?) (days?|hours?|minutes?|weeks?)$/u.exec(text)
+    ?? /^(.+?)\s*需要?\s*(\d+(?:\.\d+)?)\s*(天|小时|小時|分钟|分鐘|周)$/u.exec(text);
+  if (!match) return;
+  const units: Record<string, string> = { 天: 'day', 小时: 'hour', 小時: 'hour', 分钟: 'minute', 分鐘: 'minute', 周: 'week' };
+  const subject = match[1]!.replace(/^方案\s*([A-Z]+)$/u, 'Plan $1');
+  return { subject, amount: match[2], unit: units[match[3]!] ?? match[3]!.replace(/s$/u, '') };
 }
 
-function unsupportedRetry(block: ResultBlock, text: string) {
-  if (!block.evidence.length) return true;
-  const quotes = block.evidence.map(source => statement(source.quote));
-  const lines = text.split('\n').map(statement).filter(Boolean);
-  if (quotes.includes(statement(text))) return false;
-  if (!values(text).length) return false;
-  const only = quotes.length === 1 ? quotes[0] : undefined;
-  const repeated = only && lines.includes(only);
-  return lines.some(line => {
-    if (quotes.includes(line)) return false;
-    const numbers = values(line);
-    if (!numbers.length) return !line.includes('|');
-    if (!only) return true;
-    // A repeated amount may be shown separately alongside its complete cited statement.
-    if (repeated && numbers.length === 1 && values(only).includes(numbers[0]!) && line.startsWith(numbers[0]!)
-      && (only.endsWith(' ' + line) || /^[\d.:]+ \(\p{Ll}+\)$/u.test(line))) return false;
-    return !labelledValue(line, only);
+function supportedStatement(text: string, quotes: string[]) {
+  if (quotes.includes(text)) return true;
+  const claim = duration(text);
+  if (!claim) return false;
+  return quotes.some(quote => {
+    const source = duration(quote);
+    return source && claim.subject === source.subject && claim.amount === source.amount && claim.unit === source.unit;
   });
 }
 
-export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale'], guidance: string) {
+function unsupportedRetry(block: ResultBlock, text: string, tools: ReadTools) {
+  if (!block.evidence.length || block.evidence.some(item => !tools.completeCitation(item.path, item.quote))) return true;
+  const quotes = block.evidence.map(item => item.quote);
+  // Headers, rows and code samples can change the meaning of individual lines.
+  if (parseSafeMarkdown(block.text, () => null).some(part => part.kind === 'table' || part.kind === 'code')) {
+    return !quotes.includes(block.text);
+  }
+  const sources = quotes.map(statement);
+  if (sources.includes(statement(text))) return false;
+  // A line break alone is not a statement boundary: it can join a heading
+  // from one source with an unrelated value from another.
+  const claims = text.split(/(?<=[.!?])\s+|(?<=[。！？])/u).map(statement).filter(Boolean);
+  return !claims.length || claims.some(claim => {
+    if (supportedStatement(claim, sources)) return false;
+    // An amount repeated after its complete statement is not a new subject.
+    return !(sources.length === 1 && claims.includes(sources[0]!) && /^\d+(?:\.\d+)? \p{L}+$/u.test(claim)
+      && sources[0]!.endsWith(' ' + claim));
+  });
+}
+
+export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale: LoopRequest['locale'], guidance: string, tools: ReadTools) {
   const phrases = instructions.concat(guidance.split(/[.。；;\n]/u).map(compact).filter(Boolean));
   const retryEcho = (text: string) => {
     const normalized = compact(text);
@@ -125,7 +125,7 @@ export function validateRetry(outcome: LoopOutcome, incomplete: boolean, locale:
     || block.evidence.some(source => retryEcho(source.quote)));
   const gap = incomplete && !!outcome.missing && (echo || !outcome.blocks[0]!.evidence.length);
   if (echo && !gap) return false;
-  if (!echo && outcome.blocks.some((block, i) => !(gap && i === 0) && unsupportedRetry(block, rendered[i]!))) return false;
+  if (!echo && outcome.blocks.some((block, i) => !(gap && i === 0) && unsupportedRetry(block, rendered[i]!, tools))) return false;
   if (gap) {
     // A copied data envelope can span multiple blocks. Never render any part of that draft.
     const facts = echo ? [] : outcome.blocks.slice(1);

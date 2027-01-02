@@ -242,9 +242,11 @@ test('recovery rejects a model echo of search results and unsupported quotes', a
   const echo = { action: 'finish', complete: false, blocks: [
     { text: 'Nothing found.', evidence: [{ note: 'N1', quote: 'Nothing found.' }] }
   ], missing: 'Cannot answer.' };
-  const result = await f.run(miss, miss, echo, { ...finish({ note: 'N1', quote: '2.4 倍' }), missing: '' });
+  const text = f.files.get(agenda)!;
+  const result = await f.run(miss, miss, echo, { action: 'finish', complete: true,
+    blocks: [{ text, evidence: [{ note: 'N1', quote: text }] }] });
   assert.deepEqual([result.state, result.requests, result.dropped], ['done', 4, 1]);
-  assert.deepEqual(result.blocks, [{ text: 'Answer', evidence: [{ path: agenda, quote: '2.4 倍' }] }]);
+  assert.deepEqual(result.blocks, [{ text, evidence: [{ path: agenda, quote: text }] }]);
   const g = fixture();
   g.scope.selected = [agenda];
   g.files.set(agenda, 'alpha');
@@ -309,7 +311,8 @@ for (const locale of ['zh-CN', 'en'] as const) {
     const rejected = { action: 'finish', complete: true, blocks: [
       { text: 'REJECTED_DRAFT', evidence: [{ note: 'N1', quote: 'Agenda\nPlan A takes 32 days.' }] }
     ] };
-    const result = await f.run(miss, miss, rejected, finish({ note: 'N2', quote: 'Plan B takes 19 days.' }));
+    const result = await f.run(miss, miss, rejected, { action: 'finish', complete: true,
+      blocks: [{ text: 'Plan B takes 19 days.', evidence: [{ note: 'N2', quote: 'Plan B takes 19 days.' }] }] });
     assert.notEqual(f.history[2], f.history[3]);
     assert.match(f.history[2]!, /N1 \| Agenda\nPlan A/);
     assert.match(f.history[3]!, /How long does Plan B take/);
@@ -387,7 +390,8 @@ test('citation retry uses the clock for relative deadlines but not date lookup o
     const quote = 'B is due 2026-12-27.';
     f.files.set(agenda, quote);
     const miss = look(search('absent'));
-    await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }), finish({ note: 'N1', quote }));
+    await f.run(miss, miss, finish({ note: 'N1', quote: 'REJECTED' }),
+      { action: 'finish', complete: true, blocks: [{ text: quote, evidence: [{ note: 'N1', quote }] }] });
     return f.history[3]!;
   }
   const relative = [
@@ -398,7 +402,8 @@ test('citation retry uses the clock for relative deadlines but not date lookup o
     'Which tasks are past due as of the current date?', 'Which tasks are past due?', 'What is the current date?',
     'Is B due yet?', 'Which tasks are due soon?', 'Which tasks are not yet due?', 'Has the deadline passed?',
     'Which tasks have expired?', 'Which deadlines are approaching?', 'Is B overdue?',
-    'Has B reached its deadline?', 'Have we passed the due date?', 'Is B due?', 'Which tasks are due?', 'What is due?'
+    'Has B reached its deadline?', 'Have we passed the due date?', 'Is B due?', 'Which tasks are due?', 'What is due?',
+    'List all tasks due.', 'Show my assignments due.', 'List all the items due.'
   ];
   for (const goal of relative) {
     assert.match(await request(goal, '2026-12-26'), /^Today is 2026-12-26\./, goal);
@@ -435,7 +440,8 @@ test('citation retry checks numbers even inside Markdown fences', async () => {
       assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
     }
     const text = [fence, '19. (estimated)', fence, '1. Plan B takes 19 days.'].join('\n');
-    assert.equal((await retryPlan({ text, evidence })).result.state, 'done');
+    assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
+    assert.equal((await retryStatements('main', text, [text])).blocks[0]?.text, text);
   }
 });
 
@@ -466,9 +472,9 @@ test('citation retry checks first-column values even when they resemble ordered 
     const text = 'Duration | Plan\n--- | ---\n' + value + ' | B';
     assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
   }
-  for (const text of ['1、 方案 B 需要 19 天。', 'Duration | Plan\n--- | ---\n19、待确认 | B']) {
-    assert.equal((await retryPlan({ text, evidence })).result.blocks[0]?.text, text);
-  }
+  const text = 'Duration | Plan\n--- | ---\n19、待确认 | B';
+  assert.equal((await retryPlan({ text, evidence })).result.error, 'invalid-output');
+  assert.equal((await retryStatements('main', text, [text])).blocks[0]?.text, text);
 });
 
 test('citation retry follows the answer renderer for pipes in lists versus table cells', async () => {
@@ -604,6 +610,50 @@ test('a retry cannot transfer a cited value between subjects or pool values from
   }
 });
 
+async function retryStatements(channel: 'main' | 'chat', text: string, sources: string[], quotes = sources) {
+  const f = fixture();
+  f.scope.channel = channel;
+  f.scope.selected = [agenda, 'Work/Details.md'].slice(0, sources.length);
+  sources.forEach((body, i) => f.files.set(f.scope.selected![i]!, body));
+  const miss = look(search('absent'));
+  const evidence = quotes.map((quote, i) => ({ note: 'N' + (i + 1), quote }));
+  return f.run(miss, miss, finish({ note: 'N1', quote: 'wrong' }),
+    { action: 'finish', complete: true, blocks: [{ text, evidence }] });
+}
+
+for (const channel of ['main', 'chat'] as const) {
+  test('retry does not combine headers across notes or change polarity, units or metric: ' + channel, async () => {
+    const fact = 'Plan B takes 19 days.';
+    for (const result of [
+      await retryStatements(channel, 'Plan B | Value\n--- | ---\nDuration | 32 days', ['Plan B | Value', 'Duration | 32 days']),
+      await retryStatements(channel, 'Plan B\nDuration | 32 days', ['Plan B', 'Duration | 32 days']),
+      await retryStatements(channel, 'Plan B | 19 days', ['Plan B: not 19 days.']),
+      await retryStatements(channel, 'Plan B | 19 days', ['Plan B not 19 days.']),
+      await retryStatements(channel, '方案 B 需 19 小时。', [fact]),
+      await retryStatements(channel, '方案 B 节省 19 天。', [fact]),
+      await retryStatements(channel, '方案 B 需要 19 天。', ['Plan B saves 19 days.']),
+      await retryStatements(channel, fact, ['Not true: ' + fact], [fact]),
+      await retryStatements(channel, 'B is overdue.', ['B is due 2026-12-27.'])
+    ]) assert.deepEqual([result.requests, result.error, result.blocks], [4, 'invalid-output', []]);
+  });
+
+  test('retry preserves complete statements and equivalent duration wording: ' + channel, async () => {
+    const first = 'Plan A takes 32 days.';
+    const second = 'Plan B takes 19 days.';
+    for (const [text, sources] of [
+      ['Plan B requires 19 days.', [second]],
+      ['方案 B 需要 19 天。', ['方案 B 需 19 天。']],
+      ['方案 B 需 19 天。', [second]],
+      ['Migration requires 5 hours.', ['Migration takes 5 hours.']],
+      [first + ' ' + second, [first, second]],
+      ['Duration | Plan\n--- | ---\n19 days | B', ['Duration | Plan\n--- | ---\n19 days | B']]
+    ] as [string, string[]][]) {
+      const result = await retryStatements(channel, text, sources);
+      assert.equal(result.blocks[0]?.text, text);
+    }
+  });
+}
+
 test('a retry after rejected citations still requires dispatch authorization', async () => {
   const f = fixture();
   f.scope.selected = [agenda];
@@ -637,10 +687,11 @@ test('source revocation still blocks the selected-note finish request', async ()
 test('recovery keeps dispatched continuation text and does not log withheld search results as sent', async () => {
   const f = fixture();
   f.scope.selected = [agenda];
-  f.files.set(agenda, 'x'.repeat(6000) + 'TAIL42');
+  f.files.set(agenda, 'x'.repeat(6000) + '\nTAIL42');
   const hit = look(search('Agenda'));
   const result = await f.run(look(read('N1', 6000)), hit, hit, { action: 'finish', complete: false,
-    blocks: [{ text: 'Answer', evidence: [{ note: 'N1', quote: 'invented' }] }] }, finish({ note: 'N1', quote: 'TAIL42' }));
+    blocks: [{ text: 'Answer', evidence: [{ note: 'N1', quote: 'invented' }] }] },
+    { action: 'finish', complete: true, blocks: [{ text: 'TAIL42', evidence: [{ note: 'N1', quote: 'TAIL42' }] }] });
   assert.match(f.history[3]!, /TAIL42/);
   assert.match(f.history[4]!, /TAIL42/);
   assert.doesNotMatch(f.history[3]!, /1970-01-01/);

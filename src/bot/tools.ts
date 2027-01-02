@@ -163,6 +163,21 @@ export class ReadTools {
     }
   }
 
+  completeCitation(path: string, quote: string) {
+    return this.segments.get(path)?.some(part => {
+      if (part.how !== 'full' && part.how !== 'part') return false;
+      const at = part.text.indexOf(quote);
+      if (at < 0) return false;
+      const before = part.text.slice(0, at);
+      const after = part.text.slice(at + quote.length);
+      const start = (!part.from && !before.trim()) || /(?:\n|[。！？]|[.!?]\s)\s*$/u.test(before);
+      const end = /[。！？]$/u.test(quote) || (/[.!?]$/u.test(quote) && /^\s/u.test(after))
+        || /^[ \t]*(?:\n|[。！？]|[.!?](?:\s|$))/u.test(after)
+        || (!after.trim() && (part.how === 'full' || part.to === part.length));
+      return start && end;
+    }) ?? false;
+  }
+
   selectedExcerpt(text: string) {
     const selected = this.access.scope.selected;
     if (selected?.length !== 1) return;
