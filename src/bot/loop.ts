@@ -4,6 +4,7 @@ import { suggestion, type Step } from './relay';
 import { AccessChanged, LookupAccess } from './access';
 import { MAX_QUOTE_CHARS } from '../engine/chat';
 import { renderContextData } from '../engine/context';
+import { validateRetry } from './citation-retry';
 import { ProviderError, type EngineMessage, type JsonSchema, type GenerateRequest, type GenerateResult, type ProviderUsage } from '../engine/providers/types';
 import { ReadTools, SearchCache, type LookupVault, type LookupScope, type SentPart, type ToolCall, type ToolResult } from './tools';
 
@@ -163,14 +164,6 @@ function unsupportedSearchEcho(block: ResultBlock, searchOutputLines: Set<string
     && lines.some(line => !block.evidence.some(source => source.quote.includes(line)));
 }
 
-function unsupportedRetry(block: ResultBlock) {
-  if (!block.evidence.length) return true;
-  const values = (text: string) => text.match(/[+-]?\d+(?:[.:]\d+)*/g) ?? [];
-  const cited = new Set(block.evidence.flatMap(source => values(source.quote)));
-  const text = block.text.replace(/^ {0,3}\d{1,9}[.)][ \t]+/gm, '');
-  return values(text).some(value => !cited.has(value));
-}
-
 function answer(json: unknown, tools: ReadTools, outcome: LoopOutcome, limit: number, assignment: boolean, english: boolean) {
   if (!object(json) || json.action !== 'finish' || !Array.isArray(json.blocks)) return false;
   const droppedBefore = outcome.dropped;
@@ -300,19 +293,13 @@ export async function runLoop(input: LoopRequest): Promise<LoopOutcome> {
         && answer(json, tools, outcome, limit, !!input.taskData, input.locale === 'en');
       const failedCitations = answered && recovering && outcome.dropped > rejectedBefore
         && outcome.blocks.every(block => !block.evidence.length);
-      const gapOnly = citationRetry && answered && object(json) && json.complete === false && !!outcome.missing
-        && outcome.dropped === rejectedBefore && outcome.blocks.length === 1 && !outcome.blocks[0]!.evidence.length;
-      if (answered && recovering && (failedCitations || citationRetry && !gapOnly && outcome.blocks.some(unsupportedRetry)
-        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines)))) {
+      if (answered && recovering && (failedCitations
+        || outcome.blocks.some(block => unsupportedSearchEcho(block, searchOutputLines))
+        || citationRetry && (outcome.dropped > rejectedBefore || !validateRetry(outcome, object(json) && json.complete === false, input.locale)))) {
         outcome.blocks = [];
         outcome.missing = '';
         outcome.state = 'step-limit';
       } else if (answered) {
-        if (gapOnly) {
-          outcome.blocks = [{ text: input.locale === 'zh-CN' ? '无法从指定笔记中核实所问信息。'
-            : 'I could not verify the requested information from the selected notes.', evidence: [] }];
-          outcome.missing = '';
-        }
         if (input.taskData && !outcome.question && object(json)) outcome.next = suggestion(json.nextOwner, json.nextStep);
         if (input.onDecision && object(json) && outcome.state === 'done' && !outcome.steps.some(step => step.suspicious))
           input.onDecision(str(json.decision));
