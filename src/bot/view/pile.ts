@@ -64,17 +64,21 @@ export function mountPile(root: HTMLElement, pile: Pile, language: () => Locale,
       if (!pile.receipts.length) return;
     }
     if (!item) {
-      if (!unavailable && !pile.error) box.createEl('strong', { text: t('Yesterday’s notes are ready') });
+      const filing = pile.receipts.find(row => row.kind === 'filing');
+      if (!unavailable && !pile.error) {
+        const heading = pile.hasFiling && !filing ? 'Yesterday’s notes · Filing skipped' : 'Yesterday’s notes are ready';
+        box.createEl('strong', { text: t(heading) });
+      }
       if (!pile.receipts.length) { if (!pile.error) line(t('No changes made.')); return; }
       const cards = pile.receipts.filter(row => row.kind === 'card');
-      const filing = pile.receipts.find(row => row.kind === 'filing');
       const remaining = cards.filter(row => row.state !== 'undone').length;
       if (pile.receipts.every(row => row.state === 'undone')) line(t('All changes undone.'));
       else if (filing?.state === 'undone') line(t('New cards: {cards}. Filing undone.', { cards: remaining }));
       else if (filing?.state === 'kept') line(t('New cards: {cards}. Some filing changes were kept.', { cards: remaining }));
       else if (filing?.partialWrites) line(t('New cards: {cards}. Filing partially applied. Changes: {n}.', { cards: remaining, n: filing.partialWrites }));
-      else line(t(filing?.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.',
-        { cards: remaining, notes: filing?.count ?? 0 }));
+      else if (!filing) line(t('New cards: {cards}.', { cards: remaining }));
+      else line(t(filing.plain ? 'New cards: {cards}. Notes filed: {notes}.' : 'New cards: {cards}. Captures filed: {notes}.',
+        { cards: remaining, notes: filing.count }));
       const bar = actions();
       const see = button(bar, t('See details'), () => { details = !details; render(); });
       see.setAttribute('aria-expanded', String(details));

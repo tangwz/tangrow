@@ -1,5 +1,6 @@
 {
   "Yesterday’s notes are ready": "昨天的笔记理好了",
+  "Yesterday’s notes · Filing skipped": "昨天的笔记 · 已跳过归档",
   "Go through": "过一遍",
   "Go through yesterday’s notes": "过一遍昨天的笔记",
   "Item {n} of {total}": "第 {n} 件，共 {total} 件",
@@ -34,6 +35,7 @@
   "See details": "看看",
   "Undo": "撤销",
   "Undo {title}": "撤销 {title}",
+  "New cards: {cards}.": "新建了 {cards} 张卡片。",
   "New cards: {cards}. Captures filed: {notes}.": "新建了 {cards} 张卡片，{notes} 条速记都有了去处。",
   "New cards: {cards}. Notes filed: {notes}.": "新建了 {cards} 张卡片，整理了 {notes} 篇笔记。",
   "No changes made.": "没有写入。",
