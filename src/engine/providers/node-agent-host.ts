@@ -16,6 +16,16 @@ const OUTPUT_LIMIT = 10 * 1024 * 1024;
 const CANCEL_GRACE_MS = 1500;
 const STOP_GRACE_MS = 2000;
 
+function stopWindowsTree(node: NodeModules, pid: number): boolean {
+  const root = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
+  try {
+    const stopper = node.childProcess.spawn(node.path.join(root, 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F'],
+      { stdio: 'ignore', windowsHide: true });
+    stopper.on('error', () => undefined);
+    return true;
+  } catch { return false; }
+}
+
 function nodeModules(): NodeModules | null {
   const load = (globalThis as { require?: (id: string) => unknown }).require;
   if (typeof load !== 'function') return null;
@@ -96,8 +106,8 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
         Object.assign(env, run.setEnv);
         let child: ReturnType<typeof node.childProcess.spawn>;
         const args = run.script ? [run.script, ...run.args] : [...run.args];
-        // Give the ACP launcher and its helpers their own process group. Never signal Obsidian's group.
-        const ownGroup = !!run.onLine && process.platform !== 'win32';
+        const windows = process.platform === 'win32';
+        const ownGroup = !windows;
         try { child = node.childProcess.spawn(run.command, args, { cwd: run.cwd, env, stdio: 'pipe', windowsHide: true, detached: ownGroup }); }
         catch (error) {
           if (run.timing) run.timing.completion = 'launch-error';
@@ -113,9 +123,14 @@ export function nodeAgentHost(shutdown?: AbortSignal): AgentHost | null {
         let cancellation: AgentCancellation | undefined;
         let terminate: ReturnType<typeof setTimeout> | undefined;
         let forceStop: ReturnType<typeof setTimeout> | undefined;
+        let treeStopped = false;
         const signal = (name: 'SIGTERM' | 'SIGKILL') => {
           if (ownGroup && child.pid && child.pid > 1) {
             try { process.kill(-child.pid, name); return; } catch { /* The group may have exited. */ }
+          }
+          if (windows && child.pid && !treeStopped) {
+            treeStopped = stopWindowsTree(node, child.pid);
+            if (treeStopped) return;
           }
           if (child.exitCode === null && child.signalCode === null) child.kill(name);
         };
